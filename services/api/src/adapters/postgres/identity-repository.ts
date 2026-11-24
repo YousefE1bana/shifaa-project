@@ -15,7 +15,7 @@ import type {
   StoredVerificationCase,
 } from '../../modules/identity-onboarding/ports.js';
 
-type TxState = { sql: TransactionSql; context?: RepositoryContext };
+type TxState = { sql: TransactionSql; active: boolean; context?: RepositoryContext };
 
 export class PostgresIdentityRepository implements IdentityRepository {
   private readonly sql: Sql;
@@ -54,14 +54,35 @@ export class PostgresIdentityRepository implements IdentityRepository {
     return this.sql.begin(async (tx) => {
       await tx`select set_config('statement_timeout', '5000', true), set_config('lock_timeout', '2000', true)`;
       if (context) await this.setContext(tx, context);
-      return this.scope.run({ sql: tx, ...(context ? { context } : {}) }, work);
+      return this.runInTransactionScope(tx, work, context);
     }) as Promise<T>;
   }
 
   public async withRawTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
     const active = this.scope.getStore();
     if (active) return work(active.sql);
-    return this.sql.begin(async (tx) => this.scope.run({ sql: tx }, () => work(tx))) as Promise<T>;
+    return this.sql.begin((tx) => this.runInTransactionScope(tx, () => work(tx))) as Promise<T>;
+  }
+
+  public assertActiveTransaction(tx: TransactionSql): void {
+    const state = this.scope.getStore();
+    if (!state?.active || state.sql !== tx) {
+      throw new Error('Native authority requires the active repository transaction.');
+    }
+  }
+
+  private async runInTransactionScope<T>(
+    tx: TransactionSql,
+    work: () => Promise<T> | T,
+    context?: RepositoryContext,
+  ): Promise<T> {
+    const state: TxState = { sql: tx, active: true, ...(context ? { context } : {}) };
+    try {
+      return await this.scope.run(state, work);
+    } finally {
+      // Detached continuations can still inherit this store after work finishes.
+      state.active = false;
+    }
   }
 
   public async withSessionAdvisoryLock<T>(lockKey: string, work: () => Promise<T>): Promise<T> {
