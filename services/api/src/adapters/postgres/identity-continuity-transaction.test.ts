@@ -42,7 +42,9 @@ async function setup() {
 }
 
 describe('F012 repository transaction lifecycle', () => {
-  beforeEach(() => begin.mockReset());
+  beforeEach(() => {
+    begin.mockReset();
+  });
 
   it('rejects a detached handle before opening a transaction or issuing SQL', async () => {
     const { service, context, tx, query } = await setup();
