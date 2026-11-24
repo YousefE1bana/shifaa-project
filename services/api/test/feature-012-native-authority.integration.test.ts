@@ -238,7 +238,7 @@ describe.skipIf(!process.env['SHIFAA_F012_NATIVE_PROOF'])(
           });
         await repo.transaction(
           () =>
-            repo.withRawTransaction(async (tx) => {
+            continuity.withNativeAuthorityTransaction(async (tx) => {
               await tx`select set_config('shifaa.session_id', ${context.sessionId}, true),
               set_config('shifaa.action', ${context.action}, true)`;
               await tx`select platform.f012_lock_admission_v1(

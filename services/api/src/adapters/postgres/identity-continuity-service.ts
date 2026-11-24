@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import type {
@@ -42,6 +43,7 @@ type StoredSealedMarker = {
 
 export class PostgresIdentityContinuityService implements ContinuityRepository, SessionAuthority {
   private readonly cipher: TransientReplayCipher;
+  private readonly guardedScope = new AsyncLocalStorage<{ tx: TransactionSql | undefined }>();
 
   public constructor(
     private readonly repository: PostgresIdentityRepository,
@@ -72,6 +74,30 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     }
   }
 
+  // Wrap the caller's guarded work inside its existing repository transaction.
+  public async withNativeAuthorityTransaction<T>(
+    work: (tx: TransactionSql) => Promise<T>,
+  ): Promise<T> {
+    if (this.guardedScope.getStore()) {
+      throw new Error('Native authority transaction scope cannot be reentered.');
+    }
+    return this.repository.withRawTransaction(async (tx) => {
+      const scope: { tx: TransactionSql | undefined } = { tx };
+      try {
+        return await this.guardedScope.run(scope, () => work(tx));
+      } finally {
+        // Async continuations may inherit the scope after its work settles.
+        scope.tx = undefined;
+      }
+    });
+  }
+
+  private assertActiveTransaction(tx: TransactionSql): void {
+    if (this.guardedScope.getStore()?.tx !== tx) {
+      throw new Error('Native authority requires the active repository transaction.');
+    }
+  }
+
   // The caller already holds admission and the required idempotency scope.
   // Reuse this method before the effect/finalization for a fresh clock check.
   public async retain(
@@ -80,7 +106,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     profile: NativeAuthorityProfile,
   ): Promise<void> {
     assertNativeAuthorityProfile(context, profile);
-    this.repository.assertActiveTransaction(tx);
+    this.assertActiveTransaction(tx);
     await tx`
       select platform.f012_retain_native_authority_v1(
         ${context.deploymentId}::uuid, ${context.admissionEpoch}::uuid, ${context.instanceId}::uuid,
@@ -89,7 +115,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
         ${profile}::text, ${context.action}::text, ${context.facilityId}::uuid,
         ${context.purpose}::text, ${context.caseId}::uuid
       )`;
-    this.repository.assertActiveTransaction(tx);
+    this.assertActiveTransaction(tx);
     if (await this.readRestriction(tx, context.personId, context.sessionId)) {
       throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
     }

@@ -59,7 +59,12 @@ describe('F012 repository transaction lifecycle', () => {
   it('runs both retention queries on the handle supplied by the active repository', async () => {
     const { repository, service, context, query } = await setup();
 
-    await repository.withRawTransaction((tx) => service.retain(tx, context, profile));
+    await repository.withRawTransaction((outer) =>
+      service.withNativeAuthorityTransaction(async (tx) => {
+        expect(tx).toBe(outer);
+        await service.retain(tx, context, profile);
+      }),
+    );
 
     expect(begin).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledTimes(2);
@@ -73,12 +78,14 @@ describe('F012 repository transaction lifecycle', () => {
       const continued = Promise.withResolvers<unknown>();
       const callbackFailure = new Error('fixture callback failed');
 
-      const work = repository.withRawTransaction(async (tx) => {
-        void release.promise.then(() => {
-          continued.resolve(service.retain(tx, context, profile));
-        });
-        if (outcome === 'failure') throw callbackFailure;
-      });
+      const work = repository.withRawTransaction(() =>
+        service.withNativeAuthorityTransaction(async (tx) => {
+          void release.promise.then(() => {
+            continued.resolve(service.retain(tx, context, profile));
+          });
+          if (outcome === 'failure') throw callbackFailure;
+        }),
+      );
 
       if (outcome === 'failure') await expect(work).rejects.toBe(callbackFailure);
       else await work;
