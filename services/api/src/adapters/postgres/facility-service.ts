@@ -498,11 +498,11 @@ export class PostgresFacilityOnboardingService {
     return this.repository.withRawTransaction(async (sql) => {
       await this.setActorContext(sql, actor);
       const digest = createHash('sha256').update(token, 'utf8').digest();
+      // Resolve the subject's bound token before assigning its lifecycle error.
       const candidates = await sql<BoundMembership[]>`
         select id, facility_id, person_id, role_code, employment_license_id, version
         from identity.facility_memberships
         where person_id = ${actor.personId}::uuid and invite_token_hash = ${digest}
-          and membership_status = 'invited' and invite_expires_at > ${this.now?.() ?? new Date()}::timestamptz
         limit 2
       `;
       if (candidates.length !== 1) missingInvite();

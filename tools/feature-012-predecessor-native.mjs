@@ -316,6 +316,9 @@ async function membershipInviteApi({
   const acceptUrl =
     '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
   const acceptKey = randomUUID();
+  const invalidInvites = verifyReplay
+    ? await verifyInvalidWorkforceInvites({ post, owner, invitee, acceptUrl, id: invite.body.id })
+    : undefined;
   const [accepted, sameKeyAcceptance] = await Promise.all([
     post(acceptUrl, invitee, {}, acceptKey),
     ...(verifyReplay ? [post(acceptUrl, invitee, {}, acceptKey)] : []),
@@ -394,6 +397,11 @@ async function membershipInviteApi({
       canonicalInvite: canonicalInvite.result.status,
       conflicts: Object.fromEntries(mismatches.map(([name, mismatch]) => [name, mismatch.result])),
     };
+    const consumed = await post(acceptUrl, invitee, {}, randomUUID());
+    assert.equal(consumed.result.status, 404);
+    assert.equal(consumed.body.invite_token, undefined);
+    assert.equal(consumed.body.id, undefined);
+    result.invalidInvites = { ...invalidInvites, consumed: consumed.result.status };
     checkpoint = 'unexpired body-only workforce receipts';
     result.legacy = {
       invite: await verifyLegacyWorkforceReceipt({
@@ -413,6 +421,54 @@ async function membershipInviteApi({
     };
   }
   return result;
+}
+
+async function verifyInvalidWorkforceInvites({ post, owner, invitee, acceptUrl, id }) {
+  checkpoint = 'invalid, wrong-subject and expired workforce invitations';
+  const unknown = await post(
+    '/v1/facility-membership-invites/' + randomUUID() + '/accept',
+    invitee,
+    {},
+    randomUUID(),
+  );
+  const wrongSubject = await post(acceptUrl, owner, {}, randomUUID());
+  for (const attempt of [unknown, wrongSubject]) {
+    assert.equal(attempt.result.status, 404);
+    assert.equal(attempt.body.id, undefined);
+    assert.equal(attempt.body.invite_token, undefined);
+  }
+  const setExpiry = (expiry) =>
+    repository.withRawTransaction(async (tx) => {
+      await tx`select set_config('shifaa.person_id', ${owner}, true)`;
+      const [row] = await tx`
+        select invite_expires_at::text as previous
+        from identity.facility_memberships where id = ${id}::uuid for update
+      `;
+      assert.ok(row?.previous);
+      const changed = await tx`
+        update identity.facility_memberships set invite_expires_at = ${expiry}::timestamptz
+        where id = ${id}::uuid and membership_status = 'invited' and version = 1
+        returning id
+      `;
+      assert.equal(changed.length, 1);
+      return row.previous;
+    });
+  // Only the run-owned invite's deadline is changed. Restore it for the live case.
+  const previous = await setExpiry('2000-01-01T00:00:00Z');
+  try {
+    const expired = await post(acceptUrl, invitee, {}, randomUUID());
+    assert.equal(expired.result.status, 409);
+    assert.equal(expired.result.code, 'invite-expired');
+    assert.equal(expired.body.id, undefined);
+    assert.equal(expired.body.invite_token, undefined);
+    return {
+      unknown: unknown.result.status,
+      wrongSubject: wrongSubject.result.status,
+      expired: expired.result.status,
+    };
+  } finally {
+    await setExpiry(previous);
+  }
 }
 
 async function verifyLegacyWorkforceReceipt({ person, key, route, legacyBody, retry }) {
