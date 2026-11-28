@@ -340,6 +340,59 @@ async function membershipInviteApi({
       sameKeyInvite: sameKeyInvite.result.status,
       sameKeyAcceptance: sameKeyAcceptance.result.status,
     };
+
+    checkpoint = 'canonical and rejected workforce replay';
+    const canonicalInvite = await post(
+      '/v1/facilities/' + facility.toUpperCase() + '/memberships',
+      owner,
+      {
+        ...inviteInput,
+        person_id: invitee.toUpperCase(),
+        employment_license_id: licence.toUpperCase(),
+      },
+      inviteKey,
+    );
+    assert.equal(canonicalInvite.result.status, 201);
+    assert.deepEqual(canonicalInvite.body, invite.body);
+    const mismatches = [
+      [
+        'invitationTarget',
+        await post(
+          '/v1/facilities/' + randomUUID() + '/memberships',
+          owner,
+          inviteInput,
+          inviteKey,
+        ),
+      ],
+      [
+        'invitationBody',
+        await post(
+          inviteUrl,
+          owner,
+          { ...inviteInput, valid_from: '2021-01-01T00:00:00Z' },
+          inviteKey,
+        ),
+      ],
+      [
+        'acceptanceTarget',
+        await post(
+          '/v1/facility-membership-invites/' + randomUUID() + '/accept',
+          invitee,
+          {},
+          acceptKey,
+        ),
+      ],
+    ];
+    for (const [name, mismatch] of mismatches) {
+      assert.equal(mismatch.result.status, 409, name);
+      assert.equal(mismatch.result.code, 'idempotency-key-reused', name);
+      assert.equal(mismatch.body.invite_token, undefined, name);
+      assert.equal(mismatch.body.id, undefined, name);
+    }
+    result.targetBinding = {
+      canonicalInvite: canonicalInvite.result.status,
+      conflicts: Object.fromEntries(mismatches.map(([name, mismatch]) => [name, mismatch.result])),
+    };
   }
   return result;
 }
