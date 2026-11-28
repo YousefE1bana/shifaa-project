@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { adminRoles, type AdminRole } from '@shifaa/core';
 import {
   facilityOperationIds,
@@ -50,6 +52,22 @@ export const registeredFacilityOperationIds = [
   'decideAdminRoleRevocation',
 ] satisfies readonly (typeof facilityOperationIds)[number][];
 const noStore = { 'cache-control': 'private, no-store', pragma: 'no-cache' } as const;
+const workforceInviteRoute = '/v1/facilities/:facilityId/memberships';
+const workforceAcceptRoute = '/v1/facility-membership-invites/:token/accept';
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function workforceTarget(value: unknown) {
+  return typeof value === 'string' && uuid.test(value) ? value.toLowerCase() : undefined;
+}
+
+function concealedTarget(): never {
+  throw new ApiPolicyError('not-found', 404, 'The requested resource was not found.');
+}
+
+function receiptFields(body: unknown): Record<string, unknown> {
+  if (typeof body !== 'object' || body === null) concealedTarget();
+  return body as Record<string, unknown>;
+}
 const syntheticModes = new WeakMap<FastifyInstance, boolean>();
 const rateWindows = new WeakMap<
   FastifyInstance,
@@ -135,16 +153,22 @@ async function mutate(
   reply: FastifyReply,
   deps: FacilityRouteDependencies,
   status: number,
-  work: (actor: FacilityActor) => unknown,
+  operation: (actor: FacilityActor) => unknown,
+  binding?: {
+    route: typeof workforceInviteRoute | typeof workforceAcceptRoute;
+    body: unknown;
+    authorizeReplay: (actor: FacilityActor, body: unknown) => Promise<void>;
+  },
 ) {
   const actor = actorFor(request);
   const stored = await deps.idempotency.execute({
     principal: actor.principal,
     method: request.method,
-    route: request.routeOptions.url ?? request.url,
+    route: binding?.route ?? request.routeOptions.url ?? request.url,
     key: key(request),
-    body: request.body,
-    work: async () => ({ status, headers: noStore, body: await work(actor) }),
+    body: binding ? binding.body : request.body,
+    ...(binding && { authorizeReplay: (body) => binding.authorizeReplay(actor, body) }),
+    work: async () => ({ status, headers: noStore, body: await operation(actor) }),
   });
   return reply.status(stored.status).headers(stored.headers).send(stored.body);
 }
@@ -302,25 +326,65 @@ export async function registerFacilityOnboardingRoutes(
       ),
   );
   app.post(
-    '/v1/facilities/:facilityId/memberships',
+    workforceInviteRoute,
     { schema: { params: params('facilityId'), body: facilityRequestSchemas.inviteFacilityMember } },
-    (r, p) =>
-      mutate(r, p, deps, 201, (a) =>
-        deps.service.inviteMember(
-          a,
-          (r.params as { facilityId: string }).facilityId,
-          r.body as MembershipInviteInput,
-        ),
-      ),
+    (r, p) => {
+      const facilityId = workforceTarget((r.params as { facilityId: string }).facilityId);
+      const input = r.body as MembershipInviteInput;
+      const body = {
+        ...input,
+        person_id: input.person_id.toLowerCase(),
+        ...(input.employment_license_id
+          ? { employment_license_id: input.employment_license_id.toLowerCase() }
+          : {}),
+      };
+      return mutate(
+        r,
+        p,
+        deps,
+        201,
+        (actor) => deps.service.inviteMember(actor, facilityId ?? concealedTarget(), body),
+        {
+          route: workforceInviteRoute,
+          body: { operation: 'f003.workforce.invite.v1', facilityId, request: body },
+          authorizeReplay: async (actor, result) => {
+            if (
+              !facilityId ||
+              receiptFields(result)['facility_id'] !== facilityId ||
+              !(await deps.service.canReplayWorkforceInvite(actor, facilityId))
+            )
+              concealedTarget();
+          },
+        },
+      );
+    },
   );
-  app.post(
-    '/v1/facility-membership-invites/:token/accept',
-    { schema: { params: params('token') } },
-    (r, p) =>
-      mutate(r, p, deps, 200, (a) =>
-        deps.service.acceptMembership(a, (r.params as { token: string }).token),
-      ),
-  );
+  app.post(workforceAcceptRoute, { schema: { params: params('token') } }, (r, p) => {
+    const { token } = r.params as { token: string };
+    return mutate(r, p, deps, 200, (actor) => deps.service.acceptMembership(actor, token), {
+      route: workforceAcceptRoute,
+      body: {
+        operation: 'f003.workforce.accept.v1',
+        commitment: createHash('sha256')
+          .update('shifaa:f003:workforce-accept:v1\0', 'utf8')
+          .update(token, 'utf8')
+          .digest('hex'),
+      },
+      authorizeReplay: async (actor, result) => {
+        const receipt = receiptFields(result);
+        const id = workforceTarget(receipt['id']);
+        const person_id = workforceTarget(receipt['person_id']);
+        const facility_id = workforceTarget(receipt['facility_id']);
+        if (
+          !id ||
+          !person_id ||
+          !facility_id ||
+          !(await deps.service.canReplayWorkforceAcceptance(actor, { id, person_id, facility_id }))
+        )
+          concealedTarget();
+      },
+    });
+  });
   app.patch(
     '/v1/facilities/:facilityId/memberships/:membershipId',
     {

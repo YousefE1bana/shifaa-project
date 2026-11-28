@@ -60,7 +60,7 @@ type FacilityLicense = Omit<FacilityLicenseUploadInput, 'license_number'> & {
   evidence_object_id: string;
   status: LicenseStatus;
 };
-type Membership = {
+export type Membership = {
   id: string;
   facility_id: string;
   person_id: string;
@@ -73,6 +73,12 @@ type Membership = {
   invite_expires_at: string | null;
   version: number;
 };
+export type WorkforceFacility = Pick<Facility, 'created_by_person_id' | 'facility_status'>;
+export type WorkforceLicence = Pick<
+  ProfessionalLicense,
+  'person_id' | 'profession' | 'status' | 'expires_on'
+>;
+export type WorkforceMembershipTarget = Pick<Membership, 'id' | 'person_id' | 'facility_id'>;
 type Grant = {
   id: string;
   person_id: string;
@@ -100,6 +106,13 @@ type StoredEvidence = {
   scan: 'quarantined' | 'released';
   ownerId: string;
 };
+type FacilityAudit = {
+  id: string;
+  action: string;
+  actor_person_id: string;
+  resource_id: string;
+  facility_id?: string;
+};
 
 export class FacilityOnboardingService {
   readonly facilities = new Map<string, Facility>();
@@ -108,7 +121,7 @@ export class FacilityOnboardingService {
   readonly memberships = new Map<string, Membership>();
   readonly grants = new Map<string, Grant>();
   readonly revocations = new Map<string, Revocation>();
-  readonly audit: Array<Record<string, unknown>> = [];
+  readonly audit: FacilityAudit[] = [];
   readonly outbox: Array<Record<string, unknown>> = [];
   private readonly evidence = new Map<string, StoredEvidence>();
   private readonly facilityEvidence = new Map<string, string>();
@@ -128,7 +141,7 @@ export class FacilityOnboardingService {
     this.audit.push(base);
     this.outbox.push({ ...base, type: `${action}.changed` });
   }
-  private owner(actor: FacilityActor, facility: Facility) {
+  private owner(actor: FacilityActor, facility: WorkforceFacility) {
     if (facility.created_by_person_id !== actor.personId) this.deny('permission-denied');
   }
   private admin(actor: FacilityActor, role: AdminRole, purpose: string) {
@@ -143,12 +156,17 @@ export class FacilityOnboardingService {
     personId: string,
     roleCode: string,
     employmentLicenseId: string | null,
+    checked?: { eligible: boolean } | { licence: WorkforceLicence | undefined },
   ) {
     if (!['doctor', 'pharmacist', 'nurse', 'lab_professional'].includes(roleCode))
       this.deny('invalid-role', 400);
-    const license = employmentLicenseId
-      ? this.professionalLicenses.get(employmentLicenseId)
-      : undefined;
+    if (checked && 'eligible' in checked) {
+      if (!checked.eligible) this.deny('professional-license-invalid', 409);
+      return;
+    }
+    const license = checked
+      ? checked.licence
+      : this.professionalLicenses.get(employmentLicenseId ?? '');
     if (
       !license ||
       license.person_id !== personId ||
@@ -459,12 +477,22 @@ export class FacilityOnboardingService {
       query,
     );
   }
-  inviteMember(actor: FacilityActor, facilityId: string, body: MembershipInviteInput) {
-    const facility = this.facilities.get(facilityId);
+  inviteMember(
+    actor: FacilityActor,
+    facilityId: string,
+    body: MembershipInviteInput,
+    checked?: { facility: WorkforceFacility | undefined; eligible: boolean },
+  ) {
+    const facility = checked ? checked.facility : this.facilities.get(facilityId);
     if (!facility) this.deny('not-found', 404);
     this.owner(actor, facility);
     if (facility.facility_status !== 'active') this.deny('facility-inactive', 409);
-    this.validMembershipLicense(body.person_id, body.role_code, body.employment_license_id ?? null);
+    this.validMembershipLicense(
+      body.person_id,
+      body.role_code,
+      body.employment_license_id ?? null,
+      checked,
+    );
     const token = randomBytes(24).toString('base64url');
     const membership: Membership = {
       id: randomUUID(),
@@ -483,15 +511,27 @@ export class FacilityOnboardingService {
     this.record('membership.invited', actor, membership.id, facilityId);
     return { ...this.projection(membership), invite_token: token };
   }
-  acceptMembership(actor: FacilityActor, token: string) {
-    const membership = [...this.memberships.values()].find((m) => m.invite_token === token);
-    if (!membership) this.deny('not-found', 404);
+  acceptMembership(
+    actor: FacilityActor,
+    token: string,
+    checked?: {
+      membership: Membership;
+      facilityEligible: boolean;
+      licence: WorkforceLicence | undefined;
+    },
+  ) {
+    const membership = checked
+      ? checked.membership
+      : [...this.memberships.values()].find((m) => m.invite_token === token);
+    if (!membership || membership.invite_token !== token) this.deny('not-found', 404);
     if (membership.person_id !== actor.personId) this.deny('permission-denied');
     if (membership.status !== 'invited') this.deny('state-conflict', 409);
     if (!membership.invite_expires_at || new Date(membership.invite_expires_at) <= this.now())
       this.deny('invite-expired', 409);
-    const facility = this.facilities.get(membership.facility_id);
-    if (!facility || facility.facility_status !== 'active') this.deny('facility-inactive', 409);
+    const facilityEligible = checked
+      ? checked.facilityEligible
+      : this.facilities.get(membership.facility_id)?.facility_status === 'active';
+    if (!facilityEligible) this.deny('facility-inactive', 409);
     if (new Date(membership.valid_from) > this.now()) this.deny('membership-not-yet-valid', 409);
     if (membership.valid_until && new Date(membership.valid_until) <= this.now())
       this.deny('membership-expired', 409);
@@ -499,6 +539,7 @@ export class FacilityOnboardingService {
       membership.person_id,
       membership.role_code,
       membership.employment_license_id,
+      checked,
     );
     membership.status = 'active';
     delete membership.invite_token;
@@ -506,6 +547,17 @@ export class FacilityOnboardingService {
     membership.version++;
     this.record('membership.accepted', actor, membership.id, membership.facility_id);
     return this.projection(membership);
+  }
+  canReplayWorkforceInvite(actor: FacilityActor, facilityId: string) {
+    return this.facilities.get(facilityId)?.created_by_person_id === actor.personId;
+  }
+  canReplayWorkforceAcceptance(actor: FacilityActor, target: WorkforceMembershipTarget) {
+    const membership = this.memberships.get(target.id);
+    return (
+      target.person_id === actor.personId &&
+      membership?.person_id === actor.personId &&
+      membership.facility_id === target.facility_id
+    );
   }
   updateMembership(
     actor: FacilityActor,

@@ -3340,6 +3340,7 @@ function readyRecoveryGateway(gateway, probe) {
 function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
   applyWriterBaseline(db, [auth, probe, gateway, mail]);
   const report = (receipt.predecessorNative = { inputs: [] });
+  if (mode === 'f003-workforce-correction-candidate') installWorkforceCorrection(db, report);
   preparePredecessorActors(db, report, fixtures, [2, 1, 8, 4]);
   const seedPath = 'infra/db/tests/feature-012-predecessor-encounter-setup.sql';
   const seed = git(root, ['show', receipt.base + ':' + seedPath]);
@@ -3560,8 +3561,14 @@ function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
     );
     return;
   }
-  if (mode === 'membership-invite-api') {
-    verifyPredecessorMembershipInvite(report, db, invoke, read);
+  if (mode === 'membership-invite-api' || mode === 'f003-workforce-correction-candidate') {
+    verifyPredecessorMembershipInvite(
+      report,
+      db,
+      invoke,
+      read,
+      mode === 'f003-workforce-correction-candidate',
+    );
     return;
   }
   if (mode === 'facility-scope-api') {
@@ -4019,7 +4026,22 @@ function verifyPredecessorAllergyApi(report, db, invoke, read, clinicianReport) 
   assert.deepEqual(lineage, { linked: true, oldHead: true, newHead: true });
 }
 
-function verifyPredecessorMembershipInvite(report, db, invoke, read) {
+const workforceCorrectionMigration =
+  'supabase/migrations/20261112001204_f003_workforce_eligibility.sql';
+
+function installWorkforceCorrection(db, report) {
+  const migration = git(root, ['show', receipt.base + ':' + workforceCorrectionMigration]);
+  assert.deepEqual(migration, readFileSync(safeSource(root, workforceCorrectionMigration)));
+  const status = observedSql(db, migration);
+  report.candidateMigration = {
+    path: workforceCorrectionMigration,
+    sha256: createHash('sha256').update(migration).digest('hex'),
+    result: status,
+  };
+  assert.equal(status.exit, 0, 'The disposable candidate migration failed');
+}
+
+function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyReplay) {
   const facility = 'f0110000-0000-4000-8200-000000000001';
   const owner = 'f0110000-0000-4000-8000-000000000004';
   const invitee = 'f0110000-0000-4000-8000-000000000003';
@@ -4042,7 +4064,13 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read) {
     'idempotency',(SELECT count(*) FROM platform.idempotency_records));`;
   const before = read(snapshot);
   assert.equal(before.membership, null);
-  const result = invoke('membership-invite-api', { facility, owner, invitee, licence });
+  const result = invoke('membership-invite-api', {
+    facility,
+    owner,
+    invitee,
+    licence,
+    verifyReplay,
+  });
   const after = read(snapshot);
   report.membershipInvite = { preflight, before, result, after };
   if (result.invite.status !== 201) {
@@ -4052,6 +4080,37 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read) {
     );
   }
   assert.equal(result.accept.status, 200);
+  if (verifyReplay) {
+    assert.deepEqual(result.replay, { invite: 201, accept: 200 });
+    const protection = read(`SELECT json_build_object(
+      'privateNumbers', NOT has_column_privilege('shifaa_workforce_invite_executor_v1',
+        'identity.professional_licenses', 'number_ciphertext', 'SELECT'),
+      'acceptLicence', NOT has_column_privilege('shifaa_workforce_accept_executor_v1',
+        'identity.professional_licenses', 'id', 'SELECT'),
+      'apiExecute', has_function_privilege('shifaa_api',
+        'identity.workforce_invite_eligible_v1(uuid,uuid,text,uuid)', 'EXECUTE')
+        AND has_function_privilege('shifaa_api',
+        'identity.workforce_accept_facility_eligible_v1(uuid,bytea)', 'EXECUTE'),
+      'nativeDenied', NOT has_function_privilege('authenticated',
+        'identity.workforce_invite_eligible_v1(uuid,uuid,text,uuid)', 'EXECUTE')
+        AND NOT has_function_privilege('authenticated',
+        'identity.workforce_accept_facility_eligible_v1(uuid,bytea)', 'EXECUTE'),
+      'restrictedExecutors', (SELECT count(*) = 2 FROM pg_roles
+        WHERE rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')
+          AND NOT (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolinherit)),
+      'noOwnedMembership', (SELECT count(*) = 0 FROM pg_auth_members m JOIN pg_roles r
+        ON r.oid IN (m.member, m.roleid)
+        WHERE r.rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')));`);
+    report.membershipInvite.protection = protection;
+    assert.deepEqual(protection, {
+      privateNumbers: true,
+      acceptLicence: true,
+      apiExecute: true,
+      nativeDenied: true,
+      restrictedExecutors: true,
+      noOwnedMembership: true,
+    });
+  }
   assert.deepEqual(after.membership, [
     {
       id: result.id,
@@ -4704,6 +4763,7 @@ async function admit() {
     ['--predecessor-membership-scope-api', 'membership-scope-api'],
     ['--predecessor-membership-owner-clinician-api', 'membership-owner-clinician-api'],
     ['--predecessor-membership-invite-api', 'membership-invite-api'],
+    ['--f003-workforce-correction-candidate', 'f003-workforce-correction-candidate'],
     ['--predecessor-facility-scope-api', 'facility-scope-api'],
     ['--predecessor-professional-review-api', 'professional-review-api'],
     ['--predecessor-professional-omitted-specialty-api', 'professional-omitted-specialty-api'],
@@ -4756,6 +4816,14 @@ async function admit() {
   settings = localDocker();
   const inputs = dependencyInputs(root).hash;
   receipt.base = git(root, ['rev-parse', 'HEAD']).toString().trim();
+  if (predecessorNative === 'f003-workforce-correction-candidate') {
+    assert.equal(
+      git(root, ['status', '--porcelain=v1']).toString(),
+      '',
+      'Clean candidate required',
+    );
+    receipt.scope = 'Disposable F003 #642 candidate test only. No compatibility activation.';
+  }
   receipt.context = settings.prefix[1];
   receipt.engineId = docker(['info', '--format', '{{.ID}}']).trim();
   receipt.images = {
@@ -4908,6 +4976,8 @@ async function admit() {
   if (predecessorNative)
     receipt.status =
       'PASS_T012_PREDECESSOR_NATIVE_' + predecessorNative.replace('-', '_').toUpperCase();
+  if (predecessorNative === 'f003-workforce-correction-candidate')
+    receipt.status = 'PASS_F003_WORKFORCE_CANDIDATE_POSITIVE_AND_REPLAY';
 }
 
 async function runNativeAdmission({

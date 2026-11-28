@@ -42,17 +42,20 @@ export function preauthPrincipal(handle: string, key: Uint8Array): string {
   return createHmac('sha256', key).update(handle.trim().toLowerCase()).digest('base64url');
 }
 
+export interface IdempotencyRequest<T, P> {
+  principal: string;
+  method: string;
+  route: string;
+  key: string;
+  body: unknown;
+  retentionMs?: number;
+  prepare?: () => Promise<P>;
+  authorizeReplay?: (body: T) => void | Promise<void>;
+  work: (prepared: P) => Promise<StoredHttpResult<T>>;
+}
+
 export interface IdempotencyStore {
-  execute<T, P = undefined>(input: {
-    principal: string;
-    method: string;
-    route: string;
-    key: string;
-    body: unknown;
-    retentionMs?: number;
-    prepare?: () => Promise<P>;
-    work: (prepared: P) => Promise<StoredHttpResult<T>>;
-  }): Promise<StoredHttpResult<T>>;
+  execute<T, P = undefined>(input: IdempotencyRequest<T, P>): Promise<StoredHttpResult<T>>;
 }
 
 export class InMemoryIdempotencyStore implements IdempotencyStore {
@@ -60,16 +63,11 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
 
   public constructor(private readonly now: () => number = Date.now) {}
 
-  public async execute<T, P = undefined>(input: {
-    principal: string;
-    method: string;
-    route: string;
-    key: string;
-    body: unknown;
-    retentionMs?: number;
-    prepare?: () => Promise<P>;
-    work: (prepared: P) => Promise<StoredHttpResult<T>>;
-  }): Promise<StoredHttpResult<T>> {
+  public async execute<T, P = undefined>(
+    input: IdempotencyRequest<T, P>,
+  ): Promise<StoredHttpResult<T>> {
+    if (input.prepare && input.authorizeReplay)
+      throw new Error('Replay authorization requires the atomic idempotency path.');
     if (input.key.length < 16 || input.key.length > 128) {
       throw new ApiPolicyError(
         'idempotency-key-invalid',
@@ -93,7 +91,10 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
           'Use a new Idempotency-Key when the request changes.',
         );
       }
-      return existing.result;
+      if (!input.authorizeReplay) return existing.result;
+      const replay = await existing.result;
+      await input.authorizeReplay(replay.body);
+      return replay;
     }
 
     const prepared = input.prepare ? await input.prepare() : (undefined as P);

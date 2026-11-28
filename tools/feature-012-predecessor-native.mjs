@@ -266,8 +266,8 @@ async function licenceScope({ licence }) {
   return { ...result, suspend: change };
 }
 
-async function membershipInviteApi({ facility, owner, invitee, licence }) {
-  const post = async (url, person, payload) => {
+async function membershipInviteApi({ facility, owner, invitee, licence, verifyReplay }) {
+  const post = async (url, person, payload, key) => {
     const requestId = randomUUID();
     const response = await app.inject({
       method: 'POST',
@@ -277,36 +277,47 @@ async function membershipInviteApi({ facility, owner, invitee, licence }) {
         authorization: 'Bearer synthetic-person:' + person,
         'x-aal': '2',
         'x-request-id': requestId,
-        'idempotency-key': randomUUID(),
+        'idempotency-key': key,
       },
     });
     const body = response.json();
     return { body, result: { status: response.statusCode, code: body.code, requestId } };
   };
   checkpoint = 'facility-owner invitation';
-  const invite = await post('/v1/facilities/' + facility + '/memberships', owner, {
+  const inviteUrl = '/v1/facilities/' + facility + '/memberships';
+  const inviteKey = randomUUID();
+  const inviteInput = {
     person_id: invitee,
     role_code: 'pharmacist',
     employment_license_id: licence,
     valid_from: '2020-01-01T00:00:00Z',
-  });
+  };
+  const invite = await post(inviteUrl, owner, inviteInput, inviteKey);
   if (invite.result.status !== 201) return { invite: invite.result };
   assert.equal(invite.body.status, 'invited');
   assert.equal(invite.body.version, 1);
   assert.ok(typeof invite.body.invite_token === 'string');
   checkpoint = 'bound invitee acceptance';
-  const accepted = await post(
-    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept',
-    invitee,
-    {},
-  );
+  const acceptUrl =
+    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
+  const acceptKey = randomUUID();
+  const accepted = await post(acceptUrl, invitee, {}, acceptKey);
   if (accepted.result.status === 200) {
     assert.equal(accepted.body.id, invite.body.id);
     assert.equal(accepted.body.status, 'active');
     assert.equal(accepted.body.version, 2);
     assert.equal(accepted.body.invite_token, undefined);
   }
-  return { invite: invite.result, accept: accepted.result, id: invite.body.id };
+  const result = { invite: invite.result, accept: accepted.result, id: invite.body.id };
+  if (verifyReplay && accepted.result.status === 200) {
+    checkpoint = 'current-authority exact workforce replay';
+    const inviteReplay = await post(inviteUrl, owner, inviteInput, inviteKey);
+    const acceptReplay = await post(acceptUrl, invitee, {}, acceptKey);
+    assert.deepEqual(inviteReplay.body, invite.body);
+    assert.deepEqual(acceptReplay.body, accepted.body);
+    result.replay = { invite: inviteReplay.result.status, accept: acceptReplay.result.status };
+  }
+  return result;
 }
 
 async function professionalOmittedSpecialty() {
