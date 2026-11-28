@@ -4124,6 +4124,8 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       sameKeyInvite: 201,
       sameKeyAcceptance: 200,
     });
+    const legacyDenial = { status: 409, code: 'idempotency-key-reused', slotUnchanged: true };
+    assert.deepEqual(result.legacy, { invite: legacyDenial, accept: legacyDenial });
     const protection = read(`SELECT json_build_object(
       'privateNumbers', NOT has_column_privilege('shifaa_workforce_invite_executor_v1',
         'identity.professional_licenses', 'number_ciphertext', 'SELECT'),
@@ -4143,7 +4145,7 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       'noOwnedMembership', (SELECT count(*) = 0 FROM pg_auth_members m JOIN pg_roles r
         ON r.oid IN (m.member, m.roleid)
         WHERE r.rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')),
-      'protectedReceipts', (SELECT count(*) = 2 AND bool_and(
+      'protectedReceipts', (SELECT count(*) = 4 AND bool_and(
         state = 'completed' AND request_hash ~ '^[0-9a-f]{64}$'
         AND response_body->>'encoding' = 'aes-256-gcm-v1'
         AND route_template IN ('/v1/facilities/:facilityId/memberships',
@@ -4220,7 +4222,7 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
   ]);
   assert.equal(after.audit - before.audit, 2);
   assert.equal(after.outbox - before.outbox, 2);
-  assert.equal(after.idempotency - before.idempotency, 2);
+  assert.equal(after.idempotency - before.idempotency, verifyReplay ? 4 : 2);
 }
 
 function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {

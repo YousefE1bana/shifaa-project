@@ -6,6 +6,7 @@ import { buildApp } from '../services/api/src/app.ts';
 import { loadConfig } from '../services/api/src/config.ts';
 import { SupabaseAuthIssuer } from '../services/api/src/adapters/supabase-auth.ts';
 import { PostgresIdentityContinuityService } from '../services/api/src/adapters/postgres/identity-continuity-service.ts';
+import { hashRequest, idempotencyScopeHash } from '../services/api/src/platform/idempotency.ts';
 import probe from './feature-012-harness-probe.cjs';
 import { verifyMailedRecovery } from './feature-012-recovery-mail.mjs';
 import {
@@ -393,8 +394,74 @@ async function membershipInviteApi({
       canonicalInvite: canonicalInvite.result.status,
       conflicts: Object.fromEntries(mismatches.map(([name, mismatch]) => [name, mismatch.result])),
     };
+    checkpoint = 'unexpired body-only workforce receipts';
+    result.legacy = {
+      invite: await verifyLegacyWorkforceReceipt({
+        person: owner,
+        key: inviteKey,
+        route: '/v1/facilities/:facilityId/memberships',
+        legacyBody: inviteInput,
+        retry: (legacyKey) => post(inviteUrl, owner, inviteInput, legacyKey),
+      }),
+      accept: await verifyLegacyWorkforceReceipt({
+        person: invitee,
+        key: acceptKey,
+        route: '/v1/facility-membership-invites/:token/accept',
+        legacyBody: {},
+        retry: (legacyKey) => post(acceptUrl, invitee, {}, legacyKey),
+      }),
+    };
   }
   return result;
+}
+
+async function verifyLegacyWorkforceReceipt({ person, key, route, legacyBody, retry }) {
+  const legacyKey = randomUUID();
+  const principalHash = idempotencyScopeHash('principal', 'synthetic-person:' + person);
+  const sourceHash = idempotencyScopeHash('key', key);
+  const legacyKeyHash = idempotencyScopeHash('key', legacyKey);
+  const requestHash = hashRequest(legacyBody);
+  const withPrincipal = (work) =>
+    repository.withRawTransaction(async (tx) => {
+      await tx`select set_config('shifaa.principal_hash', ${principalHash}, true)`;
+      return work(tx);
+    });
+  // Create a separate historical-format slot from the fixture's protected result.
+  // Only the scope key and the old body-only hash differ from the source receipt.
+  const seeded = await withPrincipal(async (tx) => {
+    const [row] = await tx`
+      insert into platform.idempotency_records (
+        principal_type, principal_hash, method, route_template, key_hash, request_hash,
+        state, response_status, response_headers, response_body, expires_at
+      )
+      select principal_type, principal_hash, method, route_template, ${legacyKeyHash},
+        ${requestHash}, state, response_status, response_headers, response_body, expires_at
+      from platform.idempotency_records
+      where principal_hash = ${principalHash} and method = 'POST'
+        and route_template = ${route} and key_hash = ${sourceHash}
+        and state = 'completed' and expires_at > now() and request_hash <> ${requestHash}
+      returning id
+    `;
+    return row;
+  });
+  assert.ok(seeded?.id);
+  const read = () =>
+    withPrincipal(async (tx) => {
+      const [row] = await tx`
+        select encode(sha256(convert_to(to_jsonb(r)::text, 'UTF8')), 'hex') as fingerprint
+        from platform.idempotency_records r where r.id = ${seeded.id}::uuid
+      `;
+      return row;
+    });
+  const before = await read();
+  assert.match(before.fingerprint, /^[a-f0-9]{64}$/);
+  const denied = await retry(legacyKey);
+  assert.equal(denied.result.status, 409);
+  assert.equal(denied.result.code, 'idempotency-key-reused');
+  assert.equal(denied.body.invite_token, undefined);
+  assert.equal(denied.body.id, undefined);
+  assert.deepEqual(await read(), before);
+  return { status: denied.result.status, code: denied.result.code, slotUnchanged: true };
 }
 
 async function professionalOmittedSpecialty() {
