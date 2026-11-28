@@ -4062,8 +4062,45 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
     'audit',(SELECT count(*) FROM audit.events),
     'outbox',(SELECT count(*) FROM platform.outbox_events),
     'idempotency',(SELECT count(*) FROM platform.idempotency_records));`;
+  const credentialSnapshot = `SELECT json_build_object(
+    'licenceDigest', (SELECT encode(sha256(convert_to(to_jsonb(l)::text, 'UTF8')), 'hex')
+      FROM identity.professional_licenses l WHERE l.id = '${licence}'),
+    'evidenceDigest', (SELECT encode(sha256(convert_to(to_jsonb(e)::text, 'UTF8')), 'hex')
+      FROM identity.professional_licenses l JOIN identity.private_evidence_objects e
+        ON e.id = l.evidence_object_id WHERE l.id = '${licence}'));`;
+  const credentialsBefore = verifyReplay ? read(credentialSnapshot) : undefined;
   const before = read(snapshot);
   assert.equal(before.membership, null);
+  if (verifyReplay) {
+    report.workforceRollback = [];
+    for (const [effect, table, predicate] of [
+      ['audit', 'audit.events', "action_code <> 'membership.invited'"],
+      ['outbox', 'platform.outbox_events', "event_type <> 'membership.changed'"],
+      ['receipt', 'platform.idempotency_records', "state <> 'completed'"],
+    ]) {
+      const constraint = 'f003_candidate_test_failpoint';
+      sql(db, `ALTER TABLE ${table} ADD CONSTRAINT ${constraint} CHECK (${predicate}) NOT VALID;`);
+      try {
+        const result = invoke('membership-invite-api', {
+          facility,
+          owner,
+          invitee,
+          licence,
+          inviteOnly: true,
+        });
+        const after = read(snapshot);
+        report.workforceRollback.push({ effect, result: result.invite, after });
+        assert.equal(
+          result.invite.status,
+          500,
+          'Expected the installed ' + effect + ' failpoint to reject',
+        );
+        assert.deepEqual(after, before, 'The failed transaction left effects at ' + effect);
+      } finally {
+        sql(db, `ALTER TABLE ${table} DROP CONSTRAINT ${constraint};`);
+      }
+    }
+  }
   const result = invoke('membership-invite-api', {
     facility,
     owner,
@@ -4081,7 +4118,12 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
   }
   assert.equal(result.accept.status, 200);
   if (verifyReplay) {
-    assert.deepEqual(result.replay, { invite: 201, accept: 200 });
+    assert.deepEqual(result.replay, {
+      invite: 201,
+      accept: 200,
+      sameKeyInvite: 201,
+      sameKeyAcceptance: 200,
+    });
     const protection = read(`SELECT json_build_object(
       'privateNumbers', NOT has_column_privilege('shifaa_workforce_invite_executor_v1',
         'identity.professional_licenses', 'number_ciphertext', 'SELECT'),
@@ -4100,8 +4142,15 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
           AND NOT (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolinherit)),
       'noOwnedMembership', (SELECT count(*) = 0 FROM pg_auth_members m JOIN pg_roles r
         ON r.oid IN (m.member, m.roleid)
-        WHERE r.rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')));`);
+        WHERE r.rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')),
+      'protectedReceipts', (SELECT count(*) = 2 AND bool_and(
+        state = 'completed' AND request_hash ~ '^[0-9a-f]{64}$'
+        AND response_body->>'encoding' = 'aes-256-gcm-v1'
+        AND route_template IN ('/v1/facilities/:facilityId/memberships',
+          '/v1/facility-membership-invites/:token/accept')) FROM platform.idempotency_records));`);
     report.membershipInvite.protection = protection;
+    assert.deepEqual(read(credentialSnapshot), credentialsBefore);
+    report.membershipInvite.credentialsUnchanged = true;
     assert.deepEqual(protection, {
       privateNumbers: true,
       acceptLicence: true,
@@ -4109,6 +4158,7 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       nativeDenied: true,
       restrictedExecutors: true,
       noOwnedMembership: true,
+      protectedReceipts: true,
     });
   }
   assert.deepEqual(after.membership, [

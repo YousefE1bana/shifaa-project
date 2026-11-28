@@ -266,7 +266,14 @@ async function licenceScope({ licence }) {
   return { ...result, suspend: change };
 }
 
-async function membershipInviteApi({ facility, owner, invitee, licence, verifyReplay }) {
+async function membershipInviteApi({
+  facility,
+  owner,
+  invitee,
+  licence,
+  verifyReplay,
+  inviteOnly,
+}) {
   const post = async (url, person, payload, key) => {
     const requestId = randomUUID();
     const response = await app.inject({
@@ -292,8 +299,15 @@ async function membershipInviteApi({ facility, owner, invitee, licence, verifyRe
     employment_license_id: licence,
     valid_from: '2020-01-01T00:00:00Z',
   };
-  const invite = await post(inviteUrl, owner, inviteInput, inviteKey);
-  if (invite.result.status !== 201) return { invite: invite.result };
+  const [invite, sameKeyInvite] = await Promise.all([
+    post(inviteUrl, owner, inviteInput, inviteKey),
+    ...(verifyReplay ? [post(inviteUrl, owner, inviteInput, inviteKey)] : []),
+  ]);
+  if (inviteOnly || invite.result.status !== 201) return { invite: invite.result };
+  if (sameKeyInvite) {
+    assert.equal(sameKeyInvite.result.status, 201);
+    assert.deepEqual(sameKeyInvite.body, invite.body);
+  }
   assert.equal(invite.body.status, 'invited');
   assert.equal(invite.body.version, 1);
   assert.ok(typeof invite.body.invite_token === 'string');
@@ -301,7 +315,10 @@ async function membershipInviteApi({ facility, owner, invitee, licence, verifyRe
   const acceptUrl =
     '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
   const acceptKey = randomUUID();
-  const accepted = await post(acceptUrl, invitee, {}, acceptKey);
+  const [accepted, sameKeyAcceptance] = await Promise.all([
+    post(acceptUrl, invitee, {}, acceptKey),
+    ...(verifyReplay ? [post(acceptUrl, invitee, {}, acceptKey)] : []),
+  ]);
   if (accepted.result.status === 200) {
     assert.equal(accepted.body.id, invite.body.id);
     assert.equal(accepted.body.status, 'active');
@@ -310,12 +327,19 @@ async function membershipInviteApi({ facility, owner, invitee, licence, verifyRe
   }
   const result = { invite: invite.result, accept: accepted.result, id: invite.body.id };
   if (verifyReplay && accepted.result.status === 200) {
+    assert.equal(sameKeyAcceptance?.result.status, 200);
+    assert.deepEqual(sameKeyAcceptance.body, accepted.body);
     checkpoint = 'current-authority exact workforce replay';
     const inviteReplay = await post(inviteUrl, owner, inviteInput, inviteKey);
     const acceptReplay = await post(acceptUrl, invitee, {}, acceptKey);
     assert.deepEqual(inviteReplay.body, invite.body);
     assert.deepEqual(acceptReplay.body, accepted.body);
-    result.replay = { invite: inviteReplay.result.status, accept: acceptReplay.result.status };
+    result.replay = {
+      invite: inviteReplay.result.status,
+      accept: acceptReplay.result.status,
+      sameKeyInvite: sameKeyInvite.result.status,
+      sameKeyAcceptance: sameKeyAcceptance.result.status,
+    };
   }
   return result;
 }
