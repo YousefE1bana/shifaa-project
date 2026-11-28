@@ -4160,6 +4160,53 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       noOwnedMembership: true,
       protectedReceipts: true,
     });
+    const denials = observedSql(
+      db,
+      `
+      BEGIN;
+      SELECT set_config('shifaa.person_id', '${owner}', true);
+      SET LOCAL ROLE authenticated;
+      DO $native$
+      BEGIN
+        BEGIN
+          PERFORM identity.workforce_invite_eligible_v1('${facility}', '${invitee}', 'pharmacist', '${licence}');
+          RAISE EXCEPTION 'native client unexpectedly obtained invite predicate EXECUTE';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RAISE NOTICE 'native client denied invite predicate';
+        END;
+        BEGIN
+          PERFORM identity.workforce_accept_facility_eligible_v1(NULL, NULL);
+          RAISE EXCEPTION 'native client unexpectedly obtained acceptance predicate EXECUTE';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RAISE NOTICE 'native client denied acceptance predicate';
+        END;
+      END $native$;
+      RESET ROLE;
+      SET LOCAL ROLE shifaa_workforce_invite_executor_v1;
+      DO $executor$
+      BEGIN
+        IF NOT EXISTS (SELECT FROM identity.facilities WHERE id = '${facility}') THEN
+          RAISE EXCEPTION 'executor write denial fixture is not scope-visible';
+        END IF;
+        BEGIN
+          UPDATE identity.facilities SET id = id WHERE id = '${facility}';
+          RAISE EXCEPTION 'executor unexpectedly completed persistent update';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RAISE NOTICE 'executor denied persistent update';
+        END;
+      END $executor$;
+      RESET ROLE;
+      ROLLBACK;`,
+    );
+    report.membershipInvite.denials = denials;
+    assert.equal(denials.exit, 0);
+
+    verifyAcceptanceReceiptRollback(report, db, invoke, read, {
+      facility,
+      owner,
+      invitee,
+      licence,
+    });
   }
   assert.deepEqual(after.membership, [
     {
@@ -4174,6 +4221,58 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
   assert.equal(after.audit - before.audit, 2);
   assert.equal(after.outbox - before.outbox, 2);
   assert.equal(after.idempotency - before.idempotency, 2);
+}
+
+function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
+  const rollbackFacility = randomUUID();
+  sql(
+    db,
+    `INSERT INTO identity.facilities (
+    id,facility_type,name_ar,name_en,facility_status,governorate_code,city,district,
+    address_line,created_by_person_id,version
+  ) SELECT '${rollbackFacility}',facility_type,name_ar,name_en,facility_status,governorate_code,
+    city,district,address_line,created_by_person_id,version
+    FROM identity.facilities WHERE id='${actors.facility}';`,
+  );
+  const totals = `SELECT json_build_object(
+    'audit',(SELECT count(*) FROM audit.events),
+    'outbox',(SELECT count(*) FROM platform.outbox_events),
+    'receipts',(SELECT count(*) FROM platform.idempotency_records));`;
+  const before = read(totals);
+  sql(
+    db,
+    `ALTER TABLE platform.idempotency_records
+    ADD CONSTRAINT f003_candidate_accept_failpoint
+    CHECK (state <> 'completed' OR route_template <> '/v1/facility-membership-invites/:token/accept') NOT VALID;`,
+  );
+  try {
+    const result = invoke('membership-invite-api', { ...actors, facility: rollbackFacility });
+    const after = read(totals);
+    const membership = read(`SELECT json_build_object(
+      'status',membership_status,'version',version,'tokenBound',invite_token_hash IS NOT NULL,
+      'expiryBound',invite_expires_at IS NOT NULL)
+      FROM identity.facility_memberships
+      WHERE facility_id='${rollbackFacility}' AND person_id='${actors.invitee}';`);
+    report.acceptanceReceiptRollback = { result, before, after, membership };
+    assert.equal(result.invite.status, 201);
+    assert.equal(result.accept.status, 500);
+    assert.deepEqual(membership, {
+      status: 'invited',
+      version: 1,
+      tokenBound: true,
+      expiryBound: true,
+    });
+    assert.deepEqual(after, {
+      audit: before.audit + 1,
+      outbox: before.outbox + 1,
+      receipts: before.receipts + 1,
+    });
+  } finally {
+    sql(
+      db,
+      'ALTER TABLE platform.idempotency_records DROP CONSTRAINT f003_candidate_accept_failpoint;',
+    );
+  }
 }
 
 function verifyPredecessorAppointmentLink(report, db, invoke, read) {
