@@ -4290,6 +4290,12 @@ function verifyAcceptancePolicyOrders(report, db, invoke, read, actors) {
   report.acceptancePolicyOrders = [];
   for (const writerFirst of [true, false]) {
     const facility = cloneWorkforceFacility(db, actors.facility);
+    const fixture = read(`SELECT json_build_object(
+      'status',facility_status,'version',version,'ownerMatch',created_by_person_id='${actors.owner}')
+      FROM identity.facilities WHERE id='${facility}';`);
+    const trial = { writerFirst, fixture };
+    report.acceptancePolicyOrders.push(trial);
+    assert.deepEqual(fixture, { status: 'active', version: 1, ownerMatch: true });
     const before = workforceEffectTotals(read);
     const result = invoke('workforce-authority-order-api', { ...actors, facility, writerFirst });
     assert.match(result.id, /^[a-f0-9-]{36}$/);
@@ -4304,7 +4310,7 @@ function verifyAcceptancePolicyOrders(report, db, invoke, read, actors) {
       FROM identity.facilities f JOIN identity.facility_memberships m ON m.facility_id=f.id
       WHERE f.id='${facility}' AND m.id='${result.id}' AND m.person_id='${actors.invitee}';`);
     const after = workforceEffectTotals(read);
-    report.acceptancePolicyOrders.push({ writerFirst, result, before, after, state });
+    Object.assign(trial, { result, before, after, state });
     assert.deepEqual(state, {
       facilityStatus: 'suspended',
       facilityVersion: 2,

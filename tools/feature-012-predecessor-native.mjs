@@ -432,6 +432,7 @@ async function membershipInviteApi({
 }
 
 async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence, writerFirst }) {
+  const observed = (transport = { writerFirst });
   checkpoint = 'ordered acceptance fixture invitation';
   const invite = await workforcePost(
     '/v1/facilities/' + facility + '/memberships',
@@ -445,6 +446,7 @@ async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence
     '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
   const accept = async () => {
     const response = await workforcePost(url, invitee, {}, randomUUID());
+    observed.acceptance = response.result;
     assert.equal(response.result.status, writerFirst ? 409 : 200);
     assert.equal(response.body.invite_token, undefined);
     if (writerFirst) {
@@ -467,10 +469,9 @@ async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence
       where id = ${facility}::uuid and facility_status = 'active' and version = 1
       returning version
     `;
-    assert.deepEqual(
-      rows.map(({ version }) => version),
-      [2],
-    );
+    observed.suspensionVersions = rows.map(({ version }) => version);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].version, 2);
     return { version: 2 };
   };
   checkpoint = writerFirst
@@ -479,6 +480,7 @@ async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence
   const order = await observeWorkforceTransactionOrder(
     writerFirst ? suspend : accept,
     writerFirst ? accept : suspend,
+    observed,
   );
   return {
     id: invite.body.id,
@@ -489,7 +491,7 @@ async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence
   };
 }
 
-async function observeWorkforceTransactionOrder(first, second) {
+async function observeWorkforceTransactionOrder(first, second, observed) {
   const held = Promise.withResolvers();
   const release = Promise.withResolvers();
   const ready = Promise.withResolvers();
@@ -505,6 +507,7 @@ async function observeWorkforceTransactionOrder(first, second) {
   let wait;
   try {
     const holderPid = await Promise.race([held.promise, holder]);
+    observed.holderPid = holderPid;
     contender = repository.withRawTransaction(async (tx) => {
       const [{ pid }] = await tx`select pg_backend_pid() as pid`;
       await tx`set local statement_timeout = '10s'`;
@@ -512,6 +515,7 @@ async function observeWorkforceTransactionOrder(first, second) {
       return second(tx);
     });
     const contenderPid = await Promise.race([ready.promise, contender]);
+    observed.contenderPid = contenderPid;
     assert.notEqual(contenderPid, holderPid);
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const [observation] = await repository.withRawTransaction(
@@ -520,6 +524,7 @@ async function observeWorkforceTransactionOrder(first, second) {
         from pg_stat_activity a where a.pid = ${contenderPid}::integer
       `,
       );
+      observed.wait = observation ?? null;
       if (observation?.blocked) {
         assert.equal(observation.waitType, 'Lock');
         wait = { holderPid, contenderPid, ...observation };
