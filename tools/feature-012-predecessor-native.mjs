@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../services/api/src/app.ts';
 import { loadConfig } from '../services/api/src/config.ts';
 import { SupabaseAuthIssuer } from '../services/api/src/adapters/supabase-auth.ts';
@@ -85,6 +86,7 @@ try {
     'licence-scope-api': () => licenceScope(JSON.parse(fixtureInput)),
     'membership-scope-api': () => membershipScope(JSON.parse(fixtureInput)),
     'membership-invite-api': () => membershipInviteApi(JSON.parse(fixtureInput)),
+    'workforce-authority-order-api': () => verifyWorkforceAuthorityOrder(JSON.parse(fixtureInput)),
     'facility-scope-api': () => facilityScope(JSON.parse(fixtureInput)),
     'professional-review-api': () =>
       professionalReview(app, fixtureInput ? JSON.parse(fixtureInput) : undefined, (step) => {
@@ -267,6 +269,32 @@ async function licenceScope({ licence }) {
   return { ...result, suspend: change };
 }
 
+async function workforcePost(url, person, payload, key) {
+  const requestId = randomUUID();
+  const response = await app.inject({
+    method: 'POST',
+    url,
+    payload,
+    headers: {
+      authorization: 'Bearer synthetic-person:' + person,
+      'x-aal': '2',
+      'x-request-id': requestId,
+      'idempotency-key': key,
+    },
+  });
+  const body = response.json();
+  return { body, result: { status: response.statusCode, code: body.code, requestId } };
+}
+
+function workforceInviteInput(invitee, licence) {
+  return {
+    person_id: invitee,
+    role_code: 'pharmacist',
+    employment_license_id: licence,
+    valid_from: '2020-01-01T00:00:00Z',
+  };
+}
+
 async function membershipInviteApi({
   facility,
   owner,
@@ -275,31 +303,11 @@ async function membershipInviteApi({
   verifyReplay,
   inviteOnly,
 }) {
-  const post = async (url, person, payload, key) => {
-    const requestId = randomUUID();
-    const response = await app.inject({
-      method: 'POST',
-      url,
-      payload,
-      headers: {
-        authorization: 'Bearer synthetic-person:' + person,
-        'x-aal': '2',
-        'x-request-id': requestId,
-        'idempotency-key': key,
-      },
-    });
-    const body = response.json();
-    return { body, result: { status: response.statusCode, code: body.code, requestId } };
-  };
+  const post = workforcePost;
   checkpoint = 'facility-owner invitation';
   const inviteUrl = '/v1/facilities/' + facility + '/memberships';
   const inviteKey = randomUUID();
-  const inviteInput = {
-    person_id: invitee,
-    role_code: 'pharmacist',
-    employment_license_id: licence,
-    valid_from: '2020-01-01T00:00:00Z',
-  };
+  const inviteInput = workforceInviteInput(invitee, licence);
   const [invite, sameKeyInvite] = await Promise.all([
     post(inviteUrl, owner, inviteInput, inviteKey),
     ...(verifyReplay ? [post(inviteUrl, owner, inviteInput, inviteKey)] : []),
@@ -421,6 +429,111 @@ async function membershipInviteApi({
     };
   }
   return result;
+}
+
+async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence, writerFirst }) {
+  checkpoint = 'ordered acceptance fixture invitation';
+  const invite = await workforcePost(
+    '/v1/facilities/' + facility + '/memberships',
+    owner,
+    workforceInviteInput(invitee, licence),
+    randomUUID(),
+  );
+  assert.equal(invite.result.status, 201);
+  assert.ok(typeof invite.body.invite_token === 'string');
+  const url =
+    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
+  const accept = async () => {
+    const response = await workforcePost(url, invitee, {}, randomUUID());
+    assert.equal(response.result.status, writerFirst ? 409 : 200);
+    assert.equal(response.body.invite_token, undefined);
+    if (writerFirst) {
+      assert.equal(response.result.code, 'facility-inactive');
+      assert.equal(response.body.id, undefined);
+    } else {
+      assert.equal(response.body.id, invite.body.id);
+      assert.equal(response.body.version, 2);
+    }
+    return response.result;
+  };
+  const suspend = async (tx) => {
+    // The synthetic reviewer context is the same one exercised by the F003 facility fixture.
+    await tx`select set_config('shifaa.person_id', 'f0110000-0000-4000-8000-000000000008', true),
+      set_config('shifaa.actor_role', 'ADM-FACILITY', true),
+      set_config('shifaa.aal', '2', true),
+      set_config('shifaa.purposes', 'facility_approval', true)`;
+    const rows = await tx`
+      update identity.facilities set facility_status = 'suspended', version = version + 1
+      where id = ${facility}::uuid and facility_status = 'active' and version = 1
+      returning version
+    `;
+    assert.deepEqual(
+      rows.map(({ version }) => version),
+      [2],
+    );
+    return { version: 2 };
+  };
+  checkpoint = writerFirst
+    ? 'facility suspension before acceptance'
+    : 'acceptance before facility suspension';
+  const order = await observeWorkforceTransactionOrder(
+    writerFirst ? suspend : accept,
+    writerFirst ? accept : suspend,
+  );
+  return {
+    id: invite.body.id,
+    invite: invite.result,
+    accept: writerFirst ? order.second : order.first,
+    suspension: writerFirst ? order.first : order.second,
+    wait: order.wait,
+  };
+}
+
+async function observeWorkforceTransactionOrder(first, second) {
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const holder = repository.withRawTransaction(async (tx) => {
+    const [{ pid }] = await tx`select pg_backend_pid() as pid`;
+    await tx`set local statement_timeout = '10s'`;
+    const result = await first(tx);
+    held.resolve(pid);
+    await release.promise;
+    return result;
+  });
+  let contender;
+  let wait;
+  try {
+    const holderPid = await Promise.race([held.promise, holder]);
+    contender = repository.withRawTransaction(async (tx) => {
+      const [{ pid }] = await tx`select pg_backend_pid() as pid`;
+      await tx`set local statement_timeout = '10s'`;
+      ready.resolve(pid);
+      return second(tx);
+    });
+    const contenderPid = await Promise.race([ready.promise, contender]);
+    assert.notEqual(contenderPid, holderPid);
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const [observation] = await repository.withRawTransaction(
+        (tx) => tx`
+        select a.wait_event_type as "waitType", ${holderPid}::integer = any(pg_blocking_pids(a.pid)) as blocked
+        from pg_stat_activity a where a.pid = ${contenderPid}::integer
+      `,
+      );
+      if (observation?.blocked) {
+        assert.equal(observation.waitType, 'Lock');
+        wait = { holderPid, contenderPid, ...observation };
+        break;
+      }
+      await delay(20);
+    }
+    assert.ok(wait, 'Expected the second session to wait on the installed first operation');
+  } finally {
+    release.resolve();
+    // Await both sessions after any assertion so the probe never leaves work running.
+    await Promise.allSettled([holder, contender]);
+  }
+  return { first: await holder, second: await contender, wait };
 }
 
 async function verifyInvalidWorkforceInvites({ post, owner, invitee, acceptUrl, id }) {

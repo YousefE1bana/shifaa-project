@@ -4209,6 +4209,7 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       invitee,
       licence,
     });
+    verifyAcceptancePolicyOrders(report, db, invoke, read, { facility, owner, invitee, licence });
   }
   assert.deepEqual(after.membership, [
     {
@@ -4225,22 +4226,30 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
   assert.equal(after.idempotency - before.idempotency, verifyReplay ? 4 : 2);
 }
 
-function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
-  const rollbackFacility = randomUUID();
+function cloneWorkforceFacility(db, facility) {
+  const id = randomUUID();
   sql(
     db,
     `INSERT INTO identity.facilities (
     id,facility_type,name_ar,name_en,facility_status,governorate_code,city,district,
     address_line,created_by_person_id,version
-  ) SELECT '${rollbackFacility}',facility_type,name_ar,name_en,facility_status,governorate_code,
+  ) SELECT '${id}',facility_type,name_ar,name_en,facility_status,governorate_code,
     city,district,address_line,created_by_person_id,version
-    FROM identity.facilities WHERE id='${actors.facility}';`,
+    FROM identity.facilities WHERE id='${facility}';`,
   );
-  const totals = `SELECT json_build_object(
+  return id;
+}
+
+function workforceEffectTotals(read) {
+  return read(`SELECT json_build_object(
     'audit',(SELECT count(*) FROM audit.events),
     'outbox',(SELECT count(*) FROM platform.outbox_events),
-    'receipts',(SELECT count(*) FROM platform.idempotency_records));`;
-  const before = read(totals);
+    'receipts',(SELECT count(*) FROM platform.idempotency_records));`);
+}
+
+function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
+  const rollbackFacility = cloneWorkforceFacility(db, actors.facility);
+  const before = workforceEffectTotals(read);
   sql(
     db,
     `ALTER TABLE platform.idempotency_records
@@ -4249,7 +4258,7 @@ function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
   );
   try {
     const result = invoke('membership-invite-api', { ...actors, facility: rollbackFacility });
-    const after = read(totals);
+    const after = workforceEffectTotals(read);
     const membership = read(`SELECT json_build_object(
       'status',membership_status,'version',version,'tokenBound',invite_token_hash IS NOT NULL,
       'expiryBound',invite_expires_at IS NOT NULL)
@@ -4274,6 +4283,43 @@ function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
       db,
       'ALTER TABLE platform.idempotency_records DROP CONSTRAINT f003_candidate_accept_failpoint;',
     );
+  }
+}
+
+function verifyAcceptancePolicyOrders(report, db, invoke, read, actors) {
+  report.acceptancePolicyOrders = [];
+  for (const writerFirst of [true, false]) {
+    const facility = cloneWorkforceFacility(db, actors.facility);
+    const before = workforceEffectTotals(read);
+    const result = invoke('workforce-authority-order-api', { ...actors, facility, writerFirst });
+    assert.match(result.id, /^[a-f0-9-]{36}$/);
+    assert.equal(result.invite.status, 201);
+    assert.equal(result.accept.status, writerFirst ? 409 : 200);
+    assert.equal(result.wait.waitType, 'Lock');
+    assert.ok(result.wait.blocked && result.wait.holderPid !== result.wait.contenderPid);
+    const state = read(`SELECT json_build_object(
+      'facilityStatus',f.facility_status,'facilityVersion',f.version,
+      'membershipStatus',m.membership_status,'membershipVersion',m.version,
+      'hasInvite',m.invite_token_hash IS NOT NULL,'hasExpiry',m.invite_expires_at IS NOT NULL)
+      FROM identity.facilities f JOIN identity.facility_memberships m ON m.facility_id=f.id
+      WHERE f.id='${facility}' AND m.id='${result.id}' AND m.person_id='${actors.invitee}';`);
+    const after = workforceEffectTotals(read);
+    report.acceptancePolicyOrders.push({ writerFirst, result, before, after, state });
+    assert.deepEqual(state, {
+      facilityStatus: 'suspended',
+      facilityVersion: 2,
+      membershipStatus: writerFirst ? 'invited' : 'active',
+      membershipVersion: writerFirst ? 1 : 2,
+      hasInvite: writerFirst,
+      hasExpiry: writerFirst,
+    });
+    // The run-owned direct status fixture emits no service effects.
+    const expectedMutations = writerFirst ? 1 : 2;
+    assert.deepEqual(after, {
+      audit: before.audit + expectedMutations,
+      outbox: before.outbox + expectedMutations,
+      receipts: before.receipts + expectedMutations,
+    });
   }
 }
 
