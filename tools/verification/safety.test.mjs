@@ -47,6 +47,7 @@ test('container has no host service, credentials, writable source or retained vo
     '--read-only',
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
+    '--cpus=2',
   ])
     assert.ok(args.includes(required));
   assert.ok(args.includes(`--user=${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`));

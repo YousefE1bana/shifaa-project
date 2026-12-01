@@ -25,9 +25,10 @@ overrides:
   'vitest@4.1.0': 4.1.12
   'vite@>=7.0.0 <7.3.7': 7.3.7
   'yaml@>=2.0.0 <2.8.3': 2.8.3
-  # Fingerprint's published SDK 57 range still selects vulnerable traversal tools.
-  # Keep this exception scoped to that consumer; verify real fingerprint output.
-  '@expo/fingerprint@0.20.14>glob': 14.0.3
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.0 # GHSA-ghv9-86vm-4v8m
+  'glob@>=14.0.0 <14.0.6': 14.0.6 # GHSA-qxr8-q827-836c
+  # Fingerprint declares glob 13; retain its existing version-14 override.
+  '@expo/fingerprint@0.20.14>glob': 14.0.6
   '@expo/fingerprint@0.20.14>minimatch': 11.0.1
 
 minimumReleaseAgeExclude:

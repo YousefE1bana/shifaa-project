@@ -29,6 +29,12 @@ const record: { inputs: { path: string; historical: { gitBlob: string } }[] } = 
   readFileSync(join(source, recordPath), 'utf8'),
 );
 
+function expectHistoricalBlob(actual: Buffer | undefined, blob: string, path: string) {
+  const expected = execFileSync('git', ['cat-file', 'blob', blob], { cwd: source });
+  // Compare raw bytes without the test runner's per-element object comparison.
+  expect(actual?.equals(expected), path).toBe(true);
+}
+
 function fixture(run: (root: string) => void) {
   const parent = join(source, 'artifacts/feature-011/history-reader-fixtures');
   mkdirSync(parent, { recursive: true });
@@ -58,13 +64,9 @@ describe('PR #509 exact append-only historical compatibility', () => {
         [...new Set([...record.inputs, ...binding.inputs].map((input) => input.path))].sort(),
       );
       for (const input of record.inputs)
-        expect(historical.get(input.path)).toEqual(
-          execFileSync('git', ['cat-file', 'blob', input.historical.gitBlob], { cwd: source }),
-        );
+        expectHistoricalBlob(historical.get(input.path), input.historical.gitBlob, input.path);
       for (const input of binding.inputs.filter((input) => input.path !== master))
-        expect(historical.get(input.path)).toEqual(
-          execFileSync('git', ['cat-file', 'blob', input.predecessor.gitBlob], { cwd: source }),
-        );
+        expectHistoricalBlob(historical.get(input.path), input.predecessor.gitBlob, input.path);
     });
   });
 
@@ -132,9 +134,7 @@ describe('PR #509 exact append-only historical compatibility', () => {
         record.inputs.map((input) => input.path).sort(),
       );
       for (const input of record.inputs)
-        expect(historical.get(input.path)).toEqual(
-          execFileSync('git', ['cat-file', 'blob', input.historical.gitBlob], { cwd: source }),
-        );
+        expectHistoricalBlob(historical.get(input.path), input.historical.gitBlob, input.path);
     });
   });
 
