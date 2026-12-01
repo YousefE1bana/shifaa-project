@@ -4232,9 +4232,9 @@ function cloneWorkforceFacility(db, facility) {
     db,
     `INSERT INTO identity.facilities (
     id,facility_type,name_ar,name_en,facility_status,governorate_code,city,district,
-    address_line,created_by_person_id,version
+    address_line,created_by_person_id
   ) SELECT '${id}',facility_type,name_ar,name_en,facility_status,governorate_code,
-    city,district,address_line,created_by_person_id,version
+    city,district,address_line,created_by_person_id
     FROM identity.facilities WHERE id='${facility}';`,
   );
   return id;
