@@ -284,6 +284,11 @@ async function workforcePost(url, person, payload, key) {
     },
   });
   const body = response.json();
+  if (response.statusCode >= 400 && url.startsWith('/v1/facility-membership-invites/')) {
+    const token = decodeURIComponent(url.split('/')[3]);
+    assert.equal(body.instance, '/v1/facility-membership-invites/:token/accept');
+    assert.equal(response.body.includes(token), false, 'Problem response exposed the invite token');
+  }
   return { body, result: { status: response.statusCode, code: body.code, requestId } };
 }
 
@@ -450,6 +455,8 @@ async function verifyWorkforceAuthorityOrder({
   assert.ok(typeof invite.body.invite_token === 'string');
   const url =
     '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
+  const acceptKey = randomUUID();
+  let historicalAcceptance;
   const denial = {
     facility: { status: 409, code: 'facility-inactive' },
     licence: { status: 409, code: 'professional-license-invalid' },
@@ -471,7 +478,7 @@ async function verifyWorkforceAuthorityOrder({
       }
       return replay.result;
     }
-    const response = await workforcePost(url, invitee, {}, randomUUID());
+    const response = await workforcePost(url, invitee, {}, acceptKey);
     observed.operation = response.result;
     assert.equal(response.result.status, writerFirst ? denial.status : 200);
     assert.equal(response.body.invite_token, undefined);
@@ -481,6 +488,7 @@ async function verifyWorkforceAuthorityOrder({
     } else {
       assert.equal(response.body.id, invite.body.id);
       assert.equal(response.body.version, 2);
+      historicalAcceptance = response.body;
     }
     return response.result;
   };
@@ -507,12 +515,21 @@ async function verifyWorkforceAuthorityOrder({
     writerFirst ? operation : changeAuthority,
     observed,
   );
+  let subjectReplay;
+  if (kind === 'facility' && !writerFirst) {
+    checkpoint = 'bound subject replay after facility suspension';
+    const replay = await workforcePost(url, invitee, {}, acceptKey);
+    assert.equal(replay.result.status, 200);
+    assert.deepEqual(replay.body, historicalAcceptance);
+    subjectReplay = replay.result;
+  }
   return {
     id: invite.body.id,
     invite: invite.result,
     operation: writerFirst ? order.second : order.first,
     writer: writerFirst ? order.first : order.second,
     wait: order.wait,
+    ...(subjectReplay && { subjectReplay }),
   };
 }
 

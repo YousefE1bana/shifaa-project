@@ -265,6 +265,11 @@ describe('facility onboarding and contextual RBAC', () => {
       payload: {},
     });
     expect(expiredAccept.statusCode).toBe(409);
+    expect(expiredAccept.json()).toMatchObject({
+      code: 'invite-expired',
+      instance: '/v1/facility-membership-invites/:token/accept',
+    });
+    expect(expiredAccept.body.includes(invite.json().invite_token)).toBe(false);
     invitedMembership.invite_expires_at = '2026-08-12T08:00:00Z';
     const acceptRequest = {
       method: 'POST' as const,

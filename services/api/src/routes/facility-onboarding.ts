@@ -359,32 +359,47 @@ export async function registerFacilityOnboardingRoutes(
       );
     },
   );
-  app.post(workforceAcceptRoute, { schema: { params: params('token') } }, (r, p) => {
-    const { token } = r.params as { token: string };
-    return mutate(r, p, deps, 200, (actor) => deps.service.acceptMembership(actor, token), {
-      route: workforceAcceptRoute,
-      body: {
-        operation: 'f003.workforce.accept.v1',
-        commitment: createHash('sha256')
-          .update('shifaa:f003:workforce-accept:v1\0', 'utf8')
-          .update(token, 'utf8')
-          .digest('hex'),
+  app.post(
+    workforceAcceptRoute,
+    {
+      schema: { params: params('token') },
+      preSerialization: async (_request, reply, payload) => {
+        if (reply.statusCode < 400 || typeof payload !== 'object' || payload === null)
+          return payload;
+        return { ...payload, instance: workforceAcceptRoute };
       },
-      authorizeReplay: async (actor, result) => {
-        const receipt = receiptFields(result);
-        const id = workforceTarget(receipt['id']);
-        const person_id = workforceTarget(receipt['person_id']);
-        const facility_id = workforceTarget(receipt['facility_id']);
-        if (
-          !id ||
-          !person_id ||
-          !facility_id ||
-          !(await deps.service.canReplayWorkforceAcceptance(actor, { id, person_id, facility_id }))
-        )
-          concealedTarget();
-      },
-    });
-  });
+    },
+    (r, p) => {
+      const { token } = r.params as { token: string };
+      return mutate(r, p, deps, 200, (actor) => deps.service.acceptMembership(actor, token), {
+        route: workforceAcceptRoute,
+        body: {
+          operation: 'f003.workforce.accept.v1',
+          commitment: createHash('sha256')
+            .update('shifaa:f003:workforce-accept:v1\0', 'utf8')
+            .update(token, 'utf8')
+            .digest('hex'),
+        },
+        authorizeReplay: async (actor, result) => {
+          const receipt = receiptFields(result);
+          const id = workforceTarget(receipt['id']);
+          const person_id = workforceTarget(receipt['person_id']);
+          const facility_id = workforceTarget(receipt['facility_id']);
+          if (
+            !id ||
+            !person_id ||
+            !facility_id ||
+            !(await deps.service.canReplayWorkforceAcceptance(actor, {
+              id,
+              person_id,
+              facility_id,
+            }))
+          )
+            concealedTarget();
+        },
+      });
+    },
+  );
   app.patch(
     '/v1/facilities/:facilityId/memberships/:membershipId',
     {
