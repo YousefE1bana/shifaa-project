@@ -458,22 +458,23 @@ async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence
     }
     return response.result;
   };
-  const suspend = async (tx) => {
-    // The synthetic reviewer context is the same one exercised by the F003 facility fixture.
-    await tx`select set_config('shifaa.person_id', 'f0110000-0000-4000-8000-000000000008', true),
+  const suspend = () =>
+    repository.withRawTransaction(async (tx) => {
+      // The synthetic reviewer context is the same one exercised by the F003 facility fixture.
+      await tx`select set_config('shifaa.person_id', 'f0110000-0000-4000-8000-000000000008', true),
       set_config('shifaa.actor_role', 'ADM-FACILITY', true),
       set_config('shifaa.aal', '2', true),
       set_config('shifaa.purposes', 'facility_approval', true)`;
-    const rows = await tx`
+      const rows = await tx`
       update identity.facilities set facility_status = 'suspended', version = version + 1
       where id = ${facility}::uuid and facility_status = 'active' and version = 1
       returning version
     `;
-    observed.suspensionVersions = rows.map(({ version }) => version);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].version, 2);
-    return { version: 2 };
-  };
+      observed.suspensionVersions = rows.map(({ version }) => version);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].version, 2);
+      return { version: 2 };
+    });
   checkpoint = writerFirst
     ? 'facility suspension before acceptance'
     : 'acceptance before facility suspension';
@@ -494,11 +495,10 @@ async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence
 async function observeWorkforceTransactionOrder(first, second, observed) {
   const held = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const ready = Promise.withResolvers();
   const holder = repository.withRawTransaction(async (tx) => {
     const [{ pid }] = await tx`select pg_backend_pid() as pid`;
     await tx`set local statement_timeout = '10s'`;
-    const result = await first(tx);
+    const result = await first();
     held.resolve(pid);
     await release.promise;
     return result;
@@ -508,26 +508,25 @@ async function observeWorkforceTransactionOrder(first, second, observed) {
   try {
     const holderPid = await Promise.race([held.promise, holder]);
     observed.holderPid = holderPid;
-    contender = repository.withRawTransaction(async (tx) => {
-      const [{ pid }] = await tx`select pg_backend_pid() as pid`;
-      await tx`set local statement_timeout = '10s'`;
-      ready.resolve(pid);
-      return second(tx);
-    });
-    const contenderPid = await Promise.race([ready.promise, contender]);
-    observed.contenderPid = contenderPid;
-    assert.notEqual(contenderPid, holderPid);
+    // Let the contender own its transaction so a denied HTTP request rolls back
+    // through the production idempotency path before Fastify maps the error.
+    contender = second();
+    contender.catch(() => {});
     for (let attempt = 0; attempt < 60; attempt += 1) {
-      const [observation] = await repository.withRawTransaction(
+      const waiting = await repository.withRawTransaction(
         (tx) => tx`
-        select a.wait_event_type as "waitType", ${holderPid}::integer = any(pg_blocking_pids(a.pid)) as blocked
-        from pg_stat_activity a where a.pid = ${contenderPid}::integer
+        select a.pid as "contenderPid", a.wait_event_type as "waitType"
+        from pg_stat_activity a
+        where a.usename = current_user and a.datname = current_database()
+          and a.pid <> ${holderPid}::integer and ${holderPid}::integer = any(pg_blocking_pids(a.pid))
       `,
       );
+      assert.ok(waiting.length <= 1, 'Expected at most one blocked app session');
+      const [observation] = waiting;
       observed.wait = observation ?? null;
-      if (observation?.blocked) {
+      if (observation) {
         assert.equal(observation.waitType, 'Lock');
-        wait = { holderPid, contenderPid, ...observation };
+        wait = { holderPid, ...observation, blocked: true };
         break;
       }
       await delay(20);
