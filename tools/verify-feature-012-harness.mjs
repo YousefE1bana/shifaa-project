@@ -4288,45 +4288,82 @@ function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
 
 function verifyAcceptancePolicyOrders(report, db, invoke, read, actors) {
   report.acceptancePolicyOrders = [];
-  for (const writerFirst of [true, false]) {
+  const orders = ['facility', 'licence', 'revocation', 'disclosure'].flatMap((kind) =>
+    [true, false].map((writerFirst) => ({ kind, writerFirst })),
+  );
+  for (const { kind, writerFirst } of orders) {
     const facility = cloneWorkforceFacility(db, actors.facility);
+    const licence = kind === 'licence' ? cloneWorkforceLicence(db, actors.licence) : actors.licence;
     const fixture = read(`SELECT json_build_object(
       'status',facility_status,'version',version,'ownerMatch',created_by_person_id='${actors.owner}')
       FROM identity.facilities WHERE id='${facility}';`);
-    const trial = { writerFirst, fixture };
+    const trial = { kind, writerFirst, fixture };
     report.acceptancePolicyOrders.push(trial);
     assert.deepEqual(fixture, { status: 'active', version: 1, ownerMatch: true });
     const before = workforceEffectTotals(read);
-    const result = invoke('workforce-authority-order-api', { ...actors, facility, writerFirst });
+    const result = invoke('workforce-authority-order-api', {
+      ...actors,
+      facility,
+      licence,
+      kind,
+      writerFirst,
+    });
     assert.match(result.id, /^[a-f0-9-]{36}$/);
     assert.equal(result.invite.status, 201);
-    assert.equal(result.accept.status, writerFirst ? 409 : 200);
+    const expectedStatus = {
+      facility: [409, 200],
+      licence: [409, 200],
+      revocation: [404, 200],
+      disclosure: [404, 201],
+    }[kind][writerFirst ? 0 : 1];
+    assert.equal(result.operation.status, expectedStatus);
     assert.equal(result.wait.waitType, 'Lock');
     assert.ok(result.wait.blocked && result.wait.holderPid !== result.wait.contenderPid);
     const state = read(`SELECT json_build_object(
       'facilityStatus',f.facility_status,'facilityVersion',f.version,
+      'ownerMatch',f.created_by_person_id='${actors.owner}',
+      'licenceStatus',l.status,
       'membershipStatus',m.membership_status,'membershipVersion',m.version,
       'hasInvite',m.invite_token_hash IS NOT NULL,'hasExpiry',m.invite_expires_at IS NOT NULL)
       FROM identity.facilities f JOIN identity.facility_memberships m ON m.facility_id=f.id
+      JOIN identity.professional_licenses l ON l.id=m.employment_license_id
       WHERE f.id='${facility}' AND m.id='${result.id}' AND m.person_id='${actors.invitee}';`);
     const after = workforceEffectTotals(read);
     Object.assign(trial, { result, before, after, state });
+    const accepted = !writerFirst && kind !== 'disclosure';
+    const retainedInvite = kind !== 'revocation' && !accepted;
     assert.deepEqual(state, {
-      facilityStatus: 'suspended',
-      facilityVersion: 2,
-      membershipStatus: writerFirst ? 'invited' : 'active',
-      membershipVersion: writerFirst ? 1 : 2,
-      hasInvite: writerFirst,
-      hasExpiry: writerFirst,
+      facilityStatus: kind === 'facility' ? 'suspended' : 'active',
+      facilityVersion: kind === 'facility' || kind === 'disclosure' ? 2 : 1,
+      ownerMatch: kind !== 'disclosure',
+      licenceStatus: kind === 'licence' ? 'suspended' : 'verified',
+      membershipStatus: kind === 'revocation' ? 'ended' : accepted ? 'active' : 'invited',
+      membershipVersion: 1 + Number(accepted) + Number(kind === 'revocation'),
+      hasInvite: retainedInvite,
+      hasExpiry: retainedInvite,
     });
     // The run-owned direct status fixture emits no service effects.
-    const expectedMutations = writerFirst ? 1 : 2;
+    const expectedMutations = accepted ? 2 : 1;
     assert.deepEqual(after, {
       audit: before.audit + expectedMutations,
       outbox: before.outbox + expectedMutations,
       receipts: before.receipts + expectedMutations,
     });
   }
+}
+
+function cloneWorkforceLicence(db, licence) {
+  const id = randomUUID();
+  sql(
+    db,
+    `INSERT INTO identity.professional_licenses (
+    id,person_id,profession,specialty_code,number_ciphertext,number_hash,issuer,
+    expires_on,status,evidence_object_id,masked_license_number
+  ) SELECT '${id}',person_id,profession,specialty_code,number_ciphertext,
+    sha256(convert_to('${id}', 'UTF8')),issuer,expires_on,status,evidence_object_id,masked_license_number
+    FROM identity.professional_licenses WHERE id='${licence}';`,
+  );
+  return id;
 }
 
 function verifyPredecessorAppointmentLink(report, db, invoke, read) {

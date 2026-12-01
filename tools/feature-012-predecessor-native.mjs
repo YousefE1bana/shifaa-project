@@ -431,26 +431,51 @@ async function membershipInviteApi({
   return result;
 }
 
-async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence, writerFirst }) {
-  const observed = (transport = { writerFirst });
+async function verifyWorkforceAuthorityOrder({
+  facility,
+  owner,
+  invitee,
+  licence,
+  kind,
+  writerFirst,
+}) {
+  const observed = (transport = { kind, writerFirst });
   checkpoint = 'ordered acceptance fixture invitation';
-  const invite = await workforcePost(
-    '/v1/facilities/' + facility + '/memberships',
-    owner,
-    workforceInviteInput(invitee, licence),
-    randomUUID(),
-  );
+  const inviteUrl = '/v1/facilities/' + facility + '/memberships';
+  const inviteInput = workforceInviteInput(invitee, licence);
+  const inviteKey = randomUUID();
+  const invite = await workforcePost(inviteUrl, owner, inviteInput, inviteKey);
   assert.equal(invite.result.status, 201);
   assert.ok(typeof invite.body.invite_token === 'string');
   const url =
     '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
-  const accept = async () => {
+  const denial = {
+    facility: { status: 409, code: 'facility-inactive' },
+    licence: { status: 409, code: 'professional-license-invalid' },
+    revocation: { status: 404, code: 'not-found' },
+    disclosure: { status: 404, code: 'not-found' },
+  }[kind];
+  assert.ok(denial);
+  const operation = async () => {
+    if (kind === 'disclosure') {
+      const replay = await workforcePost(inviteUrl, owner, inviteInput, inviteKey);
+      observed.operation = replay.result;
+      assert.equal(replay.result.status, writerFirst ? denial.status : 201);
+      if (writerFirst) {
+        assert.equal(replay.result.code, denial.code);
+        assert.equal(replay.body.id, undefined);
+        assert.equal(replay.body.invite_token, undefined);
+      } else {
+        assert.deepEqual(replay.body, invite.body);
+      }
+      return replay.result;
+    }
     const response = await workforcePost(url, invitee, {}, randomUUID());
-    observed.acceptance = response.result;
-    assert.equal(response.result.status, writerFirst ? 409 : 200);
+    observed.operation = response.result;
+    assert.equal(response.result.status, writerFirst ? denial.status : 200);
     assert.equal(response.body.invite_token, undefined);
     if (writerFirst) {
-      assert.equal(response.result.code, 'facility-inactive');
+      assert.equal(response.result.code, denial.code);
       assert.equal(response.body.id, undefined);
     } else {
       assert.equal(response.body.id, invite.body.id);
@@ -458,38 +483,70 @@ async function verifyWorkforceAuthorityOrder({ facility, owner, invitee, licence
     }
     return response.result;
   };
-  const suspend = () =>
+  const changeAuthority = () =>
     repository.withRawTransaction(async (tx) => {
-      // The synthetic reviewer context is the same one exercised by the F003 facility fixture.
-      await tx`select set_config('shifaa.person_id', 'f0110000-0000-4000-8000-000000000008', true),
-      set_config('shifaa.actor_role', 'ADM-FACILITY', true),
-      set_config('shifaa.aal', '2', true),
-      set_config('shifaa.purposes', 'facility_approval', true)`;
-      const rows = await tx`
-      update identity.facilities set facility_status = 'suspended', version = version + 1
-      where id = ${facility}::uuid and facility_status = 'active' and version = 1
-      returning version
-    `;
-      observed.suspensionVersions = rows.map(({ version }) => version);
+      const rows = await changeWorkforceFixture(tx, {
+        kind,
+        owner,
+        facility,
+        licence,
+        invitee,
+        id: invite.body.id,
+      });
+      observed.writerVersions = rows.map(({ version }) => version);
+      const expectedVersion = kind === 'revocation' && !writerFirst ? 3 : 2;
       assert.equal(rows.length, 1);
-      assert.equal(rows[0].version, 2);
-      return { version: 2 };
+      assert.equal(rows[0].version, expectedVersion);
+      return { version: expectedVersion };
     });
-  checkpoint = writerFirst
-    ? 'facility suspension before acceptance'
-    : 'acceptance before facility suspension';
+  checkpoint =
+    kind + (writerFirst ? ' writer before API operation' : ' API operation before writer');
   const order = await observeWorkforceTransactionOrder(
-    writerFirst ? suspend : accept,
-    writerFirst ? accept : suspend,
+    writerFirst ? changeAuthority : operation,
+    writerFirst ? operation : changeAuthority,
     observed,
   );
   return {
     id: invite.body.id,
     invite: invite.result,
-    accept: writerFirst ? order.second : order.first,
-    suspension: writerFirst ? order.first : order.second,
+    operation: writerFirst ? order.second : order.first,
+    writer: writerFirst ? order.first : order.second,
     wait: order.wait,
   };
+}
+
+async function changeWorkforceFixture(tx, { kind, owner, facility, licence, invitee, id }) {
+  // These writes are scoped to the run-owned rows and existing synthetic F003 roles.
+  if (kind === 'revocation') {
+    await tx`select set_config('shifaa.person_id', ${owner}, true)`;
+    return tx`
+      update identity.facility_memberships set membership_status = 'ended',
+        invite_token_hash = null, invite_expires_at = null, version = version + 1
+      where id = ${id}::uuid and facility_id = ${facility}::uuid and person_id = ${invitee}::uuid
+        and membership_status in ('invited', 'active')
+      returning version`;
+  }
+  const purpose = kind === 'licence' ? 'professional_license_review' : 'facility_approval';
+  await tx`select set_config('shifaa.person_id', 'f0110000-0000-4000-8000-000000000008', true),
+    set_config('shifaa.actor_role', 'ADM-FACILITY', true),
+    set_config('shifaa.aal', '2', true),
+    set_config('shifaa.purposes', ${purpose}, true)`;
+  if (kind === 'licence') {
+    return tx`
+      update identity.professional_licenses set status = 'suspended', version = version + 1
+      where id = ${licence}::uuid and person_id = ${invitee}::uuid and status = 'verified' and version = 1
+      returning version`;
+  }
+  if (kind === 'disclosure') {
+    return tx`
+      update identity.facilities set created_by_person_id = ${invitee}::uuid, version = version + 1
+      where id = ${facility}::uuid and created_by_person_id = ${owner}::uuid and version = 1
+      returning version`;
+  }
+  return tx`
+      update identity.facilities set facility_status = 'suspended', version = version + 1
+      where id = ${facility}::uuid and facility_status = 'active' and version = 1
+      returning version`;
 }
 
 async function observeWorkforceTransactionOrder(first, second, observed) {
