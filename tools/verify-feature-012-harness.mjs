@@ -4027,7 +4027,7 @@ function verifyPredecessorAllergyApi(report, db, invoke, read, clinicianReport) 
 }
 
 const workforceCorrectionMigration =
-  'supabase/migrations/20261112001204_f003_workforce_eligibility.sql';
+  'supabase/migrations/20261112001209_f003_workforce_eligibility.sql';
 
 function installWorkforceCorrection(db, report) {
   const migration = git(root, ['show', receipt.base + ':' + workforceCorrectionMigration]);
