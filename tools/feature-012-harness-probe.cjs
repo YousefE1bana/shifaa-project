@@ -7,7 +7,9 @@ const appRequire = createRequire('/opt/deps/services/api/package.json');
 const postgres = appRequire('postgres');
 const Fastify = appRequire('fastify');
 const fixturePath = '/tmp/f012-admission-fixtures.json';
-const authURL = 'http://auth:9999';
+const authURL = process.env.F012_RECOVERY_ANON_KEY
+  ? 'http://kong:8000/auth/v1'
+  : 'http://auth:9999';
 const role = 'f012_probe';
 const bind = (tx, subject) =>
   tx.unsafe("select set_config('f012_probe.subject', $1, true)", [subject]);
@@ -15,12 +17,16 @@ const bind = (tx, subject) =>
 async function auth(path, options, timeoutMs = 2500) {
   return fetch(authURL + path, {
     ...options,
+    headers: {
+      ...options?.headers,
+      ...(process.env.F012_RECOVERY_ANON_KEY ? { apikey: process.env.F012_RECOVERY_ANON_KEY } : {}),
+    },
     redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
-async function fixtures() {
+async function fixtures(clinical = false) {
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     const response = await auth('/health').catch(() => null);
@@ -28,7 +34,7 @@ async function fixtures() {
     await new Promise((resume) => setTimeout(resume, 750));
   }
   const persons = [];
-  for (let index = 0; index < 2; index += 1) {
+  for (let index = 0; index < (clinical ? 4 : 2); index += 1) {
     const email = randomUUID() + '@example.invalid';
     const password = 'Aa9!' + randomBytes(32).toString('hex');
     const response = await auth('/signup', {
@@ -40,6 +46,12 @@ async function fixtures() {
     const { access_token: token, refresh_token: refreshToken, user } = await response.json();
     const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
     assert.equal(claims.sub, user.id);
+    if (process.env.F012_RECOVERY_ANON_KEY) {
+      assert.ok(
+        claims.iss === authURL,
+        'Native signup issuer did not match the configured gateway',
+      );
+    }
     persons.push({
       subject: user.id,
       session: claims.session_id,
@@ -50,6 +62,7 @@ async function fixtures() {
       password,
     });
   }
+  if (clinical) for (const person of persons) await enrollTotp(person);
   writeFileSync(fixturePath, JSON.stringify(persons), { flag: 'wx', mode: 0o600 });
   console.log(
     JSON.stringify(persons.map(({ subject, session, person }) => ({ subject, session, person }))),
@@ -99,42 +112,46 @@ function nativeClaims(token) {
   return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
 }
 
+async function enrollTotp(person) {
+  const initial = nativeClaims(person.token);
+  assert.equal(initial.aal, 'aal1');
+  assert.ok(initial.amr.some(({ method }) => method === 'password'));
+  const factor = await requireAuthJson('/factors', 'POST', { factor_type: 'totp' }, person.token);
+  const path = '/factors/' + factor.id;
+  const challenge = await requireAuthJson(path + '/challenge', 'POST', {}, person.token);
+  const verified = await requireAuthJson(
+    path + '/verify',
+    'POST',
+    {
+      challenge_id: challenge.id,
+      code: totp(factor.totp.secret),
+    },
+    person.token,
+  );
+  const claims = nativeClaims(verified.access_token);
+  assert.equal(claims.sub, person.subject);
+  assert.equal(claims.session_id, person.session);
+  if (process.env.F012_RECOVERY_ANON_KEY) {
+    assert.ok(claims.iss === authURL, 'Native MFA issuer did not match the configured gateway');
+  }
+  assert.equal(claims.aal, 'aal2');
+  assert.ok(
+    claims.amr.some(({ method, timestamp }) => method === 'totp' && Number.isInteger(timestamp)),
+  );
+  person.factor = factor.id;
+  if (process.env.F012_RECOVERY_MAIL === 'true') {
+    person.factorSecret = factor.totp.secret;
+    person.refreshToken = verified.refresh_token;
+  }
+  person.token = verified.access_token;
+  return { factor: person.factor, initialAal: initial.aal, verifiedAal: claims.aal };
+}
+
 async function prepareNativeMutation(operation, persons) {
   const summaries = [];
   for (const person of persons) {
     if (operation === 'downgrade') {
-      const initial = nativeClaims(person.token);
-      assert.equal(initial.aal, 'aal1');
-      assert.ok(initial.amr.some(({ method }) => method === 'password'));
-      const factor = await requireAuthJson(
-        '/factors',
-        'POST',
-        { factor_type: 'totp' },
-        person.token,
-      );
-      const path = '/factors/' + factor.id;
-      const challenge = await requireAuthJson(path + '/challenge', 'POST', {}, person.token);
-      const verified = await requireAuthJson(
-        path + '/verify',
-        'POST',
-        {
-          challenge_id: challenge.id,
-          code: totp(factor.totp.secret),
-        },
-        person.token,
-      );
-      const claims = nativeClaims(verified.access_token);
-      assert.equal(claims.sub, person.subject);
-      assert.equal(claims.session_id, person.session);
-      assert.equal(claims.aal, 'aal2');
-      assert.ok(
-        claims.amr.some(
-          ({ method, timestamp }) => method === 'totp' && Number.isInteger(timestamp),
-        ),
-      );
-      person.factor = factor.id;
-      person.token = verified.access_token;
-      summaries.push({ factor: person.factor, initialAal: initial.aal, verifiedAal: claims.aal });
+      summaries.push(await enrollTotp(person));
     } else {
       assert.equal(operation, 'recovery');
       const link = await requireAuthJson(
@@ -342,8 +359,8 @@ async function main() {
     } else {
       await mutateNative(operation, persons[Number(fixtureIndex)]);
     }
-  } else if (phase === 'fixtures') {
-    await fixtures();
+  } else if (phase === 'fixtures' || phase === 'clinical-fixtures') {
+    await fixtures(phase === 'clinical-fixtures');
   } else if (process.argv[2] === 'probe') {
     await exercise(JSON.parse(readFileSync(fixturePath, 'utf8')));
   } else if (['local-logout', 'local-logout-held'].includes(process.argv[2])) {
@@ -381,7 +398,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error('Probe failed: ' + (error.code ?? error.name));
-  process.exitCode = 1;
-});
+module.exports = { totp };
+if (require.main === module || process.argv[1] === '-') {
+  main().catch((error) => {
+    console.error('Probe failed: ' + (error.code ?? error.name));
+    process.exitCode = 1;
+  });
+}

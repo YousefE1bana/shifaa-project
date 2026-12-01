@@ -1,0 +1,290 @@
+{
+  "status": "UNEXECUTED",
+  "emergencyAxes": {
+    "source": "spec.md#q2--approved-logical-scenario-to-field-matrix",
+    "window": ["active", "expired"],
+    "request": ["live", "terminal-invalid"],
+    "pharmacist": ["pending", "approved", "rejected"],
+    "secondPhysician": ["pending", "approved", "rejected"],
+    "signing": ["not committed", "committed"],
+    "cardinality": 72,
+    "interpretation": "Apply the ordered Q2 table to every combination; invalid asserted windows are not activation evidence. Unstarted and exact-boundary cases are separate."
+  },
+  "cases": [
+    {
+      "id": "normal-warning-required",
+      "task": "T031",
+      "source": "spec.md#ac-04--warning-versus-contraindicated-hard-stop",
+      "steps": [
+        "Use the accepted W-M and W-NA synthetic contexts.",
+        "Omit each required warning field in turn, then provide the fields appropriate to the bound context."
+      ],
+      "expect": [
+        "W-M requires structured reason, justification and monitoring; W-NA requires reason and justification without fabricated monitoring.",
+        "Missing required input has no acknowledgement effect; a valid acknowledgement does not clear a contraindication or sign."
+      ]
+    },
+    {
+      "id": "normal-warning-source-change",
+      "task": "T031",
+      "source": "spec.md#q2--approved-logical-scenario-to-field-matrix",
+      "steps": [
+        "Acknowledge a current synthetic warning, then use a changed relevant source state and refresh."
+      ],
+      "expect": [
+        "Prior acknowledgement remains historical and cannot be relied upon for changed evidence; recheck is required."
+      ]
+    },
+    {
+      "id": "normal-request-required",
+      "task": "T031",
+      "source": "spec.md#ac-04--warning-versus-contraindicated-hard-stop",
+      "steps": [
+        "Use the approved N context; omit rationale, alternatives, monitoring and request expiry one at a time, then provide all fields."
+      ],
+      "expect": [
+        "Each missing field prevents a request; complete input permits the separately reviewed request under current conditions."
+      ]
+    },
+    {
+      "id": "normal-claim-and-separate-sign",
+      "task": "T031",
+      "source": "spec.md#ac-05--normal-independent-review",
+      "steps": [
+        "A distinct current pharmacist discovers and claims a live request, reviews it, and approves; the prescriber then chooses the separate sign action."
+      ],
+      "expect": [
+        "Discovery precedes claimed detail; approval does not itself sign; the separate action uses current evidence and approval."
+      ]
+    },
+    {
+      "id": "normal-rejection-and-stale",
+      "task": "T031",
+      "source": "spec.md#ac-08--claims-release-takeover-and-cross-lane-races",
+      "steps": [
+        "Review a rejected request and separately refresh a request after its displayed version changes."
+      ],
+      "expect": [
+        "Rejection does not permit normal sign or reopen; a stale version conflicts and requires current refresh."
+      ]
+    },
+    {
+      "id": "normal-lease-boundary",
+      "task": "T031",
+      "source": "tasks.md#phase-4--us2--j-02-warning-and-normal-independent-review",
+      "steps": [
+        "Plan cases for the earliest assignment and request expiry boundaries, including equality, replay and heartbeat."
+      ],
+      "expect": [
+        "Equality is expired; an assignment ends at its earliest applicable limit, and replay or heartbeat does not extend it."
+      ]
+    },
+    {
+      "id": "normal-review-keyboard-locales",
+      "task": "T043",
+      "source": "spec.md#ac-15--bilingual-accessible-and-privacy-safe-outcomes",
+      "steps": [
+        "In Arabic and English, navigate the Clinic and Pharmacy normal-review flow by keyboard, including opening and closing a review."
+      ],
+      "expect": [
+        "Controls have accessible names, visible focus and appropriate direction; focus returns to its originating control."
+      ]
+    },
+    {
+      "id": "normal-discovery-minimum",
+      "task": "T043",
+      "source": "spec.md#ac-05--normal-independent-review",
+      "steps": [
+        "Open discovery before a claim, then claim an available case and view authorized detail."
+      ],
+      "expect": [
+        "Pre-claim discovery shows only permitted minimal information; detail appears only for the current valid holder."
+      ]
+    },
+    {
+      "id": "normal-held-conflict-rejection",
+      "task": "T043",
+      "source": "tasks.md#phase-4--us2--j-02-warning-and-normal-independent-review",
+      "steps": [
+        "Inspect a case held by another reviewer, a version conflict and a rejected request in the approved UI states."
+      ],
+      "expect": [
+        "Each state gives a truthful recovery path; a held case is not presented as available and a terminal rejection is not reopened."
+      ]
+    },
+    {
+      "id": "emergency-table",
+      "task": "T045",
+      "source": "spec.md#q2--approved-logical-scenario-to-field-matrix",
+      "steps": [
+        "Plan one data-driven case for each of the 72 emergencyAxes combinations, in the Q2 ordered-table priority."
+      ],
+      "expect": [
+        "Each combination follows its first matching Q2 row, including invalid states and immutable committed history; no synthetic medical rule is inferred."
+      ]
+    },
+    {
+      "id": "emergency-unstarted-boundary",
+      "task": "T045",
+      "source": "spec.md#ac-07--emergency-ordering-and-virtual-clock",
+      "steps": [
+        "Plan unstarted, immediately before expiry and exact expiry observations using the approved virtual clock design."
+      ],
+      "expect": [
+        "The window starts only on eligible second-physician approval; exact expiry follows the approved boundary, not the browser clock."
+      ]
+    },
+    {
+      "id": "emergency-late-review",
+      "task": "T045",
+      "source": "spec.md#q2--approved-logical-scenario-to-field-matrix",
+      "steps": [
+        "Plan a still-live pending pharmacist lane after expiry, and separately a terminal-invalid request."
+      ],
+      "expect": [
+        "A current pharmacist decision may complete the live lane; terminal-invalid requests have no late decision. Apply Q2 row 7 to any subsequent separate sign gate without resetting the expired window."
+      ]
+    },
+    {
+      "id": "emergency-delivery-history",
+      "task": "T045",
+      "source": "spec.md#ac-11--durable-obligation-delivery-and-worker-recovery",
+      "steps": [
+        "Consider failed and recovered delivery for an existing pending obligation and a case with a committed signature."
+      ],
+      "expect": [
+        "Delivery is not review or signing; the obligation persists and the earlier signature is not repeated or erased."
+      ]
+    },
+    {
+      "id": "emergency-lanes-and-sign",
+      "task": "T052",
+      "source": "spec.md#ac-07--emergency-ordering-and-virtual-clock",
+      "steps": [
+        "In each approved locale, inspect the independent review lanes, approve the eligible physician lane and return to Clinic."
+      ],
+      "expect": [
+        "The pharmacist obligation remains visible; physician approval does not itself sign and the separate sign action remains explicit."
+      ]
+    },
+    {
+      "id": "emergency-expiry-terminal",
+      "task": "T052",
+      "source": "spec.md#q2--approved-logical-scenario-to-field-matrix",
+      "steps": [
+        "Inspect approved live, expired and terminal emergency states, including the exact expiry boundary."
+      ],
+      "expect": [
+        "The UI reflects the current state without extending or restarting the window; terminal history is not presented as reopened."
+      ]
+    },
+    {
+      "id": "emergency-delivery-recovery",
+      "task": "T052",
+      "source": "spec.md#ac-11--durable-obligation-delivery-and-worker-recovery",
+      "steps": ["Show failed delivery and recovery, then refresh the pending review view."],
+      "expect": [
+        "Delivery status remains distinct from review; the durable obligation is still visible and no approval is implied."
+      ]
+    },
+    {
+      "id": "emergency-accessible-layout",
+      "task": "T052",
+      "source": "tasks.md#phase-5--us3--j-03-emergency-independent-lanes",
+      "steps": [
+        "Inspect Clinic and Pharmacy emergency views in Arabic and English using keyboard navigation at approved viewports."
+      ],
+      "expect": [
+        "Names, focus and reading direction remain usable and the displayed actions match each lane's state."
+      ]
+    },
+    {
+      "id": "projection-release-options",
+      "task": "T062",
+      "source": "tasks.md#phase-6--us4--j-04-explicit-subject-only-visibility",
+      "steps": [
+        "Using the approved C2 choices, inspect P-only, M-only, both and neither, then view the corresponding subject projections under current authority."
+      ],
+      "expect": [
+        "Each result reflects its explicitly released and authorized projection; signing alone is not patient release."
+      ]
+    },
+    {
+      "id": "projection-withdrawal-history",
+      "task": "T062",
+      "source": "tasks.md#phase-6--us4--j-04-explicit-subject-only-visibility",
+      "steps": [
+        "Release an eligible projection, withdraw it, then inspect readback and history in both read-before-withdraw and withdraw-before-read orderings."
+      ],
+      "expect": [
+        "The withdrawal is reflected in current reads and retained history; the same withdrawn target and revision cannot be manually re-released."
+      ]
+    },
+    {
+      "id": "projection-source-states",
+      "task": "T062",
+      "source": "spec.md#ac-13--medicationprescription-projection-and-ownership",
+      "steps": [
+        "Inspect the approved distinct missing, unavailable, stale, partial, freshness-unknown and verified-empty source states."
+      ],
+      "expect": [
+        "Each state is distinguishable; verified-empty is not represented as proof that medication does not exist, and a denied read is not an empty success."
+      ]
+    },
+    {
+      "id": "projection-status-history",
+      "task": "T062",
+      "source": "spec.md#ac-13--medicationprescription-projection-and-ownership",
+      "steps": [
+        "Inspect permitted current and historical prescription and medication projections."
+      ],
+      "expect": [
+        "Historical records are clearly identified; prescribed is not described as dispensed or active, and missing dispensing information stays missing."
+      ]
+    },
+    {
+      "id": "projection-responsive-locales",
+      "task": "T062",
+      "source": "tasks.md#phase-8--cross-cutting-verification-and-release-evidence",
+      "steps": [
+        "Compare Patient and Clinic states with approved C2/C3 manifests in Arabic and English at 360x800, 412x915, 768x1024 and 1440x900; inspect 200 percent text and applicable 400 percent web reflow."
+      ],
+      "expect": [
+        "Initial small-view controls are not occluded, focus remains visible and content reflows; this planned check is not human or native-device acceptance."
+      ]
+    },
+    {
+      "id": "uncertain-response-blocking",
+      "task": "T066",
+      "source": "tasks.md#phase-7--us5--j-05-uncertain-responses-and-recovery",
+      "steps": [
+        "In each applicable Clinic, Pharmacy and Patient view, show an uncertain or stale response in Arabic and English."
+      ],
+      "expect": [
+        "The affected action is blocked; actual status, reference and time where available and a safe next step are presented without optimistic success or a duplicate mutation."
+      ]
+    },
+    {
+      "id": "uncertain-reconnect",
+      "task": "T066",
+      "source": "spec.md#ac-09--uncertain-response-and-authorized-idempotent-replay",
+      "steps": [
+        "Restore connectivity after an uncertain response and use the provided reconciliation action while current authority remains valid."
+      ],
+      "expect": [
+        "The original operation is reconciled against current state without recreating or re-signing it; the UI reports the actual outcome."
+      ]
+    },
+    {
+      "id": "uncertain-authority-loss",
+      "task": "T066",
+      "source": "spec.md#ac-09--uncertain-response-and-authorized-idempotent-replay",
+      "steps": [
+        "Return to an uncertain operation after the applicable current read authority is no longer available."
+      ],
+      "expect": [
+        "Protected results are not disclosed, denial is not shown as an empty result, and the interface offers an appropriate safe next step."
+      ]
+    }
+  ]
+}

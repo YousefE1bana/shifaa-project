@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { publicationScenario } from './feature-012-publication-scenario.mjs';
 import {
   dependencyInputs,
+  excluded,
   git,
   hostExecutable,
   localDocker,
@@ -18,6 +20,22 @@ const dbImage =
   'public.ecr.aws/supabase/postgres@sha256:99b1729aeb0bac314445024fc149fbd39306170b61dd50800ccf180327ab3459';
 const authImage =
   'public.ecr.aws/supabase/gotrue@sha256:362659ca70eaa75ba05bbaf963caa84c1c5afe5e8fbf0777e17b830dd5f0f60a';
+const kongImage =
+  'public.ecr.aws/supabase/kong@sha256:1b53405d8680a09d6f44494b7990bf7da2ea43f84a258c59717d4539abf09f6d';
+const recoveryGateway = 'http://kong:8000';
+const mailpitImage =
+  'public.ecr.aws/supabase/mailpit@sha256:37a38e48e9338cd7e89dfeb487f37b02ebfcd9cb23111bed2d345e79d37d6dd6';
+
+function startRecoveryMail() {
+  const mail = create('mailpit', receipt.images.mailpit, {
+    tmpfs: { '/tmp': 'rw,nosuid,nodev,size=32m,mode=1777' },
+    flags: ['--network-alias', 'mailpit', '--read-only', '--cap-drop=ALL', '--user=1000:1000'],
+  });
+  const host = checkContainer(mail).HostConfig;
+  assert.equal(host.ReadonlyRootfs, true);
+  assert.deepEqual(host.CapDrop, ['ALL']);
+  return mail;
+}
 const label = 'shifaa.f012.admission';
 const dataDir = '/var/lib/postgresql/data';
 const fullId = /^[a-f0-9]{64}$/;
@@ -27,6 +45,8 @@ const password = () => randomBytes(32).toString('hex');
 const dbPassword = password();
 const authPassword = password();
 const apiPassword = password();
+const coreApiPassword = password();
+const workerPassword = password();
 const jwtSecret = password();
 const receipt = { run, containers: [], commands: [], negatives: [] };
 
@@ -245,10 +265,15 @@ const nativeSessionPolicy = {
   GOTRUE_HOOK_AFTER_USER_CREATED_ENABLED: 'false',
 };
 
-function startAuth(readSessionPolicy) {
+function startAuth(
+  readSessionPolicy,
+  signingKey,
+  issuer = 'http://auth:9999',
+  recoveryMail = false,
+) {
   return create('auth', receipt.images.auth, {
     env: {
-      API_EXTERNAL_URL: 'http://auth:9999',
+      API_EXTERNAL_URL: issuer,
       GOTRUE_SITE_URL: 'http://auth:9999',
       GOTRUE_API_HOST: '0.0.0.0',
       GOTRUE_API_PORT: '9999',
@@ -257,7 +282,8 @@ function startAuth(readSessionPolicy) {
         'postgres://supabase_auth_admin:' + authPassword + '@db:5432/postgres?sslmode=disable',
       GOTRUE_DB_MIGRATIONS_PATH: '/usr/local/etc/auth/migrations',
       GOTRUE_JWT_SECRET: jwtSecret,
-      GOTRUE_JWT_ISSUER: 'http://auth:9999',
+      ...(signingKey ? { GOTRUE_JWT_KEYS: JSON.stringify([signingKey]) } : {}),
+      GOTRUE_JWT_ISSUER: issuer,
       GOTRUE_JWT_EXP: '900',
       GOTRUE_JWT_AUD: 'authenticated',
       GOTRUE_JWT_DEFAULT_GROUP_NAME: 'authenticated',
@@ -265,10 +291,66 @@ function startAuth(readSessionPolicy) {
       GOTRUE_MAILER_AUTOCONFIRM: 'true',
       GOTRUE_DISABLE_SIGNUP: 'false',
       ...(readSessionPolicy ? nativeSessionPolicy : {}),
+      ...(recoveryMail
+        ? {
+            GOTRUE_SMTP_HOST: 'mailpit',
+            GOTRUE_SMTP_PORT: '1025',
+            GOTRUE_SMTP_ADMIN_EMAIL: 'auth@synthetic.shifaa.test',
+            GOTRUE_SMTP_SENDER_NAME: 'SHIFAA disposable recovery',
+            GOTRUE_MAILER_SUBJECTS_RECOVERY: 'SHIFAA local recovery code',
+            GOTRUE_MAILER_TEMPLATES_RECOVERY: 'http://probe:8123/f007-recovery.html',
+          }
+        : {}),
     },
     flags: ['--network-alias', 'auth'],
     command: ['auth'],
   });
+}
+
+function startRecoveryGateway(anonToken) {
+  // Auth route from the pinned Supabase CLI's Kong declaration. The other
+  // CLI services and its dashboard are outside this disposable focus.
+  const route = `_format_version: "1.1"
+services:
+  - name: auth-v1
+    url: http://auth:9999/
+    routes:
+      - name: auth-v1-all
+        strip_path: true
+        paths:
+          - /auth/v1/
+    plugins:
+      - name: cors
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "Authorization: Bearer ${anonToken}"
+`;
+  const gateway = create('kong', receipt.images.kong, {
+    tmpfs: { '/tmp': 'rw,nosuid,nodev,size=48m,mode=1777' },
+    env: {
+      F012_KONG_ROUTE: route,
+      KONG_DATABASE: 'off',
+      KONG_PREFIX: '/tmp/kong',
+      KONG_DECLARATIVE_CONFIG: '/tmp/f012-kong.yml',
+      KONG_PROXY_LISTEN: '0.0.0.0:8000',
+      KONG_ADMIN_LISTEN: 'off',
+      KONG_STATUS_LISTEN: 'off',
+      KONG_NGINX_WORKER_PROCESSES: '1',
+      KONG_PLUGINS: 'request-transformer,cors',
+      KONG_DNS_ORDER: 'LAST,A,CNAME',
+    },
+    flags: ['--network-alias', 'kong', '--read-only', '--cap-drop=ALL', '--entrypoint=/bin/sh'],
+    command: [
+      '-ec',
+      'umask 077; printf "%s" "$F012_KONG_ROUTE" > "$KONG_DECLARATIVE_CONFIG"; unset F012_KONG_ROUTE; exec /docker-entrypoint.sh kong docker-start',
+    ],
+  });
+  const gatewayHost = checkContainer(gateway).HostConfig;
+  assert.equal(gatewayHost.ReadonlyRootfs, true);
+  assert.deepEqual(gatewayHost.CapDrop, ['ALL']);
+  return gateway;
 }
 
 function observeNativePolicy(auth) {
@@ -288,11 +370,11 @@ function observeNativePolicy(auth) {
   receipt.nativePolicy = { environment: actual, absent, command: configuration.Cmd };
 }
 
-function disposableNativeAdminToken() {
+function disposableNativeToken(role) {
   const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const data = [
     part({ alg: 'HS256', typ: 'JWT' }),
-    part({ role: 'service_role', exp: Math.floor(Date.now() / 1000) + 180 }),
+    part({ role, exp: Math.floor(Date.now() / 1000) + 180 }),
   ].join('.');
   return data + '.' + createHmac('sha256', jwtSecret).update(data).digest('base64url');
 }
@@ -1074,9 +1156,31 @@ async function nativeDeadlineTrials(db, { subject, session }) {
   assert.match(results.reader.stdout, /^deadline\|t\|f$/m);
 }
 
-function applySealedF011(db) {
-  assert.ok(db.network === 'none' || db.network === networkId);
-  checkContainer(db);
+function applySealedF011(db, coreApiPeers) {
+  if (coreApiPeers) {
+    const [auth, probe, gateway, mail] = coreApiPeers;
+    const peers = mail
+      ? [db, mail, auth, gateway, probe]
+      : [db, auth, ...(gateway ? [gateway] : []), probe];
+    assert.deepEqual(
+      peers.map(({ role }) => role),
+      mail
+        ? ['db', 'mailpit', 'auth', 'kong', 'probe']
+        : gateway
+          ? ['db', 'auth', 'kong', 'probe']
+          : ['db', 'auth', 'probe'],
+    );
+    assert.deepEqual(
+      receipt.containers.map(({ id }) => id),
+      peers.map(({ id }) => id),
+    );
+    for (const resource of peers) {
+      assert.equal(resource.network, networkId);
+      assert.equal(checkContainer(resource).State.Running, true);
+    }
+  } else {
+    assert.equal(db.network, 'none');
+  }
   const predecessor = 'fbd2b5312a5038aad21db0001a17dac22bdcbf7e';
   const files = git(root, ['ls-tree', '--name-only', predecessor, 'supabase/migrations/'])
     .toString()
@@ -1098,8 +1202,8 @@ function applySealedF011(db) {
   }
 }
 
-async function nativeRetainedGuardTrials(db, probe, source, fixtures) {
-  applySealedF011(db);
+async function nativeRetainedGuardTrials(db, auth, probe, source, fixtures) {
+  applySealedF011(db, [auth, probe]);
   const result = (receipt.nativeRetainedGuard = { migrations: [], cases: {} });
   for (const path of [
     'supabase/migrations/20261112001200_f012_source_admission.sql',
@@ -1576,6 +1680,292 @@ async function sourceFenceLockConflict(db) {
   }
 }
 
+function captureWriterCatalog(db) {
+  const catalog = readFileSync(
+    safeSource(root, 'infra/db/tests/feature-012-participating-writers.sql'),
+  );
+  const result = {
+    sha256: createHash('sha256').update(catalog).digest('hex'),
+    ...observedSql(db, catalog),
+  };
+  (receipt.participatingWriters ??= {}).catalog = result;
+  assert.equal(result.exit, 0, result.stderr);
+  const rows = result.stdout.split(/\r?\n/);
+  for (const name of [
+    'identity.people',
+    'identity.patients',
+    'identity.care_relationships',
+    'clinical.content_artifact_admissibility_bindings',
+    'consent.purpose_versions',
+  ]) {
+    const prefix = `relation|${name}|`;
+    const relation = rows.find((line) => line.startsWith(prefix));
+    assert.ok(relation, `Missing RLS catalog observation for ${name}`);
+    const policy = JSON.parse(relation.slice(prefix.length));
+    assert.equal(policy.rls, true, name);
+    assert.equal(policy.forceRls, true, name);
+  }
+}
+
+function applyWriterBaseline(db, coreApiPeers) {
+  applySealedF011(db, coreApiPeers);
+  const migration = readFileSync(
+    safeSource(root, 'supabase/migrations/20261112001200_f012_source_admission.sql'),
+  );
+  receipt.migrationSha256 = createHash('sha256').update(migration).digest('hex');
+  receipt.migration = observedSql(db, migration);
+  assert.equal(receipt.migration.exit, 0, 'F012 source fence migration');
+}
+
+function runWriterCatalog(db, coreApiPeers) {
+  applyWriterBaseline(db, coreApiPeers);
+  captureWriterCatalog(db);
+}
+
+function runPredecessorSqlFixtures(db, paths) {
+  applyWriterBaseline(db);
+  receipt.predecessorWriterBehaviors = paths.map((path) => {
+    const fixture = readFileSync(safeSource(root, path));
+    assert.deepEqual(fixture, git(root, ['show', receipt.base + ':' + path]), path);
+    return {
+      path,
+      sha256: createHash('sha256').update(fixture).digest('hex'),
+      ...observedSql(db, fixture),
+    };
+  });
+  const failed = receipt.predecessorWriterBehaviors.filter(
+    (result) => result.exit !== 0 || !/^ROLLBACK$/m.test(result.stdout),
+  );
+  assert.equal(failed.length, 0, failed.map(({ path }) => path).join(', '));
+}
+
+function verifyPredecessorCarePredicates(
+  db,
+  { patient, clinician, unrelated, facility, encounter, starts },
+  results,
+) {
+  const otherPatient = randomUUID();
+  const otherFacility = randomUUID();
+  results.careFixture = observedSql(
+    db,
+    `BEGIN;
+    INSERT INTO identity.patients(id,person_id,medical_record_number,record_status)
+    VALUES ('${otherPatient}','${unrelated}','T012-other-care-subject','active');
+    INSERT INTO identity.facilities
+      (id,facility_type,name_ar,name_en,facility_status,governorate_code,city,district,address_line,created_by_person_id)
+    VALUES ('${otherFacility}','clinic','عيادة اختبار','Other synthetic clinic','active',
+      'C','Cairo','Test','Synthetic address','${clinician}');
+    COMMIT;`,
+  );
+  assert.equal(results.careFixture.exit, 0, results.careFixture.stderr);
+  results.carePredicates = [];
+
+  const check = (
+    name,
+    { action, actor = clinician, at = starts, scope = facility, subject = patient, expected },
+  ) => {
+    const statement =
+      action === 'getEncounter'
+        ? `SELECT clinical.feature_010_authorize_v1('getEncounter','${encounter}');`
+        : `SELECT jsonb_typeof(clinical.list_allergies_api_v1('${subject}','{}'::jsonb));`;
+    const output = observedSql(
+      db,
+      `\\set VERBOSITY verbose
+      BEGIN;
+      SET SESSION AUTHORIZATION shifaa_api;
+      SELECT session_user,current_user;
+      ${encounterWriterContext(action, action === 'getEncounter' ? 'appointment.scheduling' : 'synthetic.feature011')}
+      SET LOCAL shifaa.test_now = '${at}';
+      SET LOCAL shifaa.person_id = '${actor}';
+      SET LOCAL shifaa.facility_id = '${scope}';
+      SET LOCAL shifaa.encounter_id = '${encounter}';
+      ${statement}
+      ROLLBACK;`,
+    );
+    results.carePredicates.push({ name, ...output });
+    assert.match(output.stdout, /^shifaa_api\|shifaa_api$/m);
+    if (expected === '42501') {
+      assert.equal(output.exit, 3);
+      assert.match(output.stderr, /42501:.*allergy authority denied/);
+    } else {
+      assert.equal(output.exit, 0, output.stderr);
+      assert.ok(output.stdout.endsWith(expected + '\nROLLBACK\n'), name);
+    }
+  };
+
+  check('responsible participant before start', {
+    action: 'getEncounter',
+    at: '2030-04-05T06:59:59.999999Z',
+    expected: 'f',
+  });
+  check('responsible participant at start', { action: 'getEncounter', expected: 't' });
+  check('consulting participant without workforce authority', {
+    action: 'getEncounter',
+    actor: unrelated,
+    expected: 'f',
+  });
+  check('linked patient and facility', { action: 'listAllergies', expected: 'object' });
+  check('different active patient', {
+    action: 'listAllergies',
+    subject: otherPatient,
+    expected: '42501',
+  });
+  check('different active facility', {
+    action: 'listAllergies',
+    scope: otherFacility,
+    expected: '42501',
+  });
+
+  results.careReadback = observedSql(
+    db,
+    `SELECT e.status,e.version,a.status,
+    (SELECT count(*) FROM clinical.encounter_participants p WHERE p.encounter_id=e.id AND p.ended_at IS NULL),
+    (SELECT count(*) FROM audit.events WHERE resource_id IN (e.id,a.id)),
+    (SELECT count(*) FROM platform.outbox_events WHERE aggregate_id IN (e.id,a.id))
+    FROM clinical.encounters e JOIN clinical.appointments a ON a.id=e.appointment_id
+    WHERE e.id='${encounter}';`,
+  );
+  assert.equal(results.careReadback.exit, 0, results.careReadback.stderr);
+  assert.equal(results.careReadback.stdout.trim(), 'open|1|in_consultation|2|0|0');
+}
+
+function runPredecessorAllergyWriters(db, mode) {
+  applyWriterBaseline(db);
+  const results = (receipt.predecessorAllergy = {});
+  const patientPerson = randomUUID();
+  const patient = randomUUID();
+  const clinician = randomUUID();
+  const unrelated = randomUUID();
+  results.people = observedSql(
+    db,
+    `BEGIN;
+     INSERT INTO identity.people(id,user_id,display_name,profile_status)
+     SELECT person,gen_random_uuid(),'Synthetic T012 actor','active'
+     FROM unnest(ARRAY['${patientPerson}','${clinician}','${unrelated}']::uuid[]) person;
+     INSERT INTO identity.patients(id,person_id,medical_record_number,record_status)
+     VALUES ('${patient}','${patientPerson}','T012-allergy-writers','active');
+     COMMIT;`,
+  );
+  assert.equal(results.people.exit, 0, results.people.stderr);
+  const fixture = seedEncounterWriter(db, { patientPerson, clinician, unrelated }, results);
+  const { facility, encounter } = fixture;
+  const facilityEvidence = randomUUID();
+  const observeWriter = (writer) =>
+    observedSql(
+      db,
+      `\\set VERBOSITY verbose
+       BEGIN;
+       SET SESSION AUTHORIZATION shifaa_api;
+       SELECT 'writer', session_user, current_user;
+       SET LOCAL shifaa.person_id = '${clinician}';
+       SET LOCAL shifaa.actor_role = 'CLN';
+       SET LOCAL shifaa.test_now = '2030-04-05T08:00:00Z';
+       SET LOCAL shifaa.facility_id = '${facility}';
+       SET LOCAL shifaa.encounter_id = '${encounter}';
+       ${writer.write}
+       COMMIT;`,
+    );
+  results.licence = observedSql(
+    db,
+    `BEGIN;${syntheticFacilityLicence(facilityEvidence, facility, clinician)} COMMIT;`,
+  );
+  assert.equal(results.licence.exit, 0, results.licence.stderr);
+  if (mode === 'care-predicates') {
+    verifyPredecessorCarePredicates(db, { ...fixture, patient }, results);
+    return;
+  }
+  const first = allergyInsertWriter(patient);
+  results.create = observeWriter(first);
+  assert.equal(results.create.exit, 0, results.create.stderr);
+  if (mode === 'refutation') {
+    const verification = allergyVerificationWriter(db, {
+      ...fixture,
+      patient,
+      first,
+      results,
+      targetStatus: 'refuted',
+      facilityEvidence,
+    });
+    results.refutation = observeWriter(verification);
+    assert.equal(results.refutation.exit, 0, results.refutation.stderr);
+    results.head = observedSql(db, verification.state);
+    assert.equal(results.head.exit, 0, results.head.stderr);
+    assert.equal(results.head.stdout, verification.after);
+    results.refutationEffects = observedSql(
+      db,
+      `SELECT previous.verification_status,
+        current_revision.action_actor_person_id='${clinician}',
+        s.previous_revision_id=previous.id, s.target_status=current_revision.verification_status,
+        (SELECT count(*) FROM audit.events WHERE resource_id=h.id),
+        (SELECT count(*) FROM clinical.mutation_receipts mr
+         JOIN platform.idempotency_records ir ON ir.id=mr.idempotency_record_id AND ir.state='completed'
+         WHERE mr.resource_id=h.id AND mr.resource_version=2 AND mr.operation_id='verifyAllergy')
+      FROM clinical.allergy_heads h
+      JOIN clinical.allergies current_revision ON current_revision.id=h.current_revision_id
+      JOIN clinical.allergies previous ON previous.id='${first.revision}'
+      JOIN clinical.allergy_verification_bindings b ON b.revision_id=current_revision.id
+      JOIN clinical.allergy_verification_support s ON s.id=b.evidence_ref
+      WHERE h.id='${first.allergy}' AND current_revision.verification_status='refuted';`,
+    );
+    assert.equal(results.refutationEffects.exit, 0, results.refutationEffects.stderr);
+    assert.equal(results.refutationEffects.stdout.trim(), 'self_reported|t|t|t|2|1');
+    return;
+  }
+  const correction = allergyInsertWriter(patient, first.allergy);
+  results.prematureCorrection = observeWriter(correction);
+  assert.equal(results.prematureCorrection.exit, 3);
+  assert.match(
+    results.prematureCorrection.stderr,
+    /23514: allergy correction target is not current terminal error/,
+  );
+  results.afterDenial = observedSql(db, first.state);
+  assert.equal(results.afterDenial.exit, 0, results.afterDenial.stderr);
+  assert.equal(results.afterDenial.stdout, first.after);
+
+  const terminal = allergyVerificationWriter(db, {
+    ...fixture,
+    patient,
+    first,
+    results,
+    targetStatus: 'entered_in_error',
+    facilityEvidence,
+  });
+  results.enteredInError = observeWriter(terminal);
+  assert.equal(results.enteredInError.exit, 0, results.enteredInError.stderr);
+  results.correction = observeWriter(correction);
+  assert.equal(results.correction.exit, 0, results.correction.stderr);
+  results.effects = observedSql(
+    db,
+    `SELECT
+       original_head.current_version,
+       original_revision.verification_status,
+       replacement_head.current_version,
+       replacement_revision.verification_status,
+       replacement_head.corrects_allergy_id = original_head.id,
+       replacement_revision.corrects_allergy_id = original_head.id,
+       replacement_revision.action_actor_person_id = '${clinician}',
+       replacement_revision.facility_id = '${facility}',
+       replacement_revision.encounter_id = '${encounter}',
+       (SELECT count(*) FROM clinical.allergies WHERE patient_id = '${patient}'),
+       (SELECT count(*) FROM audit.events WHERE resource_id IN (original_head.id,replacement_head.id)),
+       (SELECT count(*) FROM platform.outbox_events
+         WHERE aggregate_type='clinical.allergy_revision' AND aggregate_id IN (original_head.id,replacement_head.id)),
+       (SELECT count(*) FROM clinical.mutation_receipts receipt
+         JOIN platform.idempotency_records idem ON idem.id=receipt.idempotency_record_id AND idem.state='completed'
+         WHERE receipt.resource_id IN (original_head.id,replacement_head.id))
+     FROM clinical.allergy_heads original_head
+     JOIN clinical.allergies original_revision ON original_revision.id=original_head.current_revision_id
+     CROSS JOIN clinical.allergy_heads replacement_head
+     JOIN clinical.allergies replacement_revision ON replacement_revision.id=replacement_head.current_revision_id
+     WHERE original_head.id='${first.allergy}' AND replacement_head.id='${correction.allergy}';`,
+  );
+  assert.equal(results.effects.exit, 0, results.effects.stderr);
+  assert.equal(
+    results.effects.stdout.trim(),
+    '2|entered_in_error|1|self_reported|t|t|t|t|t|3|3|3|3',
+  );
+}
+
 async function runOnboardingWriterOrder(db, focusedWriters) {
   const deployment = writerFixtureDeployment;
   const epoch = writerFixtureEpoch;
@@ -1620,24 +2010,7 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
     assert.equal(results.migration.exit, 0, writerMigration);
   }
 
-  const catalog = readFileSync(
-    safeSource(root, 'infra/db/tests/feature-012-participating-writers.sql'),
-  );
-  results.catalog = {
-    sha256: createHash('sha256').update(catalog).digest('hex'),
-    ...observedSql(db, catalog),
-  };
-  assert.equal(results.catalog.exit, 0, results.catalog.stderr);
-  const identityTables = ['people', 'patients', 'care_relationships'];
-  for (const table of identityTables) {
-    const relation = results.catalog.stdout
-      .split(/\r?\n/)
-      .find((line) => line.startsWith(`relation|identity.${table}|`));
-    assert.ok(relation, `Missing RLS catalog observation for identity.${table}`);
-    const policy = JSON.parse(relation.slice(relation.lastIndexOf('|') + 1));
-    assert.equal(policy.rls, true, table);
-    assert.equal(policy.forceRls, true, table);
-  }
+  captureWriterCatalog(db);
 
   function expectIdentity(observation, counts) {
     assert.equal(observation.exit, 0, observation.stderr);
@@ -2067,7 +2440,7 @@ function syntheticF011Envelope(contractId, suffix) {
   };
 }
 
-function allergyInsertWriter(patient) {
+function allergyInsertWriter(patient, correctsAllergyId = null) {
   const allergy = randomUUID();
   const revision = randomUUID();
   const request = randomUUID();
@@ -2082,7 +2455,7 @@ function allergyInsertWriter(patient) {
       previousRevisionId: null,
       protectedFacts: syntheticF011Envelope('SHIFAA-F011-ALLERGY-PROTECTED/1', 'facts'),
       protectedReason: null,
-      correctsAllergyId: null,
+      correctsAllergyId,
     },
   };
   const finalizer = syntheticF011Envelope('SHIFAA-F011-RECEIPT-PROTECTED/1', 'receipt');
@@ -2122,7 +2495,30 @@ function allergyInsertWriter(patient) {
   };
 }
 
-function allergyVerificationWriter(db, { patient, clinician, facility, encounter, first }) {
+function syntheticFacilityLicence(evidence, facility, clinician) {
+  return `INSERT INTO identity.private_evidence_objects
+      (id,bucket_code,object_key,owner_person_id,facility_id,sha256,mime_type,size_bytes,scan_status,released_at)
+    VALUES ('${evidence}','facility-license-evidence','synthetic/${evidence}',
+      '${clinician}','${facility}',repeat('1',64),'application/pdf',10,'released',now());
+    INSERT INTO identity.facility_licenses
+      (facility_id,license_type,number_ciphertext,number_hash,issuer,expires_on,licensed_activities,status,evidence_object_id)
+    VALUES ('${facility}','clinic',decode('01','hex'),decode('01','hex'),'Synthetic issuer',
+      '2035-12-31',ARRAY['consultation'],'verified','${evidence}');`;
+}
+
+function allergyVerificationWriter(
+  db,
+  {
+    patient,
+    clinician,
+    facility,
+    encounter,
+    first,
+    results = receipt.participatingWriters,
+    targetStatus = 'clinician_confirmed',
+    facilityEvidence,
+  },
+) {
   const allergyId = first.allergy;
   const previousRevisionId = first.revision;
   const revisionId = randomUUID();
@@ -2131,27 +2527,19 @@ function allergyVerificationWriter(db, { patient, clinician, facility, encounter
   const source = 'synthetic.internal_clinician_provenance';
   const producer = 'f011.allergy_evidence_boundary';
   const verifiedAt = '2030-04-05T07:15:00Z';
-  const facilityEvidence = randomUUID();
   const seed = observedSql(
     db,
     `BEGIN;
-    INSERT INTO identity.private_evidence_objects
-      (id,bucket_code,object_key,owner_person_id,facility_id,sha256,mime_type,size_bytes,scan_status,released_at)
-    VALUES ('${facilityEvidence}','facility-license-evidence','synthetic/${facilityEvidence}',
-      '${clinician}','${facility}',repeat('1',64),'application/pdf',10,'released',now());
-    INSERT INTO identity.facility_licenses
-      (facility_id,license_type,number_ciphertext,number_hash,issuer,expires_on,licensed_activities,status,evidence_object_id)
-    VALUES ('${facility}','clinic',decode('01','hex'),decode('01','hex'),'Synthetic issuer',
-      '2035-12-31',ARRAY['consultation'],'verified','${facilityEvidence}');
+    ${facilityEvidence ? '' : syntheticFacilityLicence(randomUUID(), facility, clinician)}
     INSERT INTO clinical.allergy_verification_support
     (id,patient_id,allergy_id,previous_revision_id,previous_version,target_status,
       attestor_person_id,source_identity,source_evidence_identity,producer_id,recorded_at,synthetic)
     VALUES ('${evidenceRef}','${patient}','${allergyId}','${previousRevisionId}',1,
-      'clinician_confirmed','${clinician}','${source}','${evidenceRef}','${producer}',
+      '${targetStatus}','${clinician}','${source}','${evidenceRef}','${producer}',
       '${verifiedAt}',true);
     COMMIT;`,
   );
-  receipt.participatingWriters.allergyVerificationSupport = seed;
+  results.allergyVerificationSupport = seed;
   assert.equal(seed.exit, 0, seed.stderr);
   const payload = {
     responseLanguage: 'en-EG',
@@ -2184,7 +2572,7 @@ function allergyVerificationWriter(db, { patient, clinician, facility, encounter
         previousVersion: 1,
         revisionId,
         revisionVersion: 2,
-        targetStatus: 'clinician_confirmed',
+        targetStatus,
         attestorPersonId: clinician,
         sourceIdentity: source,
         sourceEvidenceIdentity: evidenceRef,
@@ -2223,7 +2611,7 @@ function allergyVerificationWriter(db, { patient, clinician, facility, encounter
       FROM clinical.allergy_heads head JOIN clinical.allergies revision ON head.current_revision_id = revision.id
       WHERE head.id = '${allergyId}';`,
     before: '1|self_reported|1|1\n',
-    after: '2|clinician_confirmed|2|2\n',
+    after: `2|${targetStatus}|2|2\n`,
   };
 }
 
@@ -2308,7 +2696,11 @@ function workforceTerminationWriter(db, { owner, clinician }) {
   };
 }
 
-function seedEncounterWriter(db, { patientPerson, clinician, unrelated }) {
+function seedEncounterWriter(
+  db,
+  { patientPerson, clinician, unrelated },
+  results = receipt.participatingWriters,
+) {
   const facility = randomUUID();
   const licence = randomUUID();
   const schedule = randomUUID();
@@ -2352,7 +2744,7 @@ function seedEncounterWriter(db, { patientPerson, clinician, unrelated }) {
       ('${encounter}','${unrelated}','consulting_clinician','${starts}');
     COMMIT;`,
   );
-  receipt.participatingWriters.encounterFixture = seed;
+  results.encounterFixture = seed;
   assert.equal(seed.exit, 0, seed.stderr);
   assert.match(seed.stdout, /^INSERT 0 2\nCOMMIT\n$/m);
   return {
@@ -3092,6 +3484,1498 @@ function sourceFence(db, red, upgrade) {
   }
 }
 
+function stageCoreApi(probe, workspaces, sources) {
+  const paths = [
+    ...sources,
+    ...workspaces.flatMap((workspace) => [workspace + '/package.json', workspace + '/src']),
+  ];
+  const entries = git(root, ['ls-tree', '-rz', receipt.base, '--', ...paths])
+    .toString()
+    .split('\0')
+    .filter(Boolean);
+  assert.ok(entries.length > paths.length);
+  for (const entry of entries) {
+    const [mode, path] = entry.split('\t');
+    assert.match(mode, /^100(?:644|755) blob [a-f0-9]+$/);
+    assert.ok(path && !excluded(path), 'Unexpected Core API source path');
+    safeSource(root, path);
+  }
+  const archive = git(root, ['archive', '--format=tar', receipt.base, '--', ...paths]);
+  assert.ok(archive.length < 16 * 1024 * 1024, 'Core API source exceeds disposable budget');
+  const target = '/tmp/f012-core-api';
+  exec(probe, ['mkdir', target]);
+  exec(probe, ['tar', '-xf', '-', '-C', target], { input: archive });
+  return createHash('sha256').update(archive).digest('hex');
+}
+
+function coreApiWriter(db, probe, fixture, signingKeyId) {
+  const api = 'services/api';
+  const workspaces = [
+    api,
+    'packages/auth',
+    'packages/contracts',
+    'packages/core',
+    'packages/observability',
+  ];
+  const entry = 'tools/feature-012-core-api-writer.mjs';
+  const sourceArchiveSha256 = stageCoreApi(probe, workspaces, [
+    entry,
+    'tools/feature-012-probe-workspaces.mjs',
+  ]);
+  const target = '/tmp/f012-core-api';
+  const outcome = JSON.parse(
+    exec(probe, [
+      'node',
+      '--import',
+      '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+      `${target}/${entry}`,
+      fixture.subject,
+      signingKeyId ?? 'local-fixture',
+      ...workspaces,
+    ]),
+  );
+  assert.equal(outcome.sessionRole, 'shifaa_api');
+  assert.equal(outcome.effectiveRole, 'shifaa_api');
+  assert.equal(outcome.database, 'postgres');
+  assert.equal(outcome.serverAddress, outcome.configuredAddress);
+  assert.equal(outcome.serverPort, 5432);
+  assert.ok(Number.isInteger(outcome.backend) && outcome.backend > 0);
+  assert.match(outcome.requestId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  const effect = observedSql(
+    db,
+    `SELECT count(DISTINCT p.id), count(DISTINCT pt.id),
+      count(DISTINCT cr.id), count(DISTINCT a.id)
+    FROM identity.people p
+    JOIN identity.patients pt ON pt.person_id = p.id
+    JOIN identity.care_relationships cr ON cr.actor_person_id = p.id
+      AND cr.subject_patient_id = pt.id AND cr.relationship_type = 'self'
+    JOIN audit.events a ON a.resource_id = p.id AND a.actor_person_id = p.id
+      AND a.action_code = 'identity.registration.created' AND a.outcome = 'success'
+      AND a.request_id = '${outcome.requestId}'
+    WHERE p.user_id = '${fixture.subject}';`,
+  );
+  receipt.coreApiWriter = {
+    sourceArchiveSha256,
+    outcome,
+    effect,
+  };
+  assert.equal(effect.exit, 0, effect.stderr);
+  assert.equal(effect.stdout, '1|1|1|1\n');
+  if (signingKeyId) {
+    assert.equal(outcome.authenticated?.session, fixture.session);
+    assert.equal(outcome.authenticated.keyId, signingKeyId);
+    const { consent, requestId, withdrawal, withdrawalRequestId } = outcome.authenticated;
+    for (const id of [consent, requestId, withdrawal, withdrawalRequestId]) {
+      assert.match(id, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+    }
+    const consentEffect = observedSql(
+      db,
+      `SELECT count(DISTINCT c.id), count(DISTINCT a.id), count(DISTINCT o.id)
+      FROM consent.records c
+      JOIN identity.people p ON p.id = c.person_id
+      JOIN audit.events a ON a.resource_id = c.id AND a.actor_person_id = p.id
+        AND a.action_code = 'consent.decision.recorded' AND a.request_id = '${requestId}'
+      JOIN platform.outbox_events o ON o.aggregate_id = c.id AND o.event_type = 'consent.changed'
+      WHERE c.id = '${consent}' AND p.user_id = '${fixture.subject}'
+        AND c.purpose_code = 'care_updates' AND c.decision = 'granted'
+        AND c.version = 1 AND c.supersedes_id IS NULL;`,
+    );
+    receipt.coreApiWriter.consentEffect = consentEffect;
+    assert.equal(consentEffect.exit, 0, consentEffect.stderr);
+    assert.equal(consentEffect.stdout, '1|1|1\n');
+    const withdrawalEffect = observedSql(
+      db,
+      `SELECT count(DISTINCT c.id), count(DISTINCT a.id), count(DISTINCT o.id)
+      FROM consent.records c
+      JOIN identity.people p ON p.id = c.person_id
+      JOIN audit.events a ON a.resource_id = c.id AND a.actor_person_id = p.id
+        AND a.action_code = 'consent.withdrawn' AND a.request_id = '${withdrawalRequestId}'
+      JOIN platform.outbox_events o ON o.aggregate_id = c.id AND o.event_type = 'consent.changed'
+      WHERE c.id = '${withdrawal}' AND p.user_id = '${fixture.subject}'
+        AND c.purpose_code = 'care_updates' AND c.decision = 'withdrawn'
+        AND c.version = 2 AND c.supersedes_id = '${consent}';`,
+    );
+    receipt.coreApiWriter.withdrawalEffect = withdrawalEffect;
+    assert.equal(withdrawalEffect.exit, 0, withdrawalEffect.stderr);
+    assert.equal(withdrawalEffect.stdout, '1|1|1\n');
+  }
+}
+
+function preparePredecessorActors(db, report, fixtures, actors) {
+  const sealed = receipt.predecessor.commit;
+  for (const path of [
+    'infra/db/fixtures/feature-011.sql',
+    'infra/db/fixtures/feature-011-k06.sql',
+  ]) {
+    const bytes = git(root, ['show', sealed + ':' + path]);
+    const result = observedSql(db, bytes);
+    report.inputs.push({ path, sha256: createHash('sha256').update(bytes).digest('hex'), result });
+    assert.equal(result.exit, 0, path);
+  }
+  for (const [index, number] of actors.entries()) {
+    const { subject } = fixtures[index];
+    assert.match(subject, /^[a-f0-9-]{36}$/);
+    const person = 'f0110000-0000-4000-8000-' + String(number).padStart(12, '0');
+    const roleMapping = sql(
+      db,
+      `UPDATE identity.people SET user_id='${subject}'::uuid
+      WHERE id='${person}'::uuid RETURNING user_id;`,
+    );
+    assert.equal(roleMapping.trim().split(/\r?\n/)[0], subject);
+  }
+  sql(db, `ALTER ROLE shifaa_api PASSWORD '${coreApiPassword}';`);
+}
+
+function stageLinkedCoreApi(resource, entries, extraWorkspaces = []) {
+  const target = '/tmp/f012-core-api';
+  const workspaces = [
+    'services/api',
+    'packages/auth',
+    'packages/contracts',
+    'packages/core',
+    'packages/observability',
+    ...extraWorkspaces,
+  ];
+  const sha256 = stageCoreApi(resource, workspaces, [
+    'tools/feature-012-probe-workspaces.mjs',
+    ...entries,
+  ]);
+  exec(resource, [
+    'node',
+    '--input-type=module',
+    '-e',
+    "import { linkProbeWorkspaces } from '/tmp/f012-core-api/tools/feature-012-probe-workspaces.mjs'; linkProbeWorkspaces(process.argv[1], process.argv.slice(2));",
+    target,
+    ...workspaces,
+  ]);
+  return sha256;
+}
+
+function readyRecoveryGateway(gateway, probe) {
+  const keyPath = '/.well-known/jwks.json';
+  const readiness = JSON.parse(
+    exec(probe, [
+      'node',
+      '-e',
+      `(async () => {
+          const check = async (endpoint) => {
+            let status = null;
+            try {
+              const reply = await fetch(endpoint, { signal: AbortSignal.timeout(3000) });
+              status = reply.status;
+              const keys = reply.ok ? (await reply.json()).keys : null;
+              if (!reply.ok) await reply.body?.cancel();
+              return { status, es256: !!keys?.some((key) =>
+                key.kty === 'EC' && key.crv === 'P-256' && key.alg === 'ES256') };
+            } catch (error) {
+              const errors = error.cause?.errors ?? [error.cause ?? error];
+              return { status, es256: false, errors: errors.map(({code, name}) =>
+                [code, name].filter((value) => typeof value === 'string' &&
+                  /^[A-Za-z0-9_]{1,35}$/.test(value))) };
+            }
+          };
+          const direct = await check(process.argv[1]);
+          let routed;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            routed = await check(process.argv[2]);
+            if (routed.es256) break;
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+          }
+          console.log(JSON.stringify({ direct, routed }));
+        })();`,
+      'http://auth:9999' + keyPath,
+      recoveryGateway + '/auth/v1' + keyPath,
+    ]),
+  );
+  const state = checkContainer(gateway).State;
+  receipt.recoveryGateway = { running: state.Running, exit: state.ExitCode, jwks: readiness };
+  assert.equal(state.Running, true, 'The disposable Auth gateway stopped before Core API startup');
+  assert.equal(readiness.direct.es256, true, 'GoTrue did not serve its configured signing key');
+  assert.equal(readiness.routed.status, 200, 'The gateway JWKS endpoint is unavailable');
+  assert.equal(
+    readiness.routed.es256,
+    true,
+    'The gateway did not serve the configured Auth signing key',
+  );
+}
+
+function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
+  applyWriterBaseline(db, [auth, probe, gateway, mail]);
+  const report = (receipt.predecessorNative = { inputs: [] });
+  preparePredecessorActors(db, report, fixtures, [2, 1, 8, 4]);
+  const seedPath = 'infra/db/tests/feature-012-predecessor-encounter-setup.sql';
+  const seed = git(root, ['show', receipt.base + ':' + seedPath]);
+  const setup = observedSql(db, seed);
+  report.inputs.push({
+    path: seedPath,
+    sha256: createHash('sha256').update(seed).digest('hex'),
+    result: setup,
+  });
+  assert.equal(setup.exit, 0, setup.stderr);
+  const recoveryCase = '74122000-0000-4000-8100-000000000001';
+  const recoveryActor = 'f0110000-0000-4000-8000-000000000004';
+  const { subject, session } = fixtures[3];
+  assert.match(session, /^[a-f0-9-]{36}$/);
+  if (mode !== 'recovery-intake' && mode !== 'recovery-mail-api')
+    sql(
+      db,
+      `INSERT INTO identity.continuity_cases(
+    id,case_type,subject_person_id,status,public_token_digest,recovery_handle_digest,
+    token_key_version,restriction_scope,bound_native_session_id,created_at,expires_at
+  ) VALUES ('${recoveryCase}','account_recovery','${recoveryActor}','restricted_enrollment',
+    decode(repeat('21',32),'hex'),decode(repeat('22',32),'hex'),1,'mfa_enrollment_only',
+    '${session}',now(),now()+interval '15 minutes');`,
+    );
+  const entry = 'tools/feature-012-predecessor-native.mjs';
+  const entries = [
+    entry,
+    'tools/feature-012-predecessor-identity.mjs',
+    'tools/feature-012-harness-probe.cjs',
+    'tools/feature-012-recovery-mail.mjs',
+    ...(mail ? ['supabase/templates/recovery.html'] : []),
+  ];
+  const worker = mode === 'recovery-worker';
+  const allergy = ['allergy-verification-api', 'allergy-clinician-api'].includes(mode);
+  const workerEntry = 'tools/feature-012-recovery-worker.mjs';
+  if (worker) entries.push(workerEntry);
+  if (allergy) entries.push('tools/feature-012-predecessor-allergy.mjs');
+  report.sourceArchiveSha256 = stageLinkedCoreApi(
+    probe,
+    entries,
+    worker ? ['services/worker'] : [],
+  );
+  const invoke = (phase, input) => {
+    report.lastStep = phase;
+    const outcome = JSON.parse(
+      exec(probe, [
+        'node',
+        '--import',
+        '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+        '/tmp/f012-core-api/' + entry,
+        phase,
+        ...(input ? [JSON.stringify(input)] : []),
+      ]),
+    );
+    if (outcome.failure) {
+      report.failure = outcome.failure;
+      throw new Error('Predecessor API assertion failed during ' + phase);
+    }
+    assert.equal(
+      outcome.actorBindings.address,
+      checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
+    );
+    return outcome;
+  };
+  const read = (query) => {
+    const result = observedSql(db, query);
+    assert.equal(result.exit, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  if (allergy) {
+    exec(probe, [
+      'node',
+      '-e',
+      "require('fs').writeFileSync('/tmp/f012-allergy-key', require('crypto').randomBytes(32), { mode: 0o600, flag: 'wx' });",
+    ]);
+    verifyPredecessorAllergyApi(report, db, invoke, read, mode === 'allergy-clinician-api');
+    return;
+  }
+  if (mode === 'recovery-mail-api') {
+    const recovered = (report.recoveryMail = invoke(mode));
+    for (const value of [recovered.caseId, recovered.session, recovered.requestId]) {
+      assert.match(value, /^[a-f0-9-]{36}$/);
+    }
+    assert.equal(recovered.subject, subject);
+    assert.notEqual(recovered.session, session);
+    recovered.effects = read(`SELECT json_build_object(
+      'status',c.status,'version',c.version,'boundPerson',c.subject_person_id='${recoveryActor}',
+      'hasRestriction',c.restriction_scope IS NOT NULL,'hasNativeBinding',c.bound_native_session_id IS NOT NULL,
+      'completed',c.completed_at IS NOT NULL,
+      'oldSessions',(SELECT count(*) FROM auth.sessions WHERE id='${session}' AND user_id='${subject}'),
+      'freshSessions',(SELECT count(*) FROM auth.sessions WHERE id='${recovered.session}' AND user_id='${subject}'),
+      'audit',(SELECT count(*) FROM audit.events WHERE resource_id=c.id
+        AND actor_person_id=c.subject_person_id AND request_id='${recovered.requestId}'
+        AND action_code='identity.recovery.completed'),
+      'outbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=c.id
+        AND event_type='identity.recovery.completed' AND aggregate_version=c.version
+        AND payload ? 'action_time' AND payload->>'support_action'='completed'
+        AND payload - 'action_time' - 'support_action'='{}'::jsonb))
+      FROM identity.continuity_cases c WHERE c.id='${recovered.caseId}' AND c.case_type='account_recovery';`);
+    assert.deepEqual(recovered.effects, {
+      status: 'completed',
+      version: 4,
+      boundPerson: true,
+      hasRestriction: false,
+      hasNativeBinding: false,
+      completed: true,
+      oldSessions: 0,
+      freshSessions: 1,
+      audit: 1,
+      outbox: 1,
+    });
+    return;
+  }
+  if (worker) {
+    sql(
+      db,
+      `ALTER ROLE shifaa_worker PASSWORD '${workerPassword}';
+      UPDATE identity.people SET email_normalized='f012-worker-recipient@synthetic.shifaa.test'
+      WHERE id='${recoveryActor}' AND email_normalized IS NULL;`,
+    );
+    report.workerRecipient = read(`SELECT json_build_object(
+      'active',profile_status='active',
+      'hasSyntheticAddress',email_normalized='f012-worker-recipient@synthetic.shifaa.test')
+      FROM identity.people WHERE id='${recoveryActor}';`);
+    assert.deepEqual(report.workerRecipient, { active: true, hasSyntheticAddress: true });
+    report.recovery = invoke('recovery');
+    assert.equal(report.recovery.subject, subject);
+    assert.equal(report.recovery.session, session);
+    const outbox = read(`SELECT json_build_object(
+      'id',e.id,'state',e.state,'caseStatus',c.status,'subjectMatch',c.subject_person_id='${recoveryActor}',
+      'fields',e.payload)
+      FROM platform.outbox_events e JOIN identity.continuity_cases c ON c.id=e.aggregate_id
+      WHERE c.id='${recoveryCase}' AND e.aggregate_version=c.version
+        AND e.event_type='identity.recovery.completed';`);
+    assert.match(outbox.id, /^[a-f0-9-]{36}$/);
+    assert.equal(outbox.state, 'pending');
+    assert.equal(outbox.caseStatus, 'completed');
+    assert.equal(outbox.subjectMatch, true);
+    assert.deepEqual(Object.keys(outbox.fields).sort(), ['action_time', 'support_action']);
+    assert.equal(outbox.fields.support_action, 'completed');
+    report.worker = JSON.parse(
+      exec(probe, [
+        'node',
+        '--import',
+        '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+        '/tmp/f012-core-api/' + workerEntry,
+      ]),
+    );
+    assert.equal(report.worker.failureCode, undefined, 'Worker phase ' + report.worker.phase);
+    assert.equal(
+      report.worker.identity.address,
+      checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
+    );
+    assert.deepEqual(report.worker.outcomes, ['delivered', 'idle']);
+    assert.equal(report.worker.syntheticDeliveries, 1);
+    assert.equal(report.worker.syntheticAttempts, 1);
+    report.worker.effects = read(`SELECT json_build_object(
+      'outbox',e.state,'notification',n.status,'recipientType',n.recipient_type,
+      'subjectMatch',n.recipient_person_id='${recoveryActor}','sameFields',n.field_values=e.payload,
+      'attempts',(SELECT count(*) FROM platform.notification_delivery_attempts d
+        WHERE d.source_event_id=e.id AND d.adapter_code='local-synthetic' AND d.outcome='delivered'),
+      'receipts',(SELECT count(*) FROM platform.event_receipts r WHERE r.event_id=e.id
+        AND r.consumer='identity-continuity-notification' AND r.result_code='delivered'),
+      'notifications',(SELECT count(*) FROM platform.notifications nn WHERE nn.source_event_id=e.id))
+      FROM platform.outbox_events e JOIN platform.notifications n ON n.source_event_id=e.id
+      WHERE e.id='${outbox.id}';`);
+    assert.deepEqual(report.worker.effects, {
+      outbox: 'delivered',
+      notification: 'delivered',
+      recipientType: 'patient',
+      subjectMatch: true,
+      sameFields: true,
+      attempts: 1,
+      receipts: 1,
+      notifications: 1,
+    });
+    return;
+  }
+  if (mode === 'recovery-intake') {
+    const intake = (report.recoveryIntake = invoke(mode));
+    assert.match(intake.caseId, /^[a-f0-9-]{36}$/);
+    assert.equal(intake.subject, subject);
+    assert.equal(intake.personId, recoveryActor);
+    intake.effects = read(`SELECT json_build_object(
+      'status',status,'version',version,'boundPerson',subject_person_id='${recoveryActor}',
+      'hasRestriction',restriction_scope IS NOT NULL,'hasNativeBinding',bound_native_session_id IS NOT NULL,
+      'completed',completed_at IS NOT NULL,
+      'audit',(SELECT count(*) FROM audit.events WHERE resource_id=cc.id),
+      'outbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=cc.id))
+      FROM identity.continuity_cases cc WHERE cc.id='${intake.caseId}' AND case_type='account_recovery';`);
+    assert.deepEqual(intake.effects, {
+      status: 'proof_required',
+      version: 2,
+      boundPerson: true,
+      hasRestriction: false,
+      hasNativeBinding: false,
+      completed: false,
+      audit: 0,
+      outbox: 0,
+    });
+    return;
+  }
+  if (mode === 'guardianship-api') {
+    verifyPredecessorGuardianship(report, db, invoke, read);
+    return;
+  }
+  if (mode === 'licence-scope-api') {
+    verifyPredecessorLicenceScope(report, db, invoke, read);
+    return;
+  }
+  if (mode === 'membership-scope-api' || mode === 'membership-owner-clinician-api') {
+    verifyPredecessorMembershipScope(
+      report,
+      db,
+      invoke,
+      read,
+      mode === 'membership-owner-clinician-api',
+    );
+    return;
+  }
+  if (mode === 'membership-invite-api') {
+    verifyPredecessorMembershipInvite(report, db, invoke, read);
+    return;
+  }
+  if (mode === 'facility-scope-api') {
+    verifyPredecessorFacilityScope(report, invoke, read);
+    return;
+  }
+  if (mode === 'professional-omitted-specialty-api') {
+    verifyPredecessorProfessionalOmittedSpecialty(report, invoke, read);
+    return;
+  }
+  if (mode === 'professional-review-api') {
+    verifyPredecessorProfessionalReview(report, invoke, read);
+    return;
+  }
+  if (mode === 'appointment-link-api') {
+    verifyPredecessorAppointmentLink(report, db, invoke, read);
+    return;
+  }
+  if (mode === 'facility-evidence-loss') {
+    verifyPredecessorFacility(report, invoke, read, true);
+    return;
+  }
+  if (mode === 'booking-api' || mode === 'absence-api') {
+    const scheduleId = 'f0120100-0000-4000-8600-000000000003';
+    const secondId = 'f0120100-0000-4000-8500-000000000004';
+    const setup = read(`WITH anchor AS (
+      SELECT a.facility_id,a.doctor_person_id,a.patient_person_id,
+        (now() AT TIME ZONE 'Africa/Cairo')::date+2 AS civil
+      FROM clinical.appointments a WHERE a.id='f0120100-0000-4000-8500-000000000001'
+    )
+    SELECT json_build_object('facilityId',facility_id,'doctorId',doctor_person_id,'patientId',patient_person_id,
+      'civilDate',civil,'timezone','Africa/Cairo',
+      'startsAt',(civil+time '14:00') AT TIME ZONE 'Africa/Cairo',
+      'endsAt',(civil+time '14:30') AT TIME ZONE 'Africa/Cairo',
+      'rescheduledStart',(civil+time '14:30') AT TIME ZONE 'Africa/Cairo',
+      'rescheduledEnd',(civil+time '15:00') AT TIME ZONE 'Africa/Cairo') FROM anchor;`);
+    assert.match(setup.civilDate, /^\d{4}-\d{2}-\d{2}$/);
+    const d = setup.civilDate;
+    sql(
+      db,
+      `BEGIN;
+      INSERT INTO clinical.schedules(id,facility_id,doctor_person_id,timezone_name,valid_from,valid_to,
+          slot_duration_minutes,fee_minor_units,currency_code,created_by_person_id,updated_by_person_id)
+      SELECT '${scheduleId}',facility_id,doctor_person_id,'Africa/Cairo','${d}','${d}',30,0,'EGP',
+        doctor_person_id,doctor_person_id FROM clinical.appointments
+        WHERE id='f0120100-0000-4000-8500-000000000001';
+      INSERT INTO clinical.schedule_windows(schedule_id,iso_weekday,local_start,local_end)
+      VALUES ('${scheduleId}',extract(isodow from '${d}'::date)::smallint,'14:00','16:00');
+      INSERT INTO clinical.appointments
+        (id,patient_person_id,facility_id,doctor_person_id,schedule_id,starts_at,ends_at,timezone_name,
+          civil_date,local_start,fee_minor_units,currency_code,status,created_by_person_id,updated_by_person_id)
+      SELECT '${secondId}',patient_person_id,facility_id,doctor_person_id,'${scheduleId}',
+        ('${d}'::date+time '15:00') AT TIME ZONE 'Africa/Cairo',
+        ('${d}'::date+time '15:30') AT TIME ZONE 'Africa/Cairo','Africa/Cairo',
+        '${d}','15:00',0,'EGP','confirmed',patient_person_id,patient_person_id
+      FROM clinical.appointments WHERE id='f0120100-0000-4000-8500-000000000001';
+      COMMIT;`,
+    );
+    if (mode === 'absence-api') {
+      const interval = read(`SELECT json_build_object('facilityId',facility_id,
+        'doctorId',doctor_person_id,'appointmentId',id,'civilDate',civil_date,
+        'startsAt',starts_at,'endsAt',ends_at) FROM clinical.appointments WHERE id='${secondId}';`);
+      report.absence = invoke(mode, interval);
+      const { absenceId, queueEntryId, calls } = report.absence;
+      for (const value of [absenceId, queueEntryId, ...calls.map((call) => call.requestId)]) {
+        assert.match(value, /^[a-f0-9-]{36}$/);
+      }
+      report.absence.effects = read(`SELECT json_build_object(
+        'appointment',a.status,'queue',q.state,'sameScope',e.facility_id=a.facility_id AND e.doctor_person_id=a.doctor_person_id,
+        'clinicianActor',e.created_by_person_id=a.doctor_person_id,
+        'audit',(SELECT json_agg(action_code ORDER BY action_code) FROM audit.events
+          WHERE request_id='${calls[2].requestId}' AND actor_person_id=a.doctor_person_id
+            AND resource_id IN(e.id,a.id,q.id)),
+        'deniedAudit',(SELECT count(*) FROM audit.events WHERE request_id='${calls[1].requestId}'
+          AND action_code='doctor.absence.declared'),
+        'outbox',(SELECT count(*) FROM platform.outbox_events
+          WHERE aggregate_id IN(e.id,a.id,q.id) AND (event_type='clinical.doctor_absence.declared.v1'
+            OR (aggregate_id=a.id AND aggregate_version=a.version)
+            OR (aggregate_id=q.id AND aggregate_version=q.version))),
+        'idempotency',(SELECT count(*) FROM platform.idempotency_records WHERE resource_id=e.id AND state='completed'))
+        FROM clinical.appointments a JOIN clinical.queue_entries q ON q.appointment_id=a.id
+        JOIN clinical.schedule_exceptions e ON e.id='${absenceId}' AND e.exception_type='absence'
+        WHERE a.id='${secondId}' AND q.id='${queueEntryId}';`);
+      assert.deepEqual(report.absence.effects, {
+        appointment: 'reschedule_required',
+        queue: 'removed',
+        sameScope: true,
+        clinicianActor: true,
+        audit: [
+          'appointment.reschedule_required',
+          'doctor.absence.declared',
+          'queue.entry.removed',
+        ],
+        deniedAudit: 0,
+        outbox: 3,
+        idempotency: 1,
+      });
+      return;
+    }
+    const { rescheduledStart, rescheduledEnd, ...booking } = setup;
+    report.booking = invoke(mode, {
+      booking: { ...booking, paymentMethod: 'cash_on_arrival' },
+      nextSlot: {
+        startsAt: rescheduledStart,
+        endsAt: rescheduledEnd,
+        timezone: booking.timezone,
+        civilDate: d,
+        reason: 'Synthetic booking reschedule',
+      },
+      secondId,
+    });
+    const { appointmentId, firstId, secondEntryId } = report.booking;
+    for (const id of [appointmentId, firstId, secondEntryId]) assert.match(id, /^[a-f0-9-]{36}$/);
+    report.booking.effects = read(`SELECT json_build_object(
+      'status',a.status,'version',a.version,'rescheduled',a.local_start=time '14:30',
+      'order',(SELECT json_agg(q.id ORDER BY q.waiting_order) FROM clinical.queue_entries q
+        WHERE q.id IN ('${firstId}','${secondEntryId}') AND q.state='waiting'),
+      'audit',(SELECT json_agg(action_code ORDER BY action_code) FROM audit.events
+        WHERE resource_id IN(a.id,'${secondId}','${firstId}','${secondEntryId}')),
+      'outbox',(SELECT count(*) FROM platform.outbox_events
+        WHERE aggregate_id IN(a.id,'${secondId}','${firstId}','${secondEntryId}')))
+      FROM clinical.appointments a WHERE a.id='${appointmentId}' AND a.schedule_id='${scheduleId}';`);
+    assert.deepEqual(report.booking.effects, {
+      status: 'checked_in',
+      version: 3,
+      rescheduled: true,
+      order: [secondEntryId, firstId],
+      audit: [
+        'appointment.checked_in',
+        'appointment.checked_in',
+        'appointment.created',
+        'appointment.rescheduled',
+        'queue.entry.created',
+        'queue.entry.created',
+        'queue.entry.reordered',
+      ],
+      outbox: 7,
+    });
+    return;
+  }
+  if (mode === 'participant-api') {
+    const encounterId = 'f0110000-0000-4000-8400-000000000001';
+    const consultantId = 'f0110000-0000-4000-8000-000000000008';
+    const facilityId = 'f0110000-0000-4000-8200-000000000001';
+    const licenceId = 'f0120100-0000-4000-8300-000000000001';
+    const startedAt = '2020-01-01T00:00:00.000Z';
+    sql(
+      db,
+      `BEGIN;
+      INSERT INTO identity.professional_licenses(id,person_id,profession,number_ciphertext,number_hash,issuer,expires_on,status)
+      VALUES ('${licenceId}','${consultantId}','doctor',decode(repeat('31',16),'hex'),decode(repeat('31',32),'hex'),
+        'Synthetic issuer','2099-12-31','verified');
+      INSERT INTO identity.facility_memberships(facility_id,person_id,role_code,employment_license_id,valid_from,membership_status,created_by_person_id)
+      SELECT '${facilityId}','${consultantId}','doctor','${licenceId}','${startedAt}','active',e.responsible_clinician_id
+      FROM clinical.encounters e WHERE e.id='${encounterId}';
+      INSERT INTO clinical.encounter_participants(encounter_id,person_id,role_code,started_at)
+      VALUES ('${encounterId}','${consultantId}','consulting_clinician','${startedAt}');
+      COMMIT;`,
+    );
+    report.participant = invoke(mode, { encounterId, consultantId, startedAt });
+    report.participant.effects = read(`SELECT json_build_object(
+      'participantVersion',p.version,'ended',p.ended_at>p.started_at,
+      'responsibleActive',(SELECT count(*) FROM clinical.encounter_participants r
+        WHERE r.encounter_id=e.id AND r.person_id=e.responsible_clinician_id AND r.ended_at IS NULL),
+      'encounterVersion',e.version,
+      'audit',(SELECT count(*) FROM audit.events a WHERE a.resource_id=e.id AND a.resource_version=e.version
+        AND a.actor_person_id=e.responsible_clinician_id AND a.action_code='encounter.updated'),
+      'outbox',(SELECT count(*) FROM platform.outbox_events o WHERE o.aggregate_id=e.id AND o.event_type='clinical.encounter.updated.v1'),
+      'idempotency',(SELECT count(*) FROM platform.idempotency_records i WHERE i.resource_id=e.id AND i.state='completed'))
+      FROM clinical.encounter_participants p JOIN clinical.encounters e ON e.id=p.encounter_id
+      WHERE p.encounter_id='${encounterId}' AND p.person_id='${consultantId}'
+        AND p.role_code='consulting_clinician' AND p.started_at='${startedAt}';`);
+    assert.deepEqual(report.participant.effects, {
+      participantVersion: 2,
+      ended: true,
+      responsibleActive: 1,
+      encounterVersion: report.participant.version,
+      audit: 1,
+      outbox: 1,
+      idempotency: 1,
+    });
+    return;
+  }
+  if (mode === 'recovery-api') {
+    report.recoveryApi = invoke(mode);
+    const { factorId, verify, begin } = report.recoveryApi;
+    assert.equal(report.recoveryApi.subject, subject);
+    assert.equal(report.recoveryApi.session, session);
+    for (const id of [factorId, verify.requestId, begin.requestId])
+      assert.match(id, /^[a-f0-9-]{36}$/);
+    report.recoveryApi.effects = read(`SELECT json_build_object(
+      'completed',c.status='completed' AND c.version=2 AND c.completed_at IS NOT NULL,
+      'restriction',c.restriction_scope,'binding',c.bound_native_session_id,
+      'nativeFactor',(SELECT status::text FROM auth.mfa_factors WHERE id='${factorId}' AND user_id='${subject}'),
+      'recoveryAudit',(SELECT count(*) FROM audit.events WHERE resource_id=c.id AND actor_person_id=c.subject_person_id
+        AND request_id='${verify.requestId}' AND action_code='identity.recovery.enrollment_completed'),
+      'factorAudit',(SELECT count(*) FROM audit.events WHERE actor_person_id=c.subject_person_id
+        AND request_id='${verify.requestId}' AND action_code='identity.factor.verified'),
+      'beginAudit',(SELECT count(*) FROM audit.events WHERE actor_person_id=c.subject_person_id
+        AND request_id='${begin.requestId}' AND action_code='identity.factor.enrollment_started'),
+      'recoveryOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=c.id AND event_type='identity.recovery.completed'),
+      'factorOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id='${factorId}' AND event_type='identity.factor.changed'))
+      FROM identity.continuity_cases c WHERE c.id='${recoveryCase}';`);
+    assert.deepEqual(report.recoveryApi.effects, {
+      completed: true,
+      restriction: null,
+      binding: null,
+      nativeFactor: 'verified',
+      recoveryAudit: 1,
+      factorAudit: 1,
+      beginAudit: 1,
+      recoveryOutbox: 1,
+      factorOutbox: 1,
+    });
+    return;
+  }
+  if (mode === 'scheduling') {
+    const checkInId = 'f0120100-0000-4000-8500-000000000002';
+    const cancelId = 'f0120100-0000-4000-8500-000000000003';
+    sql(
+      db,
+      `INSERT INTO clinical.appointments
+      (id,patient_person_id,facility_id,doctor_person_id,schedule_id,starts_at,ends_at,timezone_name,
+       civil_date,local_start,fee_minor_units,currency_code,status,created_by_person_id,updated_by_person_id)
+      SELECT seed.id,a.patient_person_id,a.facility_id,a.doctor_person_id,a.schedule_id,
+        (seed.civil+time '14:00') AT TIME ZONE 'Africa/Cairo',
+        (seed.civil+time '14:30') AT TIME ZONE 'Africa/Cairo','Africa/Cairo',
+        seed.civil,'14:00',0,'EGP','confirmed',a.patient_person_id,a.patient_person_id
+      FROM clinical.appointments a CROSS JOIN (VALUES
+       ('${checkInId}'::uuid,(now() AT TIME ZONE 'Africa/Cairo')::date),
+       ('${cancelId}'::uuid,(now() AT TIME ZONE 'Africa/Cairo')::date+1)
+      ) AS seed(id,civil) WHERE a.id='f0120100-0000-4000-8500-000000000001';`,
+    );
+    report.scheduling = invoke('scheduling', { checkInId, cancelId });
+    const { queueId } = report.scheduling;
+    assert.match(queueId, /^[a-f0-9-]{36}$/);
+    report.scheduling.effects = read(`SELECT json_build_object(
+      'checkedIn',a.status,'cancelled',c.status,'queue',q.state,
+      'audit',(SELECT json_agg(action_code ORDER BY action_code) FROM audit.events
+        WHERE resource_id IN (a.id,c.id,q.id)),
+      'outbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id IN (a.id,c.id,q.id)))
+      FROM clinical.appointments a JOIN clinical.queue_entries q ON q.appointment_id=a.id
+      CROSS JOIN clinical.appointments c WHERE a.id='${checkInId}' AND c.id='${cancelId}' AND q.id='${queueId}';`);
+    assert.deepEqual(report.scheduling.effects, {
+      checkedIn: 'checked_in',
+      cancelled: 'cancelled',
+      queue: 'completed',
+      audit: [
+        'appointment.cancelled',
+        'appointment.checked_in',
+        'queue.entry.called',
+        'queue.entry.completed',
+        'queue.entry.created',
+      ],
+      outbox: 5,
+    });
+    return;
+  }
+  report.encounter = invoke('encounter');
+  const { id, queueId } = report.encounter;
+  for (const value of [id, queueId]) assert.match(value, /^[a-f0-9-]{36}$/);
+  report.encounter.effects = read(`SELECT json_build_object(
+    'state',e.status,'version',e.version,'participant',(SELECT count(*) FROM clinical.encounter_participants p
+      WHERE p.encounter_id=e.id AND p.person_id=e.responsible_clinician_id AND p.role_code='responsible_clinician' AND p.ended_at IS NULL),
+    'appointment',a.status,'queue',q.state,
+    'audit',(SELECT json_agg(action_code ORDER BY action_code) FROM audit.events WHERE resource_id=e.id
+      AND actor_person_id=e.responsible_clinician_id AND action_code IN ('encounter.created','encounter.updated','encounter.completed')),
+    'outbox',(SELECT json_agg(event_type ORDER BY event_type) FROM platform.outbox_events WHERE aggregate_id=e.id),
+    'idempotency',(SELECT count(*) FROM platform.idempotency_records WHERE resource_id=e.id AND state='completed'))
+    FROM clinical.encounters e JOIN clinical.appointments a ON a.id=e.appointment_id
+    JOIN clinical.queue_entries q ON q.appointment_id=a.id
+    WHERE e.id='${id}' AND q.id='${queueId}';`);
+  assert.deepEqual(report.encounter.effects, {
+    state: 'completed',
+    version: 3,
+    participant: 1,
+    appointment: 'completed',
+    queue: 'completed',
+    audit: ['encounter.completed', 'encounter.created', 'encounter.updated'],
+    outbox: [
+      'clinical.encounter.completed.v1',
+      'clinical.encounter.opened.v1',
+      'clinical.encounter.updated.v1',
+    ],
+    idempotency: 3,
+  });
+  report.recovery = invoke('recovery');
+  assert.equal(report.recovery.subject, subject);
+  assert.equal(report.recovery.session, session);
+  const { requestId } = report.recovery;
+  assert.match(requestId, /^[a-f0-9-]{36}$/);
+  report.recovery.effects = read(`SELECT json_build_object(
+    'state',c.status,'version',c.version,'restriction',c.restriction_scope,'bound',c.bound_native_session_id,
+    'completed',c.completed_at IS NOT NULL,
+    'audit',(SELECT count(*) FROM audit.events a WHERE a.resource_id=c.id AND a.resource_version=c.version
+      AND a.actor_person_id=c.subject_person_id AND a.request_id='${requestId}'
+      AND a.action_code='identity.recovery.enrollment_completed'),
+    'outbox',(SELECT count(*) FROM platform.outbox_events o WHERE o.aggregate_id=c.id
+      AND o.aggregate_version=c.version AND o.event_type='identity.recovery.completed'))
+    FROM identity.continuity_cases c WHERE c.id='${recoveryCase}';`);
+  assert.deepEqual(report.recovery.effects, {
+    state: 'completed',
+    version: 2,
+    restriction: null,
+    bound: null,
+    completed: true,
+    audit: 1,
+    outbox: 1,
+  });
+  sql(
+    db,
+    `INSERT INTO consent.records(
+    id,person_id,purpose_code,purpose_version,decision,capture_channel,notice_version,occurred_at,supersedes_id,version
+    ) VALUES
+    ('f0120400-0000-4000-8100-000000000001','f0110000-0000-4000-8000-000000000001',
+     'care_updates','1.0.0','granted','patient_app','1.0.0',now()-interval '2 minutes',NULL,1),
+    ('f0120400-0000-4000-8100-000000000002','f0110000-0000-4000-8000-000000000001',
+     'care_updates','1.0.0','withdrawn','patient_app','1.0.0',now()-interval '1 minute',
+     'f0120400-0000-4000-8100-000000000001',2);`,
+  );
+  report.consent = invoke('consent');
+
+  verifyPredecessorFacility(report, invoke, read);
+}
+
+function verifyPredecessorAllergyApi(report, db, invoke, read, clinicianReport) {
+  const patient = 'f0110000-0000-4000-8100-000000000001';
+  const clinician = 'f0110000-0000-4000-8000-000000000002';
+  const facility = 'f0110000-0000-4000-8200-000000000001';
+  const encounter = 'f0110000-0000-4000-8400-000000000001';
+  const mode = 'allergy-verification-api';
+  const snapshot = () =>
+    read(`SELECT json_build_object(
+    'heads',(SELECT count(*) FROM clinical.allergy_heads),
+    'revisions',(SELECT count(*) FROM clinical.allergies),
+    'audit',(SELECT count(*) FROM audit.events),
+    'outbox',(SELECT count(*) FROM platform.outbox_events),
+    'receipts',(SELECT count(*) FROM clinical.mutation_receipts),
+    'obligations',(SELECT count(*) FROM clinical.mutation_commit_obligations),
+    'idempotency',(SELECT count(*) FROM platform.idempotency_records WHERE state='completed'));`);
+  const calls = (report.allergyApi = { calls: [] }).calls;
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+  const call = (name, input, status, effect) => {
+    const before = snapshot();
+    const { result } = invoke(mode, input);
+    const after = snapshot();
+    const delta = Object.fromEntries(
+      Object.keys(before).map((key) => [key, after[key] - before[key]]),
+    );
+    calls.push({ name, ...result, delta });
+    assert.equal(result.status, status, name + ': ' + result.code);
+    assert.deepEqual(delta, {
+      heads: effect === 'new' ? 1 : 0,
+      revisions: effect ? 1 : 0,
+      audit: effect ? 1 : 0,
+      outbox: effect ? 1 : 0,
+      receipts: effect ? 1 : 0,
+      obligations: effect ? 1 : 0,
+      idempotency: effect ? 1 : 0,
+    });
+    for (const revision of result.revisions ?? []) {
+      assert.match(revision.allergyId, uuid);
+      assert.match(revision.revisionId, uuid);
+    }
+    return result.revisions;
+  };
+  const hashRevision = (id) =>
+    read(`SELECT to_json(encode(
+    sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')) FROM clinical.allergies r WHERE id='${id}';`);
+  const reporter = clinicianReport ? 'clinician' : 'patient';
+  const checkClinicianReport = (revision) => {
+    const result = read(`SELECT json_build_object(
+      'actor',r.action_actor_person_id='${clinician}' AND r.original_recorder_person_id='${clinician}',
+      'care',r.facility_id='${facility}' AND r.encounter_id='${encounter}',
+      'receipt',EXISTS(SELECT 1 FROM clinical.mutation_receipts mr
+        WHERE mr.resource_id=r.allergy_id AND mr.resource_version=1 AND mr.operation_id='createAllergy'))
+      FROM clinical.allergies r WHERE r.id='${revision.revisionId}';`);
+    calls.at(-1).readback = result;
+    assert.deepEqual(result, { actor: true, care: true, receipt: true });
+  };
+  const [initial] = call(reporter + ' report', { action: 'create', reporter }, 201, 'new');
+  assert.equal(initial.status, 'self_reported');
+  assert.equal(initial.version, 1);
+  if (clinicianReport) checkClinicianReport(initial);
+  const initialHash = hashRevision(initial.revisionId);
+  assert.match(initialHash, /^[a-f0-9]{64}$/);
+  const targets = clinicianReport
+    ? ['entered_in_error']
+    : ['clinician_confirmed', 'refuted', 'clinician_confirmed', 'entered_in_error'];
+  let current = initial;
+  for (const targetStatus of targets) {
+    const support = {
+      id: randomUUID(),
+      allergyId: current.allergyId,
+      previousRevisionId: current.revisionId,
+      previousVersion: current.version,
+      targetStatus,
+      verifiedAt: new Date().toISOString().replace(/\.(\d{3})Z$/, '.$1000Z'),
+    };
+    sql(
+      db,
+      `INSERT INTO clinical.allergy_verification_support
+      (id,patient_id,allergy_id,previous_revision_id,previous_version,target_status,attestor_person_id,
+       source_identity,source_evidence_identity,producer_id,recorded_at,synthetic)
+      VALUES ('${support.id}','${patient}','${support.allergyId}','${support.previousRevisionId}',
+       ${support.previousVersion},'${targetStatus}','${clinician}','synthetic.internal_clinician_provenance',
+       '${support.id}','f011.allergy_evidence_boundary','${support.verifiedAt}',true);`,
+    );
+    const [next] = call(targetStatus, { action: 'verify', support }, 200, 'revision');
+    assert.equal(next.previousRevisionId, current.revisionId);
+    assert.equal(next.version, current.version + 1);
+    assert.equal(next.allergyId, current.allergyId);
+    assert.equal(next.status, targetStatus);
+    const binding = read(`SELECT json_build_object('head',h.current_revision_id=r.id,
+      'actor',r.action_actor_person_id='${clinician}','evidence',b.evidence_ref='${support.id}',
+      'receipt',EXISTS(SELECT 1 FROM clinical.mutation_receipts mr
+        WHERE mr.resource_id=h.id AND mr.resource_version=r.version AND mr.operation_id='verifyAllergy'))
+      FROM clinical.allergy_heads h JOIN clinical.allergies r ON r.id=h.current_revision_id
+      JOIN clinical.allergy_verification_bindings b ON b.revision_id=r.id
+      WHERE h.id='${next.allergyId}' AND r.id='${next.revisionId}';`);
+    calls.at(-1).readback = binding;
+    assert.deepEqual(binding, { head: true, actor: true, evidence: true, receipt: true });
+    current = next;
+  }
+  const [corrected] = call(
+    reporter + ' linked correction',
+    { action: 'correct', allergyId: initial.allergyId, reporter },
+    201,
+    'new',
+  );
+  assert.notEqual(corrected.allergyId, initial.allergyId);
+  assert.equal(corrected.correctsAllergyId, initial.allergyId);
+  assert.equal(corrected.status, 'self_reported');
+  assert.equal(corrected.version, 1);
+  if (clinicianReport) checkClinicianReport(corrected);
+  const history = call(
+    'patient immutable history',
+    { action: 'history', allergyId: initial.allergyId },
+    200,
+  );
+  assert.deepEqual(
+    history.sort((a, b) => a.version - b.version).map((revision) => revision.status),
+    ['self_reported', ...targets],
+  );
+  assert.equal(hashRevision(initial.revisionId), initialHash);
+  report.allergyApi.initialRevisionUnchanged = true;
+  const lineage =
+    read(`SELECT json_build_object('linked',correction.corrects_allergy_id=original.id,
+    'oldHead',original.current_revision_id='${current.revisionId}',
+    'newHead',correction.current_revision_id='${corrected.revisionId}')
+    FROM clinical.allergy_heads original JOIN clinical.allergy_heads correction
+      ON correction.corrects_allergy_id=original.id
+    WHERE original.id='${initial.allergyId}' AND correction.id='${corrected.allergyId}';`);
+  report.allergyApi.lineage = lineage;
+  assert.deepEqual(lineage, { linked: true, oldHead: true, newHead: true });
+}
+
+function verifyPredecessorMembershipInvite(report, db, invoke, read) {
+  const facility = 'f0110000-0000-4000-8200-000000000001';
+  const owner = 'f0110000-0000-4000-8000-000000000004';
+  const invitee = 'f0110000-0000-4000-8000-000000000003';
+  const licence = 'f0110000-0000-4000-8300-000000000003';
+  sql(db, `UPDATE identity.facilities SET created_by_person_id='${owner}' WHERE id='${facility}';`);
+  const preflight = read(`SELECT json_build_object(
+    'active',f.facility_status='active','ownerMatch',f.created_by_person_id='${owner}',
+    'eligible',l.person_id='${invitee}' AND l.profession='pharmacist'
+      AND l.status='verified' AND l.expires_on>current_date)
+    FROM identity.facilities f CROSS JOIN identity.professional_licenses l
+    WHERE f.id='${facility}' AND l.id='${licence}';`);
+  assert.deepEqual(preflight, { active: true, ownerMatch: true, eligible: true });
+  const snapshot = `SELECT json_build_object(
+    'membership',(SELECT json_agg(json_build_object('id',id,'status',membership_status,
+      'role',role_code,'version',version,'licenceMatch',employment_license_id='${licence}',
+      'hasInvite',invite_token_hash IS NOT NULL))
+      FROM identity.facility_memberships WHERE facility_id='${facility}' AND person_id='${invitee}'),
+    'audit',(SELECT count(*) FROM audit.events),
+    'outbox',(SELECT count(*) FROM platform.outbox_events),
+    'idempotency',(SELECT count(*) FROM platform.idempotency_records));`;
+  const before = read(snapshot);
+  assert.equal(before.membership, null);
+  const result = invoke('membership-invite-api', { facility, owner, invitee, licence });
+  const after = read(snapshot);
+  report.membershipInvite = { preflight, before, result, after };
+  if (result.invite.status !== 201) {
+    assert.deepEqual(after, before);
+    assert.fail(
+      'Facility owner invitation returned ' + result.invite.status + ' ' + result.invite.code,
+    );
+  }
+  assert.equal(result.accept.status, 200);
+  assert.deepEqual(after.membership, [
+    {
+      id: result.id,
+      status: 'active',
+      role: 'pharmacist',
+      version: 2,
+      licenceMatch: true,
+      hasInvite: false,
+    },
+  ]);
+  assert.equal(after.audit - before.audit, 2);
+  assert.equal(after.outbox - before.outbox, 2);
+  assert.equal(after.idempotency - before.idempotency, 2);
+}
+
+function verifyPredecessorAppointmentLink(report, db, invoke, read) {
+  const linked = 'f0120100-0000-4000-8500-000000000001';
+  const missing = 'f0120100-0000-4000-8500-000000000005';
+  const waiting = 'f0120100-0000-4000-8500-000000000006';
+  const confirmed = 'f0120100-0000-4000-8500-000000000007';
+  const patient = 'f0110000-0000-4000-8000-000000000001';
+  const unrelated = 'f0110000-0000-4000-8000-000000000004';
+  const stateIds = [linked, missing, waiting, confirmed].map((id) => "'" + id + "'").join(',');
+  sql(
+    db,
+    `BEGIN;
+    INSERT INTO clinical.appointments
+      (id,patient_person_id,facility_id,doctor_person_id,schedule_id,starts_at,ends_at,timezone_name,
+       civil_date,local_start,fee_minor_units,currency_code,status,created_by_person_id,updated_by_person_id)
+    SELECT s.id, a.patient_person_id,a.facility_id,a.doctor_person_id,a.schedule_id,
+      (a.civil_date+s.starts) AT TIME ZONE a.timezone_name,
+      (a.civil_date+s.starts+interval '30 minutes') AT TIME ZONE a.timezone_name,
+      a.timezone_name,a.civil_date,s.starts,0,'EGP','confirmed',a.doctor_person_id,a.doctor_person_id
+    FROM clinical.appointments a CROSS JOIN (VALUES
+      ('${missing}'::uuid,time '16:00'),('${waiting}'::uuid,time '16:30'),('${confirmed}'::uuid,time '17:00')
+    ) AS s(id,starts) WHERE a.id='${linked}';
+    SELECT set_config('shifaa.clinic_internal_transition','allowed',true);
+    UPDATE clinical.appointments SET status='checked_in' WHERE id IN ('${missing}','${waiting}');
+    INSERT INTO clinical.queue_entries(queue_scope_id,appointment_id,facility_id,doctor_person_id,
+      civil_date,queue_number,waiting_order,state)
+      SELECT queue_scope_id,'${waiting}',facility_id,doctor_person_id,civil_date,2,1,'waiting'
+      FROM clinical.queue_entries WHERE appointment_id='${linked}';
+    COMMIT;`,
+  );
+  const snapshot = `SELECT json_build_object(
+    'states',(SELECT json_agg(json_build_array(a.status,q.state) ORDER BY a.id)
+      FROM clinical.appointments a LEFT JOIN clinical.queue_entries q ON q.appointment_id=a.id
+      WHERE a.id IN (${stateIds})),
+    'versions',(SELECT json_agg(json_build_array(a.version,q.version) ORDER BY a.id)
+      FROM clinical.appointments a LEFT JOIN clinical.queue_entries q ON q.appointment_id=a.id
+      WHERE a.id IN (${stateIds})),
+    'encounters',(SELECT count(*) FROM clinical.encounters WHERE appointment_id IN (${stateIds})),
+    'audit',(SELECT count(*) FROM audit.events),
+    'outbox',(SELECT count(*) FROM platform.outbox_events),
+    'idempotency',(SELECT count(*) FROM platform.idempotency_records));`;
+  const before = read(snapshot);
+  assert.deepEqual(before.states, [
+    ['checked_in', 'called'],
+    ['checked_in', null],
+    ['checked_in', 'waiting'],
+    ['confirmed', null],
+  ]);
+  assert.equal(before.encounters, 0);
+  const cases = [
+    {
+      name: 'different patient',
+      appointmentId: linked,
+      patientId: unrelated,
+      status: 403,
+      code: 'forbidden',
+    },
+    ...[
+      ['missing queue', missing],
+      ['waiting queue', waiting],
+      ['confirmed appointment', confirmed],
+    ].map(([name, appointmentId]) => ({
+      name,
+      appointmentId,
+      patientId: patient,
+      status: 409,
+      code: 'state-transition-invalid',
+    })),
+  ];
+  report.appointmentLink = invoke('appointment-link-api', cases);
+  const after = read(snapshot);
+  assert.deepEqual(after, before);
+  Object.assign(report.appointmentLink, { before, after });
+}
+
+function verifyPredecessorProfessionalOmittedSpecialty(report, invoke, read) {
+  const result = (report.professionalOmittedSpecialty = invoke(
+    'professional-omitted-specialty-api',
+  ));
+  for (const id of [result.id, result.requestId]) assert.match(id, /^[a-f0-9-]{36}$/);
+  result.effects = read(`SELECT json_build_object(
+    'omittedSpecialtyIsNull',l.specialty_code IS NULL,'status',l.status,'version',l.version,
+    'audit',(SELECT count(*) FROM audit.events WHERE resource_id=l.id
+      AND request_id='${result.requestId}' AND action_code='professional_license.created'
+      AND actor_person_id=l.person_id),
+    'outbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=l.id
+      AND event_type='professional_license.changed'),
+    'receipt',(SELECT count(*) FROM platform.idempotency_records
+      WHERE route_template='/v1/people/me/professional-licenses'
+      AND state='completed' AND response_status=201))
+    FROM identity.professional_licenses l
+    WHERE l.id='${result.id}' AND l.person_id='f0110000-0000-4000-8000-000000000005';`);
+  assert.deepEqual(result.effects, {
+    omittedSpecialtyIsNull: true,
+    status: 'pending',
+    version: 1,
+    audit: 1,
+    outbox: 1,
+    receipt: 1,
+  });
+}
+
+function verifyPredecessorProfessionalReview(report, invoke, read) {
+  const cases = invoke('professional-review-api').cases;
+  report.professionalReview = cases;
+  for (const fixture of cases) {
+    const { licenceId, objectId, decision } = fixture;
+    for (const id of [licenceId, objectId]) assert.match(id, /^[a-f0-9-]{36}$/);
+    fixture.fixtureRelease = read(`WITH released AS (
+      UPDATE identity.private_evidence_objects SET scan_status='released',released_at=now()
+      WHERE id='${objectId}' AND scan_status='quarantined' RETURNING id
+      ) SELECT json_build_object('role',session_user,'rows',count(*)) FROM released;`);
+    assert.deepEqual(fixture.fixtureRelease, { role: 'supabase_admin', rows: 1 });
+    const reviewed = (fixture.reviewed = invoke('professional-review-api', fixture));
+    assert.match(reviewed.requestId, /^[a-f0-9-]{36}$/);
+    const state = decision === 'verify' ? 'verified' : 'rejected';
+    fixture.effects = read(`SELECT json_build_object(
+      'status',l.status,'version',l.version,'evidence',e.scan_status,
+      'decisionAudit',(SELECT count(*) FROM audit.events WHERE resource_id=l.id
+        AND request_id='${reviewed.requestId}' AND action_code='professional_license.${state}'
+        AND actor_person_id='f0110000-0000-4000-8000-000000000008'),
+      'outbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=l.id
+        AND event_type='professional_license.changed'))
+      FROM identity.professional_licenses l JOIN identity.private_evidence_objects e ON e.id=l.evidence_object_id
+      WHERE l.id='${licenceId}' AND e.id='${objectId}';`);
+    assert.deepEqual(fixture.effects, {
+      status: state,
+      version: 3,
+      evidence: 'released',
+      decisionAudit: 1,
+      outbox: 3,
+    });
+  }
+}
+
+function verifyPredecessorFacilityScope(report, invoke, read) {
+  const facility = 'f0110000-0000-4000-8200-000000000001';
+  const evidence = 'f011c000-0000-4000-8000-000000000001';
+  const reviewer = 'f0110000-0000-4000-8000-000000000008';
+  const result = (report.facilityScope = invoke('facility-scope-api', { facility, evidence }));
+  for (const id of [result.id, result.suspend.requestId, result.complete.requestId]) {
+    assert.match(id, /^[a-f0-9-]{36}$/);
+  }
+  result.effects = read(`SELECT json_build_object(
+    'facility',f.facility_status,'facilityVersion',f.version,'evidence',ev.scan_status,
+    'membership',m.membership_status,'licence',l.status,'encounter',e.status,
+    'encounterVersion',e.version,'appointment',a.status,'queue',q.state,
+    'suspensionAudit',(SELECT count(*) FROM audit.events WHERE resource_id=f.id
+      AND request_id='${result.suspend.requestId}' AND actor_person_id='${reviewer}'
+      AND action_code='facility.suspended'),
+    'suspensionOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=f.id
+      AND event_type='facility.changed'),
+    'completionAudit',(SELECT count(*) FROM audit.events WHERE resource_id=e.id
+      AND request_id='${result.complete.requestId}' AND action_code='encounter.completed'),
+    'completionOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=e.id
+      AND event_type='clinical.encounter.completed.v1'),
+    'completionReceipt',(SELECT count(*) FROM platform.idempotency_records WHERE resource_id=e.id
+      AND route_template='/v1/encounters/{encounterId}/complete'))
+    FROM clinical.encounters e JOIN clinical.appointments a ON a.id=e.appointment_id
+    JOIN clinical.queue_entries q ON q.appointment_id=a.id
+    JOIN identity.facilities f ON f.id=e.facility_id
+    JOIN identity.private_evidence_objects ev ON ev.facility_id=f.id
+    JOIN identity.facility_memberships m ON m.facility_id=f.id AND m.person_id=e.responsible_clinician_id
+    JOIN identity.professional_licenses l ON l.id=m.employment_license_id
+    WHERE e.id='${result.id}' AND f.id='${facility}' AND ev.id='${evidence}';`);
+  assert.deepEqual(result.effects, {
+    facility: 'suspended',
+    facilityVersion: 2,
+    evidence: 'released',
+    membership: 'active',
+    licence: 'verified',
+    encounter: 'open',
+    encounterVersion: result.version,
+    appointment: 'in_consultation',
+    queue: 'in_service',
+    suspensionAudit: 1,
+    suspensionOutbox: 1,
+    completionAudit: 0,
+    completionOutbox: 0,
+    completionReceipt: 0,
+  });
+}
+
+function verifyPredecessorMembershipScope(report, db, invoke, read, ownerIsClinician) {
+  const facility = 'f0110000-0000-4000-8200-000000000001';
+  const clinician = 'f0110000-0000-4000-8000-000000000002';
+  const facilityOwner = ownerIsClinician ? clinician : 'f0110000-0000-4000-8000-000000000004';
+  // The distinct owner variant changes only the run-local fixture's owner.
+  if (!ownerIsClinician)
+    sql(
+      db,
+      `UPDATE identity.facilities SET created_by_person_id='${facilityOwner}'
+    WHERE id='${facility}' AND created_by_person_id='${clinician}';`,
+    );
+  const membership = read(`SELECT to_json(m.id) FROM identity.facility_memberships m
+    JOIN identity.facilities f ON f.id=m.facility_id
+    WHERE f.id='${facility}' AND f.created_by_person_id='${facilityOwner}'
+      AND m.person_id='${clinician}' AND m.role_code='doctor' AND m.membership_status='active';`);
+  assert.match(membership, /^[a-f0-9-]{36}$/);
+  const licenceFingerprint = () =>
+    read(`SELECT to_json(md5(row_to_json(l)::text))
+    FROM identity.facility_memberships m JOIN identity.professional_licenses l
+      ON l.id=m.employment_license_id WHERE m.id='${membership}';`);
+  const before = licenceFingerprint();
+  const result = (report.membershipScope = invoke('membership-scope-api', {
+    membership,
+    facility,
+    facilityOwner,
+    ownerIsClinician,
+  }));
+  assert.match(before, /^[a-f0-9]{32}$/);
+  result.licenceUnchanged = licenceFingerprint() === before;
+  assert.equal(result.licenceUnchanged, true);
+  for (const id of [membership, result.id, result.end.requestId, result.complete.requestId]) {
+    assert.match(id, /^[a-f0-9-]{36}$/);
+  }
+  result.effects = read(`SELECT json_build_object(
+    'membership',m.membership_status,'membershipVersion',m.version,'licence',l.status,
+    'encounter',e.status,'encounterVersion',e.version,'appointment',a.status,'queue',q.state,
+    'endAudit',(SELECT count(*) FROM audit.events WHERE resource_id=m.id
+      AND request_id='${result.end.requestId}' AND actor_person_id='${facilityOwner}'
+      AND action_code='membership.ended'),
+    'endOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=m.id
+      AND event_type='membership.changed'),
+    'endReceipt',(SELECT count(*) FROM platform.idempotency_records
+      WHERE route_template='/v1/facilities/:facilityId/memberships/:membershipId/end'
+      AND state='completed' AND response_status=200),
+    'completionAudit',(SELECT count(*) FROM audit.events WHERE resource_id=e.id
+      AND request_id='${result.complete.requestId}' AND action_code='encounter.completed'),
+    'completionOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=e.id
+      AND event_type='clinical.encounter.completed.v1'),
+    'completionReceipt',(SELECT count(*) FROM platform.idempotency_records WHERE resource_id=e.id
+      AND route_template='/v1/encounters/{encounterId}/complete'))
+    FROM clinical.encounters e JOIN clinical.appointments a ON a.id=e.appointment_id
+    JOIN clinical.queue_entries q ON q.appointment_id=a.id
+    JOIN identity.facility_memberships m ON m.facility_id=e.facility_id AND m.person_id=e.responsible_clinician_id
+    JOIN identity.professional_licenses l ON l.id=m.employment_license_id
+    WHERE e.id='${result.id}' AND m.id='${membership}';`);
+  assert.deepEqual(result.effects, {
+    membership: 'ended',
+    membershipVersion: 2,
+    licence: 'verified',
+    encounter: 'open',
+    encounterVersion: result.version,
+    appointment: 'in_consultation',
+    queue: 'in_service',
+    endAudit: 1,
+    endOutbox: 1,
+    endReceipt: 1,
+    completionAudit: 0,
+    completionOutbox: 0,
+    completionReceipt: 0,
+  });
+}
+
+function verifyPredecessorLicenceScope(report, db, invoke, read) {
+  const licence = 'f0110000-0000-4000-8300-000000000002';
+  const doctor = 'f0110000-0000-4000-8000-000000000002';
+  const reviewer = 'f0110000-0000-4000-8000-000000000008';
+  const evidence = 'f0120100-0000-4000-8300-000000000008';
+  sql(
+    db,
+    `BEGIN;
+    INSERT INTO identity.private_evidence_objects
+      (id,bucket_code,object_key,owner_person_id,sha256,mime_type,size_bytes,scan_status,released_at)
+    VALUES ('${evidence}','professional-license-evidence','synthetic/t012-scope','${doctor}',
+      repeat('4',64),'application/pdf',10,'released',now());
+    UPDATE identity.professional_licenses SET evidence_object_id='${evidence}'
+    WHERE id='${licence}' AND person_id='${doctor}';
+    COMMIT;`,
+  );
+  const result = (report.licenceScope = invoke('licence-scope-api', { licence }));
+  for (const id of [result.id, result.suspend.requestId, result.complete.requestId]) {
+    assert.match(id, /^[a-f0-9-]{36}$/);
+  }
+  result.effects = read(`SELECT json_build_object(
+    'licence',l.status,'licenceVersion',l.version,'evidence',ev.scan_status,
+    'encounter',e.status,'encounterVersion',e.version,'appointment',a.status,'queue',q.state,
+    'suspensionAudit',(SELECT count(*) FROM audit.events WHERE resource_id=l.id
+      AND request_id='${result.suspend.requestId}' AND actor_person_id='${reviewer}'
+      AND action_code='professional_license.suspended'),
+    'suspensionOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=l.id
+      AND event_type='professional_license.changed'),
+    'completionAudit',(SELECT count(*) FROM audit.events WHERE resource_id=e.id
+      AND request_id='${result.complete.requestId}' AND action_code='encounter.completed'),
+    'completionOutbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=e.id
+      AND event_type='clinical.encounter.completed.v1'),
+    'completionReceipt',(SELECT count(*) FROM platform.idempotency_records WHERE resource_id=e.id
+      AND route_template='/v1/encounters/{encounterId}/complete'))
+    FROM clinical.encounters e JOIN clinical.appointments a ON a.id=e.appointment_id
+    JOIN clinical.queue_entries q ON q.appointment_id=a.id
+    JOIN identity.professional_licenses l ON l.person_id=e.responsible_clinician_id
+    JOIN identity.private_evidence_objects ev ON ev.id=l.evidence_object_id
+    WHERE e.id='${result.id}' AND l.id='${licence}' AND ev.id='${evidence}';`);
+  assert.deepEqual(result.effects, {
+    licence: 'suspended',
+    licenceVersion: 2,
+    evidence: 'released',
+    encounter: 'open',
+    encounterVersion: result.version,
+    appointment: 'in_consultation',
+    queue: 'in_service',
+    suspensionAudit: 1,
+    suspensionOutbox: 1,
+    completionAudit: 0,
+    completionOutbox: 0,
+    completionReceipt: 0,
+  });
+}
+
+function verifyPredecessorGuardianship(report, db, invoke, read) {
+  // Fixed F004 synthetic fixtures from the sealed chain.
+  const relationship = '43000000-0000-4000-8000-000000000002';
+  const patient = '41000000-0000-4000-8000-000000000002';
+  const guardian = '40000000-0000-4000-8000-000000000003';
+  const reviewer = '40000000-0000-4000-8000-000000000006';
+  const evidence = '42000000-0000-4000-8000-000000000001';
+  const authority = () => {
+    const verdict = observedSql(
+      db,
+      `BEGIN;
+      SET SESSION AUTHORIZATION shifaa_api;
+      SET LOCAL shifaa.purposes = 'dependent_care';
+      SELECT session_user,current_user,platform.person_has_family_relationship(
+        '${patient}','${guardian}','record.view');
+      ROLLBACK;`,
+    );
+    assert.equal(verdict.exit, 0, verdict.stderr);
+    return verdict.stdout.split(/\r?\n/).find((line) => line.startsWith('shifaa_api|'));
+  };
+  const allergyAuthority = () =>
+    observedSql(
+      db,
+      `\\set VERBOSITY verbose
+      BEGIN;
+      SET SESSION AUTHORIZATION shifaa_api;
+      SET LOCAL shifaa.environment = 'local';
+      SET LOCAL shifaa.person_id = '${guardian}';
+      SET LOCAL shifaa.actor_role = 'GUA';
+      SET LOCAL shifaa.aal = '2';
+      SET LOCAL shifaa.purposes = 'dependent_care';
+      SET LOCAL shifaa.action = 'listAllergies';
+      SELECT session_user,current_user,
+        jsonb_typeof(clinical.list_allergies_api_v1('${patient}','{}'::jsonb));
+      ROLLBACK;`,
+    );
+
+  const result = (report.guardianship = {});
+  result.approval = invoke('guardianship-api', { phase: 'approve', patient, relationship });
+  result.approvedAuthority = authority();
+  assert.equal(result.approvedAuthority, 'shifaa_api|shifaa_api|t');
+  result.approvedAllergyAuthority = allergyAuthority();
+  assert.equal(result.approvedAllergyAuthority.exit, 0, result.approvedAllergyAuthority.stderr);
+  assert.match(result.approvedAllergyAuthority.stdout, /^shifaa_api\|shifaa_api\|object$/m);
+  result.fixtureEvidenceLoss = read(`WITH rejected AS (
+    UPDATE identity.private_evidence_objects SET scan_status='rejected',released_at=NULL
+    WHERE id='${evidence}' AND scan_status='released' RETURNING id
+    ) SELECT json_build_object('role',session_user,'rows',count(*)) FROM rejected;`);
+  assert.deepEqual(result.fixtureEvidenceLoss, { role: 'supabase_admin', rows: 1 });
+  result.evidenceLossBeforeRevocation =
+    read(`SELECT json_build_object('status',status,'version',version)
+    FROM identity.care_relationships WHERE id='${relationship}' AND evidence_object_id='${evidence}';`);
+  assert.deepEqual(result.evidenceLossBeforeRevocation, { status: 'active', version: 2 });
+  result.rejectedAllergyAuthority = allergyAuthority();
+  assert.equal(result.rejectedAllergyAuthority.exit, 3);
+  assert.match(
+    result.rejectedAllergyAuthority.stderr,
+    /42501: Feature 011 allergy authority denied/,
+  );
+  result.revocation = invoke('guardianship-api', { phase: 'revoke', patient, relationship });
+  result.revokedAuthority = authority();
+  assert.equal(result.revokedAuthority, 'shifaa_api|shifaa_api|f');
+  for (const id of [result.approval.requestId, result.revocation.requestId]) {
+    assert.match(id, /^[a-f0-9-]{36}$/);
+  }
+  result.effects = read(`SELECT json_build_object(
+    'state',r.status,'version',r.version,'approvalActor',r.reviewed_by_person_id='${reviewer}',
+    'revocationActor',r.revoked_by_person_id='${reviewer}','revoked',r.revoked_at IS NOT NULL,
+    'evidence',e.scan_status,'evidenceReleased',e.released_at IS NOT NULL,
+    'audit',(SELECT count(*) FROM audit.events WHERE resource_id=r.id AND actor_person_id='${reviewer}'
+      AND ((request_id='${result.approval.requestId}' AND action_code='relationship.guardianship.active')
+        OR (request_id='${result.revocation.requestId}' AND action_code='relationship.guardianship.revoked'))),
+    'outbox',(SELECT count(*) FROM platform.outbox_events WHERE aggregate_id=r.id AND
+      event_type IN ('relationship.guardianship.active','relationship.guardianship.revoked')))
+    FROM identity.care_relationships r JOIN identity.private_evidence_objects e ON e.id=r.evidence_object_id
+    WHERE r.id='${relationship}' AND e.id='${evidence}';`);
+  assert.deepEqual(result.effects, {
+    state: 'revoked',
+    version: 3,
+    approvalActor: true,
+    revocationActor: true,
+    revoked: true,
+    evidence: 'rejected',
+    evidenceReleased: false,
+    audit: 2,
+    outbox: 2,
+  });
+}
+
+function verifyPredecessorFacility(report, invoke, read, evidenceLoss = false) {
+  report.facility = invoke('facility');
+  const { facilityId, objectId } = report.facility;
+  for (const value of [facilityId, objectId]) assert.match(value, /^[a-f0-9-]{36}$/);
+  const facilityEffects = () =>
+    read(`SELECT json_build_object(
+    'facility',f.facility_status,'licence',l.status,'scan',e.scan_status,'released',e.released_at IS NOT NULL,
+    'reviewer',(SELECT actor_person_id FROM audit.events
+      WHERE resource_id=f.id AND action_code='facility.active'),'owner',f.created_by_person_id)
+    FROM identity.facilities f JOIN identity.facility_licenses l ON l.facility_id=f.id
+    JOIN identity.private_evidence_objects e ON e.id=l.evidence_object_id
+    WHERE f.id='${facilityId}' AND e.id='${objectId}';`);
+  const before = facilityEffects();
+  assert.equal(before.scan, 'quarantined');
+  assert.equal(before.released, false);
+  report.lastStep = 'fixture-owner-release';
+  report.facility.fixtureRelease = read(`WITH changed AS (
+    UPDATE identity.private_evidence_objects SET scan_status='released',released_at=now()
+    WHERE id='${objectId}' AND facility_id='${facilityId}' AND scan_status='quarantined' RETURNING id
+    ) SELECT json_build_object('role',current_user,'rows',count(*)) FROM changed;`);
+  assert.deepEqual(report.facility.fixtureRelease, { role: 'supabase_admin', rows: 1 });
+  if (evidenceLoss) {
+    report.facility.submission = invoke('facility', { facilityId, phase: 'submit-only' });
+    const submitted = facilityEffects();
+    assert.equal(submitted.facility, 'pending_review');
+    assert.equal(submitted.licence, 'pending');
+    report.lastStep = 'fixture-owner-evidence-loss';
+    report.facility.fixtureLoss = read(`WITH changed AS (
+      UPDATE identity.private_evidence_objects SET scan_status='rejected',released_at=NULL
+      WHERE id='${objectId}' AND facility_id='${facilityId}' AND scan_status='released' RETURNING id
+      ) SELECT json_build_object('role',current_user,'rows',count(*)) FROM changed;`);
+    assert.deepEqual(report.facility.fixtureLoss, { role: 'supabase_admin', rows: 1 });
+    report.facility.review = invoke('facility', {
+      facilityId,
+      phase: 'review-after-evidence-loss',
+    });
+    report.facility.effects = facilityEffects();
+    assert.deepEqual(report.facility.effects, { ...submitted, scan: 'rejected', released: false });
+    assert.equal(report.facility.effects.reviewer, null);
+    return;
+  }
+  report.facility.review = invoke('facility', { facilityId });
+  report.facility.effects = facilityEffects();
+  assert.deepEqual(report.facility.effects, {
+    facility: 'active',
+    licence: 'verified',
+    scan: 'released',
+    released: true,
+    reviewer: 'f0110000-0000-4000-8000-000000000008',
+    owner: 'f0110000-0000-4000-8000-000000000005',
+  });
+}
+
+function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
+  applyWriterBaseline(db, [auth, probe]);
+  const report = (receipt.publication = { inputs: [], requests: [], offline: [], readback: [] });
+  const sealed = receipt.predecessor.commit;
+  const vector =
+    'specs/011-allergies-clinical-content-governance/contracts/artifact-canonicalization-v1-vectors.json';
+  const k17Path =
+    'specs/011-allergies-clinical-content-governance/evidence/fresh-implementation/K17/publish-api.json';
+  const k17 = git(root, ['show', receipt.base + ':' + k17Path]);
+  const historical = JSON.parse(k17).physicalSourceDigests;
+  report.historical = {
+    path: k17Path,
+    sha256: createHash('sha256').update(k17).digest('hex'),
+    migrations: receipt.predecessor.migrations
+      .filter(({ path }) => path.includes('_f011_'))
+      .map(({ path, sha256 }) => ({ path, installed: sha256, historical: historical[path] })),
+  };
+  assert.equal(report.historical.migrations.length, 10);
+  assert.ok(
+    report.historical.migrations.every(({ historical }) => /^[a-f0-9]{64}$/.test(historical)),
+  );
+  assert.equal(report.historical.migrations.filter((x) => x.installed !== x.historical).length, 7);
+
+  preparePredecessorActors(db, report, fixtures, [2, 3, 5, 6]);
+  const onlineEntry = 'tools/feature-012-publication-api.mjs';
+  const offlineEntry = 'tools/feature-012-publication-offline.mjs';
+  const offlineSource = 'tools/provision-feature-011-evidence.mjs';
+  for (const path of [vector, offlineSource]) {
+    const original = git(root, ['show', sealed + ':' + path]);
+    assert.deepEqual(git(root, ['show', receipt.base + ':' + path]), original);
+    report.inputs.push({ path, sha256: createHash('sha256').update(original).digest('hex') });
+  }
+  const target = '/tmp/f012-core-api';
+  report.apiSourceArchiveSha256 = stageLinkedCoreApi(probe, [onlineEntry, vector]);
+  exec(probe, [
+    'node',
+    '-e',
+    "require('fs').writeFileSync('/tmp/f012-publication-key', require('crypto').randomBytes(32), { mode: 0o600, flag: 'wx' });",
+  ]);
+  const owner = create('offline-fixture', receipt.images.probe, {
+    env: { F012_FIXTURE_OWNER_PASSWORD: dbPassword },
+    tmpfs: { '/tmp': 'rw,nosuid,nodev,size=48m' },
+    flags: ['--read-only', '--cap-drop=ALL', '--user=1000:1000', '--entrypoint=node'],
+    command: ['-e', 'setTimeout(() => {}, 180000)'],
+  });
+  report.offlineSourceArchiveSha256 = stageLinkedCoreApi(owner, [offlineEntry, offlineSource]);
+  const runStep = (step, resource, entry, args, payload) => {
+    report.lastStep = step;
+    const outcome = exec(
+      resource,
+      [
+        'node',
+        '--import',
+        '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+        `${target}/${entry}`,
+        ...args,
+      ],
+      { input: JSON.stringify(payload) },
+    );
+    return JSON.parse(outcome);
+  };
+  publicationScenario({
+    clockOnly: mode === 'clock',
+    invoke(action, input) {
+      const observed = runStep(
+        action + ':' + input.actor,
+        probe,
+        onlineEntry,
+        [action, signingKeyId],
+        input,
+      );
+      const expected = fixtures[[2, 3, 5, 6].indexOf(input.actor)];
+      assert.equal(observed.subject, expected.subject);
+      assert.equal(observed.session, expected.session);
+      assert.equal(observed.aal, 'aal2');
+      assert.equal(
+        observed.binding.address,
+        checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
+      );
+      return observed;
+    },
+    offline(action, input) {
+      const outcome = runStep(action, owner, offlineEntry, [action], input);
+      if (outcome.failed) report.offlineFailure = { action, sqlState: outcome.sqlState };
+      assert.equal(outcome.failed, undefined, 'Offline publication fixture failed');
+      return outcome;
+    },
+    read(query) {
+      const result = observedSql(db, query);
+      assert.equal(result.exit, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    },
+    report,
+  });
+}
+
 async function admit() {
   const argumentsList = process.argv.slice(2);
   const nativeBaseline =
@@ -3111,6 +4995,88 @@ async function admit() {
     ]).get(argumentsList[0]);
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
+  const writerCatalog = onlyArgument === '--participating-writer-catalog';
+  const predecessorSql = new Map([
+    [
+      '--predecessor-writer-behaviors',
+      {
+        status: 'PASS_T012_PREDECESSOR_WRITER_BEHAVIORS',
+        paths: [
+          'infra/db/tests/clinic-scheduling-schema.sql',
+          'infra/db/tests/facility-onboarding-rls.sql',
+          'infra/db/tests/feature-012-predecessor-family.sql',
+          'infra/db/tests/feature-012-predecessor-recovery.sql',
+          'infra/db/tests/feature-012-predecessor-governance.sql',
+        ],
+      },
+    ],
+    [
+      '--predecessor-workforce-predicate',
+      {
+        status: 'PASS_T012_PREDECESSOR_WORKFORCE_PREDICATE',
+        paths: ['infra/db/tests/feature-012-predecessor-workforce.sql'],
+      },
+    ],
+    [
+      '--predecessor-purpose-projection',
+      {
+        status: 'PASS_T012_PREDECESSOR_PURPOSE_PROJECTION',
+        paths: ['infra/db/tests/feature-012-predecessor-purpose.sql'],
+      },
+    ],
+    [
+      '--predecessor-scheduling-writers',
+      {
+        status: 'PASS_T012_PREDECESSOR_SCHEDULING_WRITERS',
+        paths: ['infra/db/tests/feature-012-predecessor-scheduling.sql'],
+      },
+    ],
+    [
+      '--predecessor-family-continuity',
+      {
+        status: 'PASS_T012_PREDECESSOR_FAMILY_CONTINUITY',
+        paths: ['infra/db/tests/family-care-rls.sql', 'infra/db/tests/identity-continuity-rls.sql'],
+      },
+    ],
+  ]).get(onlyArgument);
+  const predecessorAllergy = new Map([
+    ['--predecessor-allergy-refutation', 'refutation'],
+    ['--predecessor-allergy-writers', 'writers'],
+    ['--predecessor-care-predicates', 'care-predicates'],
+  ]).get(onlyArgument);
+  const authenticatedWriter = onlyArgument === '--participating-authenticated-core-api-writer';
+  const publication = new Map([
+    ['--predecessor-publication-api', 'lifecycle'],
+    ['--predecessor-publication-clock', 'clock'],
+  ]).get(onlyArgument);
+  const predecessorNative = new Map([
+    ['--predecessor-native-repositories', 'repositories'],
+    ['--predecessor-native-scheduling', 'scheduling'],
+    ['--predecessor-native-recovery-api', 'recovery-api'],
+    ['--predecessor-native-recovery-mail-api', 'recovery-mail-api'],
+    ['--predecessor-native-recovery-intake', 'recovery-intake'],
+    ['--predecessor-native-recovery-worker', 'recovery-worker'],
+    ['--predecessor-native-participant-api', 'participant-api'],
+    ['--predecessor-native-appointment-link-api', 'appointment-link-api'],
+    ['--predecessor-native-allergy-verification-api', 'allergy-verification-api'],
+    ['--predecessor-native-allergy-clinician-api', 'allergy-clinician-api'],
+    ['--predecessor-native-booking-api', 'booking-api'],
+    ['--predecessor-native-absence-api', 'absence-api'],
+    ['--predecessor-native-facility-evidence-loss', 'facility-evidence-loss'],
+    ['--predecessor-guardianship-api', 'guardianship-api'],
+    ['--predecessor-licence-scope-api', 'licence-scope-api'],
+    ['--predecessor-membership-scope-api', 'membership-scope-api'],
+    ['--predecessor-membership-owner-clinician-api', 'membership-owner-clinician-api'],
+    ['--predecessor-membership-invite-api', 'membership-invite-api'],
+    ['--predecessor-facility-scope-api', 'facility-scope-api'],
+    ['--predecessor-professional-review-api', 'professional-review-api'],
+    ['--predecessor-professional-omitted-specialty-api', 'professional-omitted-specialty-api'],
+  ]).get(onlyArgument);
+  const applicationWriter =
+    publication ||
+    predecessorNative ||
+    authenticatedWriter ||
+    onlyArgument === '--participating-core-api-writer';
   const focusedWriters = new Map([
     ['--participating-family-writers', 'familyAndConsent'],
     ['--participating-family-grant', 'familyGrant'],
@@ -3130,6 +5096,9 @@ async function admit() {
   const upgrade = argumentsList.length === 1 && argumentsList[0] === '--source-fence-upgrade';
   const sqlOnly =
     atomicity ||
+    writerCatalog ||
+    Boolean(predecessorSql) ||
+    predecessorAllergy ||
     participatingWriters ||
     redOnly ||
     upgrade ||
@@ -3141,6 +5110,7 @@ async function admit() {
       nativeDeadlines ||
       nativeLogoutFirst ||
       nativeRetainedGuard ||
+      applicationWriter ||
       nativeMutation
       ? []
       : argumentsList,
@@ -3157,6 +5127,10 @@ async function admit() {
     postgres: pinnedImage(dbImage),
     ...(sqlOnly ? {} : { auth: pinnedImage(authImage) }),
     ...(sqlOnly ? {} : { probe: pinnedImage('shifaa/verify:' + inputs, inputs) }),
+    ...(['recovery-api', 'recovery-mail-api'].includes(predecessorNative)
+      ? { kong: pinnedImage(kongImage) }
+      : {}),
+    ...(predecessorNative === 'recovery-mail-api' ? { mailpit: pinnedImage(mailpitImage) } : {}),
   };
   receipt.dependencyInputs = inputs;
   receipt.noneNetworkId = inspect('network', 'none').Id;
@@ -3178,9 +5152,22 @@ async function admit() {
   receipt.networkId = networkId;
   checkNetwork();
   if (sqlOnly) {
-    stage = atomicity ? 'isolated structural atomicity SQL' : 'isolated PostgreSQL source fence';
+    stage = predecessorAllergy
+      ? 'isolated PostgreSQL predecessor allergy writers'
+      : predecessorSql
+        ? 'isolated PostgreSQL predecessor writer behaviors'
+        : atomicity
+          ? 'isolated structural atomicity SQL'
+          : 'isolated PostgreSQL source fence';
     try {
-      const source = startDatabase(atomicity ? 'atomicity' : 'source-fence', 'none');
+      const source = startDatabase(
+        predecessorSql || predecessorAllergy
+          ? 'predecessor-writers'
+          : atomicity
+            ? 'atomicity'
+            : 'source-fence',
+        'none',
+      );
       receipt.databaseSystems = atomicity
         ? { atomicity: source.system }
         : { source: source.system };
@@ -3193,6 +5180,13 @@ async function admit() {
       }
       if (atomicity) {
         runAtomicity(source);
+      } else if (predecessorAllergy) {
+        runPredecessorAllergyWriters(source, predecessorAllergy);
+      } else if (predecessorSql) {
+        runPredecessorSqlFixtures(source, predecessorSql.paths);
+      } else if (writerCatalog) {
+        stage = 'T012 read-only catalog on the disposable migrated database';
+        runWriterCatalog(source);
       } else {
         sourceFence(source, redOnly, upgrade || participatingWriters);
         if (!redOnly && !focusedWriters) {
@@ -3217,15 +5211,29 @@ async function admit() {
         matches: true,
       };
     }
+    if (predecessorSql) {
+      receipt.status = predecessorSql.status;
+      return;
+    }
+    if (predecessorAllergy) {
+      receipt.status = {
+        refutation: 'PASS_T012_PREDECESSOR_ALLERGY_REFUTATION',
+        writers: 'PASS_T012_PREDECESSOR_ALLERGY_WRITERS',
+        'care-predicates': 'PASS_T012_PREDECESSOR_CARE_PREDICATES',
+      }[predecessorAllergy];
+      return;
+    }
     receipt.status = atomicity
       ? 'EXECUTED_ATOMICITY_SQL'
-      : focusedWriters
-        ? 'PASS_T012_FOCUSED_WRITER_SQL'
-        : participatingWriters
-          ? 'PASS_T012_ONBOARDING_WRITER_SQL'
-          : redOnly
-            ? 'EXPECTED_RED_SOURCE_FENCE'
-            : 'PASS_SOURCE_FENCE_SQL';
+      : writerCatalog
+        ? 'PASS_T012_WRITER_CATALOG'
+        : focusedWriters
+          ? 'PASS_T012_FOCUSED_WRITER_SQL'
+          : participatingWriters
+            ? 'PASS_T012_ONBOARDING_WRITER_SQL'
+            : redOnly
+              ? 'EXPECTED_RED_SOURCE_FENCE'
+              : 'PASS_SOURCE_FENCE_SQL';
     return;
   }
   try {
@@ -3236,6 +5244,10 @@ async function admit() {
       nativeLogoutFirst,
       nativeRetainedGuard,
       nativeMutation,
+      applicationWriter,
+      authenticatedWriter,
+      publication,
+      predecessorNative,
     });
   } finally {
     teardown();
@@ -3252,6 +5264,17 @@ async function admit() {
   if (nativeLogoutFirst) receipt.status = 'PASS_NATIVE_LOGOUT_FIRST';
   if (nativeRetainedGuard) receipt.status = 'PASS_NATIVE_GUARD_CONTEXT';
   if (nativeMutation) receipt.status = 'PASS_NATIVE_MUTATION_ORDERING';
+  if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
+  if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
+  if (publication) {
+    receipt.status =
+      publication === 'clock'
+        ? 'PASS_T012_PREDECESSOR_PUBLICATION_CLOCK'
+        : 'PASS_T012_PREDECESSOR_PUBLICATION_API';
+  }
+  if (predecessorNative)
+    receipt.status =
+      'PASS_T012_PREDECESSOR_NATIVE_' + predecessorNative.replace('-', '_').toUpperCase();
 }
 
 async function runNativeAdmission({
@@ -3261,6 +5284,10 @@ async function runNativeAdmission({
   nativeLogoutFirst,
   nativeRetainedGuard,
   nativeMutation,
+  applicationWriter,
+  authenticatedWriter,
+  publication,
+  predecessorNative,
 }) {
   const db = startDatabase('db', networkId);
   receipt.databaseSystems = { source: db.system };
@@ -3270,7 +5297,8 @@ async function runNativeAdmission({
     nativeDeadlines ||
     nativeLogoutFirst ||
     nativeRetainedGuard ||
-    nativeMutation
+    nativeMutation ||
+    applicationWriter
       ? null
       : startDatabase('restore', 'none');
   if (restore) {
@@ -3292,28 +5320,92 @@ async function runNativeAdmission({
   stage = 'bootstrap and native API admission';
   sql(db, "alter role supabase_auth_admin password '" + authPassword + "';\n" + probeSchema());
   const readSessionPolicy =
-    nativeRefresh || nativeDeadlines || nativeLogoutFirst || nativeRetainedGuard || nativeMutation;
-  const auth = startAuth(readSessionPolicy);
+    nativeRefresh ||
+    nativeDeadlines ||
+    nativeLogoutFirst ||
+    nativeRetainedGuard ||
+    nativeMutation ||
+    applicationWriter;
+  const signingKey =
+    authenticatedWriter || publication || predecessorNative
+      ? {
+          ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
+            format: 'jwk',
+          }),
+          alg: 'ES256',
+          kid: randomUUID(),
+          use: 'sig',
+          key_ops: ['sign', 'verify'],
+        }
+      : undefined;
+  const mail = predecessorNative === 'recovery-mail-api' ? startRecoveryMail() : undefined;
+  const useRecoveryGateway = Boolean(mail) || predecessorNative === 'recovery-api';
+  const recoveryAnonKey = useRecoveryGateway ? disposableNativeToken('anon') : null;
+  const auth = startAuth(
+    readSessionPolicy,
+    signingKey,
+    useRecoveryGateway ? recoveryGateway + '/auth/v1' : undefined,
+    Boolean(mail),
+  );
   if (readSessionPolicy) observeNativePolicy(auth);
+  const gateway = useRecoveryGateway ? startRecoveryGateway(recoveryAnonKey) : undefined;
   const probe = create('probe', receipt.images.probe, {
     env: {
       F012_PROBE_PASSWORD: apiPassword,
+      ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
+      ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
+      ...(useRecoveryGateway ? { F012_RECOVERY_ANON_KEY: recoveryAnonKey } : {}),
+      ...(mail ? { F012_RECOVERY_MAIL: 'true' } : {}),
       ...(nativeMutation === 'ban' || nativeMutation === 'recovery'
-        ? { F012_NATIVE_ADMIN_TOKEN: disposableNativeAdminToken() }
+        ? { F012_NATIVE_ADMIN_TOKEN: disposableNativeToken('service_role') }
         : {}),
     },
     tmpfs: { '/tmp': 'rw,nosuid,nodev,size=48m' },
-    flags: ['--read-only', '--cap-drop=ALL', '--user=1000:1000', '--entrypoint=node'],
+    flags: [
+      '--read-only',
+      '--cap-drop=ALL',
+      '--user=1000:1000',
+      '--entrypoint=node',
+      ...(mail ? ['--network-alias', 'probe'] : []),
+    ],
     command: ['-e', 'setTimeout(() => {}, 180000)'],
   });
+  if (mail) {
+    const aliases = checkContainer(probe).NetworkSettings.Networks[networkName].Aliases;
+    assert.ok(aliases.includes('probe'), 'Auth recovery template host alias is unavailable');
+    receipt.recoveryTemplateTransport = { privateProbeAlias: true };
+  }
   const source = readFileSync(safeSource(root, 'tools/feature-012-harness-probe.cjs'));
+  if (gateway) {
+    stage = 'disposable Auth gateway readiness';
+    readyRecoveryGateway(gateway, probe);
+  }
   receipt.probeSha256 = createHash('sha256').update(source).digest('hex');
-  const fixtures = JSON.parse(exec(probe, ['node', '-', 'fixtures'], { input: source }));
-  bindFixtures(db, fixtures);
+  const nativeClinicalFixture = publication || predecessorNative;
+  const phase = nativeClinicalFixture ? 'clinical-fixtures' : 'fixtures';
+  const fixtures = JSON.parse(exec(probe, ['node', '-', phase], { input: source }));
+  bindFixtures(db, fixtures, nativeClinicalFixture ? 4 : 2);
   receipt.syntheticSessions = fixtures;
   if (nativeRetainedGuard) {
     stage = 'T011 installed NAC-1 context and privileges';
-    await nativeRetainedGuardTrials(db, probe, source, fixtures);
+    await nativeRetainedGuardTrials(db, auth, probe, source, fixtures);
+    return;
+  }
+  if (publication) {
+    stage = 'F011 publication in the disposable Core API and Auth topology';
+    publicationWriter(db, auth, probe, fixtures, signingKey.kid, publication);
+    return;
+  }
+  if (predecessorNative) {
+    stage = 'predecessor Core API and repository fixtures with native Auth';
+    runPredecessorNative(db, auth, probe, fixtures, predecessorNative, gateway, mail);
+    return;
+  }
+  if (applicationWriter) {
+    stage = 'T012 combined Core API and native Auth writer attribution';
+    runWriterCatalog(db, [auth, probe]);
+    sql(db, `ALTER ROLE shifaa_api PASSWORD '${coreApiPassword}';`);
+    coreApiWriter(db, probe, fixtures[0], signingKey?.kid);
     return;
   }
   if (nativeMutation) {
@@ -3346,12 +5438,12 @@ async function runNativeAdmission({
   }
 }
 
-function bindFixtures(db, fixtures) {
-  assert.equal(fixtures.length, 2);
+function bindFixtures(db, fixtures, count) {
+  assert.equal(fixtures.length, count);
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   for (const field of ['subject', 'person', 'session']) {
     assert.ok(fixtures.every((entry) => uuid.test(entry[field])));
-    assert.notEqual(fixtures[0][field], fixtures[1][field]);
+    assert.equal(new Set(fixtures.map((entry) => entry[field])).size, count);
   }
   for (const { subject, person, session } of fixtures) {
     const match = sql(

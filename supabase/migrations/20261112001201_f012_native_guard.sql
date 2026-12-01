@@ -2,8 +2,34 @@
 -- This migration exposes no route, provisions no admission, and activates no feature.
 BEGIN;
 
-CREATE ROLE shifaa_f012_native_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-  NOINHERIT NOREPLICATION NOBYPASSRLS;
+-- The executor role is cluster-wide. Reuse only the exact restricted role.
+DO $migration$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'shifaa_f012_native_executor') THEN
+    CREATE ROLE shifaa_f012_native_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+      NOINHERIT NOREPLICATION NOBYPASSRLS;
+  END IF;
+  IF EXISTS (
+    SELECT FROM pg_catalog.pg_roles WHERE rolname = 'shifaa_f012_native_executor'
+      AND (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolinherit
+        OR rolreplication OR rolbypassrls)
+  ) OR EXISTS (
+    SELECT FROM pg_catalog.pg_auth_members m
+    JOIN pg_catalog.pg_roles r ON r.oid = m.roleid OR r.oid = m.member
+    WHERE r.rolname = 'shifaa_f012_native_executor'
+  ) THEN
+    RAISE EXCEPTION 'Ineligible NAC-1 native executor';
+  END IF;
+  IF NOT EXISTS (
+    SELECT FROM pg_catalog.pg_class c
+      WHERE c.oid = 'identity.people'::regclass
+        AND c.relrowsecurity AND c.relforcerowsecurity
+        AND c.relowner <> 'shifaa_f012_native_executor'::regrole
+  ) THEN
+    RAISE EXCEPTION 'NAC-1 requires the supported person binding RLS boundary';
+  END IF;
+END
+$migration$;
 GRANT USAGE ON SCHEMA platform, identity TO shifaa_f012_native_executor;
 GRANT SELECT (id, user_id) ON identity.people TO shifaa_f012_native_executor;
 CREATE POLICY f012_native_bound_person ON identity.people
@@ -94,7 +120,7 @@ BEGIN
       WHEN 'subject_projection_read' THEN
         actor_role IS DISTINCT FROM 'PAT'
         OR p_action NOT IN ('getPrescription', 'listPatientMedications')
-      ELSE true
+      ELSE true -- Unknown or missing profiles deny.
     END)
   THEN
     RAISE EXCEPTION 'NAC-1 current authority denied' USING ERRCODE = '42501';
