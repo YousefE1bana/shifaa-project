@@ -87,6 +87,7 @@ try {
     'membership-scope-api': () => membershipScope(JSON.parse(fixtureInput)),
     'membership-invite-api': () => membershipInviteApi(JSON.parse(fixtureInput)),
     'workforce-authority-order-api': () => verifyWorkforceAuthorityOrder(JSON.parse(fixtureInput)),
+    'workforce-eligibility-api': () => verifyWorkforceEligibility(JSON.parse(fixtureInput)),
     'facility-scope-api': () => facilityScope(JSON.parse(fixtureInput)),
     'professional-review-api': () =>
       professionalReview(app, fixtureInput ? JSON.parse(fixtureInput) : undefined, (step) => {
@@ -513,6 +514,108 @@ async function verifyWorkforceAuthorityOrder({
     writer: writerFirst ? order.first : order.second,
     wait: order.wait,
   };
+}
+
+async function verifyWorkforceEligibility({ owner, invitee, licence, facilities, licences }) {
+  const input = workforceInviteInput(invitee, licence);
+  const invite = (facility, person, body) =>
+    workforcePost('/v1/facilities/' + facility + '/memberships', person, body, randomUUID());
+  const deny = (response, status, code, name) => {
+    assert.equal(response.result.status, status, name);
+    assert.equal(response.result.code, code, name);
+    assert.equal(response.body.id, undefined, name);
+    assert.equal(response.body.invite_token, undefined, name);
+    return response.result;
+  };
+  const denials = {};
+  const invalid = [
+    ['unrelatedOwner', facilities.regular, invitee, input, 404, 'not-found'],
+    ['inactiveFacility', facilities.inactive, owner, input, 409, 'facility-inactive'],
+    [
+      'wrongHolder',
+      facilities.regular,
+      owner,
+      { ...input, person_id: owner },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'wrongProfession',
+      facilities.regular,
+      owner,
+      { ...input, role_code: 'doctor' },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'missingLicence',
+      facilities.regular,
+      owner,
+      { ...input, employment_license_id: randomUUID() },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'pendingLicence',
+      facilities.regular,
+      owner,
+      { ...input, employment_license_id: licences.pending },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'expiredLicence',
+      facilities.regular,
+      owner,
+      { ...input, employment_license_id: licences.expired },
+      409,
+      'professional-license-invalid',
+    ],
+  ];
+  for (const [name, facility, person, body, status, code] of invalid) {
+    checkpoint = 'workforce eligibility ' + name;
+    denials[name] = deny(await invite(facility, person, body), status, code, name);
+  }
+  const intervals = {};
+  const valid = [
+    ['todayLicence', facilities.today, { ...input, employment_license_id: licences.today }, null],
+    [
+      'futureInterval',
+      facilities.future,
+      { ...input, valid_from: '2090-01-01T00:00:00Z' },
+      'membership-not-yet-valid',
+    ],
+    [
+      'elapsedInterval',
+      facilities.elapsed,
+      { ...input, valid_until: '2021-01-01T00:00:00Z' },
+      'membership-expired',
+    ],
+  ];
+  for (const [name, facility, body, denial] of valid) {
+    checkpoint = 'workforce eligibility ' + name;
+    const invited = await invite(facility, owner, body);
+    assert.equal(invited.result.status, 201);
+    assert.ok(typeof invited.body.invite_token === 'string');
+    const accepted = await workforcePost(
+      '/v1/facility-membership-invites/' +
+        encodeURIComponent(invited.body.invite_token) +
+        '/accept',
+      invitee,
+      {},
+      randomUUID(),
+    );
+    if (denial) {
+      deny(accepted, 409, denial, name);
+    } else {
+      assert.equal(accepted.result.status, 200);
+      assert.equal(accepted.body.id, invited.body.id);
+      assert.equal(accepted.body.version, 2);
+      assert.equal(accepted.body.invite_token, undefined);
+    }
+    intervals[name] = { id: invited.body.id, invite: invited.result, accept: accepted.result };
+  }
+  return { denials, intervals };
 }
 
 async function changeWorkforceFixture(tx, { kind, owner, facility, licence, invitee, id }) {

@@ -4210,6 +4210,20 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       licence,
     });
     verifyAcceptancePolicyOrders(report, db, invoke, read, { facility, owner, invitee, licence });
+    verifyWorkforceEligibilityCases(report, db, invoke, read, {
+      facility,
+      owner,
+      invitee,
+      licence,
+    });
+    verifyAcceptanceReceiptRollback(
+      report,
+      db,
+      invoke,
+      read,
+      { facility, owner, invitee, licence },
+      true,
+    );
   }
   assert.deepEqual(after.membership, [
     {
@@ -4247,15 +4261,36 @@ function workforceEffectTotals(read) {
     'receipts',(SELECT count(*) FROM platform.idempotency_records));`);
 }
 
-function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
+function verifyAcceptanceReceiptRollback(
+  report,
+  db,
+  invoke,
+  read,
+  actors,
+  skipCompareAndSet = false,
+) {
   const rollbackFacility = cloneWorkforceFacility(db, actors.facility);
   const before = workforceEffectTotals(read);
-  sql(
-    db,
-    `ALTER TABLE platform.idempotency_records
-    ADD CONSTRAINT f003_candidate_accept_failpoint
-    CHECK (state <> 'completed' OR route_template <> '/v1/facility-membership-invites/:token/accept') NOT VALID;`,
-  );
+  const receiptFailpoint = {
+    add: `ALTER TABLE platform.idempotency_records
+      ADD CONSTRAINT f003_candidate_accept_failpoint
+      CHECK (state <> 'completed' OR route_template <> '/v1/facility-membership-invites/:token/accept') NOT VALID;`,
+    remove:
+      'ALTER TABLE platform.idempotency_records DROP CONSTRAINT f003_candidate_accept_failpoint;',
+  };
+  const casFailpoint = {
+    add: `CREATE FUNCTION identity.f003_candidate_skip_cas() RETURNS trigger
+      LANGUAGE plpgsql SET search_path = '' AS $fixture$
+      BEGIN RETURN NULL; END; $fixture$;
+      CREATE TRIGGER f003_candidate_skip_cas BEFORE UPDATE OF membership_status
+      ON identity.facility_memberships FOR EACH ROW
+      WHEN (NEW.facility_id = '${rollbackFacility}'::uuid AND NEW.membership_status = 'active')
+      EXECUTE FUNCTION identity.f003_candidate_skip_cas();`,
+    remove: `DROP TRIGGER f003_candidate_skip_cas ON identity.facility_memberships;
+      DROP FUNCTION identity.f003_candidate_skip_cas();`,
+  };
+  const failpoint = skipCompareAndSet ? casFailpoint : receiptFailpoint;
+  sql(db, failpoint.add);
   try {
     const result = invoke('membership-invite-api', { ...actors, facility: rollbackFacility });
     const after = workforceEffectTotals(read);
@@ -4264,9 +4299,11 @@ function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
       'expiryBound',invite_expires_at IS NOT NULL)
       FROM identity.facility_memberships
       WHERE facility_id='${rollbackFacility}' AND person_id='${actors.invitee}';`);
-    report.acceptanceReceiptRollback = { result, before, after, membership };
+    const resultKey = skipCompareAndSet ? 'acceptanceCasRollback' : 'acceptanceReceiptRollback';
+    report[resultKey] = { result, before, after, membership };
     assert.equal(result.invite.status, 201);
-    assert.equal(result.accept.status, 500);
+    assert.equal(result.accept.status, skipCompareAndSet ? 404 : 500);
+    if (skipCompareAndSet) assert.equal(result.accept.code, 'not-found');
     assert.deepEqual(membership, {
       status: 'invited',
       version: 1,
@@ -4279,10 +4316,7 @@ function verifyAcceptanceReceiptRollback(report, db, invoke, read, actors) {
       receipts: before.receipts + 1,
     });
   } finally {
-    sql(
-      db,
-      'ALTER TABLE platform.idempotency_records DROP CONSTRAINT f003_candidate_accept_failpoint;',
-    );
+    sql(db, failpoint.remove);
   }
 }
 
@@ -4352,7 +4386,47 @@ function verifyAcceptancePolicyOrders(report, db, invoke, read, actors) {
   }
 }
 
-function cloneWorkforceLicence(db, licence) {
+function verifyWorkforceEligibilityCases(report, db, invoke, read, actors) {
+  const names = ['regular', 'inactive', 'today', 'future', 'elapsed'];
+  const facilities = Object.fromEntries(
+    names.map((name) => [name, cloneWorkforceFacility(db, actors.facility)]),
+  );
+  sql(
+    db,
+    `UPDATE identity.facilities SET facility_status = 'suspended' WHERE id = '${facilities.inactive}';`,
+  );
+  const utcDate = "SELECT to_json((clock_timestamp() AT TIME ZONE 'UTC')::date::text);";
+  const date = read(utcDate);
+  assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
+  const licences = {
+    pending: cloneWorkforceLicence(db, actors.licence, "'pending'", 'expires_on'),
+    expired: cloneWorkforceLicence(db, actors.licence, 'status', `date '${date}' - 1`),
+    today: cloneWorkforceLicence(db, actors.licence, 'status', `date '${date}'`),
+  };
+  const before = workforceEffectTotals(read);
+  const result = invoke('workforce-eligibility-api', { ...actors, facilities, licences });
+  const after = workforceEffectTotals(read);
+  const state = read(`SELECT json_build_object(
+    'denied', (SELECT count(*) FROM identity.facility_memberships
+      WHERE facility_id IN ('${facilities.regular}', '${facilities.inactive}')),
+    'today', (SELECT count(*) FROM identity.facility_memberships
+      WHERE facility_id = '${facilities.today}' AND employment_license_id = '${licences.today}'
+        AND membership_status = 'active' AND version = 2 AND invite_token_hash IS NULL),
+    'outsideInterval', (SELECT count(*) FROM identity.facility_memberships
+      WHERE facility_id IN ('${facilities.future}', '${facilities.elapsed}')
+        AND membership_status = 'invited' AND version = 1 AND invite_token_hash IS NOT NULL));`);
+  report.workforceEligibility = { result, before, after, state, date };
+  assert.equal(read(utcDate), date, 'The date fixture crossed the UTC rollover during execution');
+  assert.equal(Object.keys(result.denials).length, 7);
+  assert.deepEqual(state, { denied: 0, today: 1, outsideInterval: 2 });
+  assert.deepEqual(after, {
+    audit: before.audit + 4,
+    outbox: before.outbox + 4,
+    receipts: before.receipts + 4,
+  });
+}
+
+function cloneWorkforceLicence(db, licence, status = 'status', expires = 'expires_on') {
   const id = randomUUID();
   sql(
     db,
@@ -4360,7 +4434,7 @@ function cloneWorkforceLicence(db, licence) {
     id,person_id,profession,specialty_code,number_ciphertext,number_hash,issuer,
     expires_on,status,evidence_object_id,masked_license_number
   ) SELECT '${id}',person_id,profession,specialty_code,number_ciphertext,
-    sha256(convert_to('${id}', 'UTF8')),issuer,expires_on,status,evidence_object_id,masked_license_number
+    sha256(convert_to('${id}', 'UTF8')),issuer,${expires},${status},evidence_object_id,masked_license_number
     FROM identity.professional_licenses WHERE id='${licence}';`,
   );
   return id;
