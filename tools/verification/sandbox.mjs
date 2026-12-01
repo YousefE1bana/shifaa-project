@@ -208,7 +208,8 @@ export function sandboxArgs(directory, image, name = `shifaa-verify-${randomUUID
     `--user=${uid}:${gid}`,
     '--pids-limit=512',
     '--memory=6g',
-    '--cpus=4',
+    // Keep the fixed ceiling within the two CPUs available on hosted CI.
+    '--cpus=2',
     '--tmpfs',
     `/tmp:rw,nosuid,nodev,size=1g,uid=${uid},gid=${gid}`,
     '--tmpfs',
