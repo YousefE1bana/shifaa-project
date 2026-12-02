@@ -116,7 +116,7 @@ const signatures = spawnSync(
 assert.ifError(signatures.error);
 assert.equal(signatures.status, 0, signatures.stdout + signatures.stderr);
 
-// The remaining traversal overrides are confined to the fingerprint consumer.
+// Exercise Fingerprint filtering and the Expo CLI's patched glob traversal.
 const fingerprints = spawnSync(
   process.execPath,
   ['--test', '--test-timeout=15000', join(root, 'tools/verify-expo-fingerprint.test.mjs')],
