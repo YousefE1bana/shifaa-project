@@ -1,0 +1,138 @@
+.workspace {
+  min-block-size: 100vh;
+  background: var(--canvas);
+  color: var(--ink);
+  padding: var(--space-lg) var(--space-md);
+  line-height: 1.55;
+}
+.content {
+  max-inline-size: 72rem;
+  margin-inline: auto;
+}
+.header,
+.actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+}
+.header {
+  justify-content: space-between;
+  margin-block-end: var(--space-lg);
+}
+.workspace h1,
+.workspace h2,
+.workspace h3,
+.workspace p,
+.summary {
+  margin: 0;
+}
+.workspace h1 {
+  font-size: clamp(1.625rem, 4vw, 2rem);
+  line-height: 1.25;
+}
+.workspace h2 {
+  font-size: 1.25rem;
+}
+.workspace h3 {
+  font-size: 1rem;
+}
+.header p,
+.example p {
+  color: var(--mutedInk);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: start;
+  gap: var(--space-md);
+}
+.card {
+  min-inline-size: 0;
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+.card > * + *,
+.header p {
+  margin-block-start: var(--space-sm);
+}
+.stack,
+.field {
+  display: grid;
+  gap: var(--space-sm);
+}
+.stack {
+  gap: var(--space-md);
+}
+.field label,
+.summary dt,
+.assessment {
+  font-weight: 600;
+}
+.workspace button,
+.workspace select {
+  min-block-size: var(--target);
+  min-inline-size: var(--target);
+  max-inline-size: 100%;
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--mutedInk);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.workspace button {
+  cursor: pointer;
+}
+.workspace select {
+  inline-size: 100%;
+}
+.workspace button:hover {
+  background: var(--surfaceSubtle);
+}
+.workspace .primary {
+  background: var(--brand);
+  color: var(--inverse);
+  border-color: var(--brand);
+}
+.workspace .primary:hover {
+  background: var(--brandHover);
+}
+.workspace select[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.error {
+  color: var(--danger);
+}
+.assessment,
+.warning {
+  color: var(--warning);
+}
+.example {
+  overflow-wrap: anywhere;
+  border-inline-start: 3px solid var(--border);
+  background: var(--surfaceSubtle);
+  padding: var(--space-sm);
+}
+.status {
+  color: var(--mutedInk);
+}
+.status:empty {
+  margin: 0;
+}
+.summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.summary > div + div {
+  margin-block-start: var(--space-xs);
+}
+.visuallyHidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
