@@ -46,7 +46,6 @@ called by this workspace.
 ```powershell
 pnpm --filter @shifaa/clinic exec node --test test/feature-012-academic.test.ts
 pnpm --filter @shifaa/clinic typecheck
-pnpm --filter @shifaa/clinic exec tsc --noEmit -p test/feature-012-academic/tsconfig.json
 pnpm exec playwright test --config tools/feature-012-academic-playwright.config.ts
 node specs/012-prescription-safety-governed-overrides/test-preparation/validate.mjs
 ```
