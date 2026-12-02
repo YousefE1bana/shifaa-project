@@ -1,8 +1,15 @@
+import vectors from '../../../../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t003-candidate/vectors.json';
 import fixtures from '../../../../../specs/012-prescription-safety-governed-overrides/readiness/engineering-fixtures.candidate.json';
 import later from '../../../../../specs/012-prescription-safety-governed-overrides/test-preparation/later-journeys.json';
 import us1 from '../../../../../specs/012-prescription-safety-governed-overrides/test-preparation/us1.json';
 import type { FixtureCaseId, FixtureOption } from './draft';
-import { reviewExamples, type SafetyExample } from './examples';
+import {
+  draftCases,
+  reviewExamples,
+  type SafetyExample,
+  warningCase,
+  warningSourceChangeCase,
+} from './examples';
 import { Workspace } from './workspace';
 
 const fixtureIds = [
@@ -29,19 +36,30 @@ const safetyExamples: SafetyExample[] = us1.sourceRows.map(({ id, source, state,
   return { kind: 'source', id, source: name, state: status, assessment };
 });
 
-function requireLaterCase<Id extends string>(id: Id): Id {
-  if (!later.cases.some((item) => item.id === id))
-    throw new Error('Preparation case missing: ' + id);
-  return id;
+for (const id of Object.values(draftCases)) {
+  if (!us1.cases.some((item) => item.id === id)) throw new Error('US1 case missing: ' + id);
 }
 
-safetyExamples.push({
-  kind: 'warning',
-  id: requireLaterCase('normal-warning-required'),
-  assessment: 'not_fully_checked',
-});
+for (const id of [
+  warningCase,
+  warningSourceChangeCase,
+  ...reviewExamples.map((entry) => entry.caseId),
+]) {
+  if (!later.cases.some((item) => item.id === id))
+    throw new Error('Later journey case missing: ' + id);
+}
 
-for (const example of reviewExamples) requireLaterCase(example.caseId);
+for (const id of ['W-M', 'W-NA'] as const) {
+  safetyExamples.push({
+    kind: 'warning',
+    id,
+    caseId: warningCase,
+    changeCaseId: warningSourceChangeCase,
+    fields: vectors.controls[id].fields,
+    assessment: 'not_fully_checked',
+  });
+}
+safetyExamples.push({ kind: 'producer', id: draftCases.checkFailure });
 
 export default function AcademicPage() {
   return <Workspace fixtures={options} examples={safetyExamples} />;

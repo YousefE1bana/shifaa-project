@@ -4,29 +4,40 @@ type CreateDraft = Parameters<Feature012Client['createPrescription']>[1];
 
 export type FixtureCaseId = CreateDraft['items'][number]['caseId'];
 export type FixtureOption = { id: FixtureCaseId; productCode: string };
-export type DraftFields = { caseId: string; substitution: string };
+export type DraftFields = { caseIds: string[]; substitution: string };
 export type SavedDraft = Pick<CreateDraft, 'substitutionAllowed'> & {
-  fixture: FixtureOption;
+  items: readonly FixtureOption[];
   revision: number;
 };
+
+export type DraftError = 'items' | 'substitution' | 'conflict' | 'producer_failure';
+export type DraftAttempt = { expectedRevision: number; producerUnavailable: boolean };
 
 export function saveDraft(
   fields: DraftFields,
   fixtures: readonly FixtureOption[],
-  previous: SavedDraft | null,
-): { ok: true; draft: SavedDraft } | { ok: false; field: keyof DraftFields } {
-  const fixture = fixtures.find(({ id }) => id === fields.caseId);
-  if (!fixture) return { ok: false, field: 'caseId' };
+  current: SavedDraft | null,
+  attempt: DraftAttempt,
+): { ok: true; draft: SavedDraft } | { ok: false; error: DraftError } {
+  const revision = current?.revision ?? 0;
+  if (attempt.expectedRevision !== revision) return { ok: false, error: 'conflict' };
+  const requested = new Set(fields.caseIds);
+  const items = fixtures.filter(({ id }) => requested.has(id)).map((item) => ({ ...item }));
+  if (!items.length || items.length !== fields.caseIds.length) return { ok: false, error: 'items' };
   if (fields.substitution !== 'yes' && fields.substitution !== 'no') {
-    return { ok: false, field: 'substitution' };
+    return { ok: false, error: 'substitution' };
   }
+  if (attempt.producerUnavailable) return { ok: false, error: 'producer_failure' };
 
   return {
     ok: true,
-    draft: {
-      fixture,
-      substitutionAllowed: fields.substitution === 'yes',
-      revision: (previous?.revision ?? 0) + 1,
-    },
+    draft: { items, substitutionAllowed: fields.substitution === 'yes', revision: revision + 1 },
+  };
+}
+
+export function fieldsFrom(draft: SavedDraft): DraftFields {
+  return {
+    caseIds: draft.items.map(({ id }) => id),
+    substitution: draft.substitutionAllowed ? 'yes' : 'no',
   };
 }

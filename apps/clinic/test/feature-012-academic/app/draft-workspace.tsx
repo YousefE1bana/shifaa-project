@@ -1,0 +1,264 @@
+'use client';
+
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type Copy } from './copy';
+import {
+  type DraftError,
+  type DraftFields,
+  type FixtureOption,
+  type SavedDraft,
+  fieldsFrom,
+  saveDraft,
+} from './draft';
+import { draftCases } from './examples';
+import { ExamplePanel } from './example-panel';
+import styles from './workspace.module.css';
+
+const emptyFields: DraftFields = { caseIds: [], substitution: '' };
+
+function DraftRevision({ draft, words }: { draft: SavedDraft; words: Copy }) {
+  return (
+    <dl className={styles.summary}>
+      <div>
+        <dt>{words.revision}</dt>
+        <dd>{draft.revision}</dd>
+      </div>
+      <div>
+        <dt>{words.items}</dt>
+        <dd>
+          <ul className={styles.codes}>
+            {draft.items.map(({ id, productCode }) => (
+              <li key={id}>
+                <bdi>{productCode}</bdi>
+              </li>
+            ))}
+          </ul>
+        </dd>
+      </div>
+      <div>
+        <dt>{words.substitution}</dt>
+        <dd>{draft.substitutionAllowed ? words.yes : words.no}</dd>
+      </div>
+    </dl>
+  );
+}
+
+export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[]; words: Copy }) {
+  const [fields, setFields] = useState(emptyFields);
+  const [history, setHistory] = useState<SavedDraft[]>([]);
+  const [editing, setEditing] = useState(true);
+  const [base, setBase] = useState(0);
+  const [selectedRevision, setSelectedRevision] = useState<number | null>(null);
+  const [producerUnavailable, setProducerUnavailable] = useState(false);
+  const [error, setError] = useState<DraftError | null>(null);
+  const [feedback, setFeedback] = useState<
+    'saved' | 'corrected' | 'correctionCancelled' | 'reloaded' | 'sampleAdvanced' | null
+  >(null);
+
+  const medicine = useRef<HTMLInputElement>(null);
+  const substitution = useRef<HTMLSelectElement>(null);
+  const correction = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  const current = history[0] ?? null;
+  const selected = history.find(({ revision }) => revision === selectedRevision) ?? current;
+  const isStale = Boolean(current && current.revision !== base);
+
+  useEffect(() => {
+    if (!restoreFocus.current) return;
+    (editing ? medicine.current : correction.current)?.focus();
+    restoreFocus.current = false;
+  }, [editing]);
+
+  function finishEdit(message: 'saved' | 'corrected' | 'correctionCancelled' | 'reloaded') {
+    setError(null);
+    setFeedback(message);
+    setProducerUnavailable(false);
+    setSelectedRevision(null);
+    restoreFocus.current = true;
+    setEditing(false);
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const outcome = saveDraft(fields, fixtures, current, {
+      expectedRevision: base,
+      producerUnavailable,
+    });
+    if (!outcome.ok) {
+      setFeedback(null);
+      setError(outcome.error);
+      if (outcome.error === 'items') medicine.current?.focus();
+      if (outcome.error === 'substitution') substitution.current?.focus();
+      return;
+    }
+    setHistory([outcome.draft, ...history]);
+    finishEdit(current ? 'corrected' : 'saved');
+  }
+
+  function startCorrection() {
+    if (!current) return;
+    setFields(fieldsFrom(current));
+    setBase(current.revision);
+    setFeedback(null);
+    restoreFocus.current = true;
+    setEditing(true);
+  }
+
+  function showNewerFixture() {
+    if (!current || isStale) return;
+    const snapshot = {
+      ...current,
+      revision: current.revision + 1,
+      substitutionAllowed: !current.substitutionAllowed,
+    };
+    setHistory([snapshot, ...history]);
+    setFeedback('sampleAdvanced');
+  }
+
+  function toggleItem(id: string, checked: boolean) {
+    setFields({
+      ...fields,
+      caseIds: checked ? [...fields.caseIds, id] : fields.caseIds.filter((item) => item !== id),
+    });
+    if (error === 'items') setError(null);
+  }
+
+  return (
+    <section className={styles.card} aria-labelledby="draft-heading">
+      <h2 id="draft-heading">{words.draft}</h2>
+      <p role="status" className={styles.status}>
+        {feedback && words[feedback]}
+      </p>
+      {editing ? (
+        <form noValidate onSubmit={submit} className={styles.stack}>
+          {current && (
+            <p>
+              {words.editingRevision} <bdi>{base}</bdi> · {words.currentRevision}{' '}
+              <bdi>{current.revision}</bdi>
+            </p>
+          )}
+          <fieldset
+            className={styles.choices}
+            aria-describedby={error === 'items' ? 'fixture-error' : undefined}
+          >
+            <legend>{words.items}</legend>
+            {fixtures.map(({ id, productCode }, index) => (
+              <label key={id} className={styles.choice}>
+                <input
+                  type="checkbox"
+                  ref={index === 0 ? medicine : undefined}
+                  checked={fields.caseIds.includes(id)}
+                  aria-invalid={error === 'items'}
+                  onChange={(event) => toggleItem(id, event.target.checked)}
+                />
+                <bdi>{productCode}</bdi>
+              </label>
+            ))}
+            {error === 'items' && (
+              <p id="fixture-error" className={styles.error} role="alert">
+                {words.chooseMedicine}
+              </p>
+            )}
+          </fieldset>
+          <div className={styles.field}>
+            <label htmlFor="substitution">{words.substitution}</label>
+            <select
+              id="substitution"
+              ref={substitution}
+              required
+              value={fields.substitution}
+              aria-invalid={error === 'substitution'}
+              aria-describedby={error === 'substitution' ? 'substitution-error' : undefined}
+              onChange={(event) => {
+                setFields({ ...fields, substitution: event.target.value });
+                if (error === 'substitution') setError(null);
+              }}
+            >
+              <option value="">{words.choose}</option>
+              <option value="yes">{words.yes}</option>
+              <option value="no">{words.no}</option>
+            </select>
+            {error === 'substitution' && (
+              <p id="substitution-error" className={styles.error} role="alert">
+                {words.chooseSubstitution}
+              </p>
+            )}
+          </div>
+          <label className={styles.choice}>
+            <input
+              type="checkbox"
+              checked={producerUnavailable}
+              onChange={(event) => setProducerUnavailable(event.target.checked)}
+            />
+            {words.producerOnSave}
+          </label>
+          {error === 'producer_failure' && (
+            <ExamplePanel
+              title={current ? words.producerUpdate : words.producerCreate}
+              detail={current ? words.producerUpdateDetail : words.producerCreateDetail}
+              reference={current ? draftCases.updateFailure : draftCases.createFailure}
+              alert
+            />
+          )}
+          {error === 'conflict' && (
+            <ExamplePanel
+              title={words.draftConflict}
+              detail={words.draftConflictDetail}
+              reference={draftCases.conflict}
+              alert
+            />
+          )}
+          <div className={styles.actions}>
+            <button type="submit" className={styles.primary}>
+              {current ? words.saveCorrection : words.save}
+            </button>
+            {current && (
+              <button
+                type="button"
+                onClick={() => finishEdit(isStale ? 'reloaded' : 'correctionCancelled')}
+              >
+                {isStale ? words.reloadDraft : words.cancel}
+              </button>
+            )}
+            {current && !isStale && (
+              <button type="button" onClick={showNewerFixture}>
+                {words.newerFixture}
+              </button>
+            )}
+          </div>
+        </form>
+      ) : (
+        current && (
+          <div className={styles.stack}>
+            <DraftRevision draft={current} words={words} />
+            <div className={styles.actions}>
+              <button ref={correction} type="button" onClick={startCorrection}>
+                {words.correct}
+              </button>
+            </div>
+          </div>
+        )
+      )}
+      {current && selected && history.length > 1 && (
+        <section className={styles.stack} aria-labelledby="history-heading">
+          <h3 id="history-heading">{words.history}</h3>
+          <div className={styles.field}>
+            <label htmlFor="draft-history">{words.inspectRevision}</label>
+            <select
+              id="draft-history"
+              value={selected.revision}
+              onChange={(event) => setSelectedRevision(Number(event.target.value))}
+            >
+              {history.map(({ revision }) => (
+                <option key={revision} value={revision}>
+                  {revision} · {revision === current.revision ? words.current : words.historical}
+                </option>
+              ))}
+            </select>
+          </div>
+          <DraftRevision draft={selected} words={words} />
+        </section>
+      )}
+    </section>
+  );
+}
