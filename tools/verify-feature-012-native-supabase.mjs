@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -9,6 +9,7 @@ import {
   readCandidateMigration,
   verifyExtendedChain,
 } from './verify-feature-012-migration-chain.mjs';
+import { summarizeHostedNativeAdapter } from './verify-feature-012-native-adapter-report.mjs';
 import { safeSource } from './verification/sandbox.mjs';
 
 assert.equal(process.platform, 'linux');
@@ -123,21 +124,60 @@ await runFeature011NativeSupabaseTests({ reset: resetAndExtend });
 
 // Use the same disposable native stack to exercise the candidate TypeScript
 // adapter after its protected predecessor suite has completed.
-execFileSync('pnpm', ['install', '--frozen-lockfile'], { cwd: root, stdio: 'inherit' });
-execFileSync(
-  'pnpm',
-  [
-    '--filter',
-    '@shifaa/api',
-    'exec',
-    'vitest',
-    'run',
-    'test/feature-012-native-authority.integration.test.ts',
-    '--testTimeout=30000',
-  ],
-  {
-    cwd: root,
-    stdio: 'inherit',
-    env: { ...process.env, SHIFAA_F012_NATIVE_PROOF: JSON.stringify(nativeStatus) },
-  },
+const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+assert.match(revision, /^[a-f0-9]{40}$/);
+assert.equal(
+  revision,
+  process.env.GITHUB_SHA,
+  'Hosted adapter checkout does not match its CI revision',
 );
+let pullRequestHead = null;
+if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
+  pullRequestHead = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request
+    .head.sha;
+  assert.match(pullRequestHead, /^[a-f0-9]{40}$/);
+}
+assert.ok(nativeStatus, 'The native adapter requires the admitted fixture');
+execFileSync('pnpm', ['install', '--frozen-lockfile'], { cwd: root, stdio: 'inherit' });
+
+const reportDirectory = mkdtempSync(join(process.env.RUNNER_TEMP, 'f012-native-adapter-'));
+const outputFile = join(reportDirectory, 'vitest.json');
+try {
+  const run = spawnSync(
+    'pnpm',
+    [
+      '--filter',
+      '@shifaa/api',
+      'exec',
+      'vitest',
+      'run',
+      'test/feature-012-native-authority.integration.test.ts',
+      '--testTimeout=30000',
+      '--reporter=default',
+      '--reporter=github-actions',
+      '--reporter=json',
+      '--outputFile=' + outputFile,
+    ],
+    {
+      cwd: root,
+      stdio: 'inherit',
+      env: { ...process.env, SHIFAA_F012_NATIVE_PROOF: JSON.stringify(nativeStatus) },
+    },
+  );
+  let report;
+  try {
+    report = JSON.parse(readFileSync(outputFile, 'utf8'));
+  } catch {
+    // Missing or malformed reporter output cannot prove execution.
+  }
+  const result = summarizeHostedNativeAdapter(report, {
+    revision,
+    pullRequestHead,
+    exitCode: run.status,
+  });
+  console.log(JSON.stringify(result));
+  assert.equal(result.status, 'PASS', 'Hosted native adapter did not pass every required case');
+} finally {
+  // Raw Vitest diagnostics can include fixture details. Retain only the summary above.
+  rmSync(reportDirectory, { recursive: true, force: true });
+}
