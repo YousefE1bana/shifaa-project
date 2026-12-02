@@ -51,6 +51,32 @@ Database callers and routine owners below refer to the disposable catalog and, w
 | Restore · Platform and owning recovery verification                                                       | [Predecessor restore attribution](t012-writer-coverage.md#predecessor-restore-entry-points) classifies three distinct F008–F010 test runners. The [F011 restore runner](../../../../tools/run-feature-011-restore.mjs) uses an owned test database via its fixture runtime and `pg_restore`. The [T002 harness receipt](harness-admission.json) covers its own separate synthetic restore target.                                                                                                                                                                                                                            | The T002 receipt binds the synthetic restore destination. D4 records the current approval authority and delegated operator scope. T013 owns exclusion. T084 owns restore/readback, history/withdrawal/receipt preservation and a fresh epoch before exposure.                                      |
 | Unconfirmed external writers · deployment owner to identify                                               | Source shows the evidence-status and F011 approval seams. The [F003 plan](../../../003-facility-onboarding-rbac/plan.md) documents the synthetic scanner and absent production adapter. The F011 offline port accepts an injected source and session authorization.                                                                                                                                                                                                                                                                                                                                                          | No admitted external scanner, approval service, job, hosted principal or direct mutation channel was established for the intended F012 target. Verify each declared integration or its exclusion. Include direct owner jobs and any additional writer discovered during target catalog comparison. |
 
+### Sealed purpose and processing-inventory writers
+
+Source attribution at `2c8fe02ccaefecda1a8db41fa369e617cf2acd08` identifies
+six migration entry points for the family, purpose and consent row. They run
+as part of the sealed migration chain described by the
+[T002 harness receipt](harness-admission.json).
+
+| Migration entry point                                                                                                    | Policy inputs it writes                                             | Behavior on conflict                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [Identity onboarding](../../../../supabase/migrations/20260811000100_identity_onboarding_baseline.sql#L324)              | Purpose versions and identity processing inventory                  | Keeps existing rows                                                                   |
+| [Family relationships](../../../../supabase/migrations/20260811000500_family_care_relationships.sql#L319)                | Family processing inventory                                         | Keeps existing rows                                                                   |
+| [Privacy and notifications](../../../../supabase/migrations/20260813000500_privacy_dsr_notifications.sql#L462)           | Privacy intake, export, notification and provider receipt inventory | Sets status to active and updates the timestamp                                       |
+| [Discovery and SOS](../../../../supabase/migrations/20260820000600_discovery_sos_foundation.sql#L1098)                   | Facility discovery and SOS inventory                                | Sets status to active and updates the timestamp                                       |
+| [Identity continuity](../../../../supabase/migrations/20260825000700_identity_continuity_sessions_mfa_recovery.sql#L575) | Session security, MFA recovery and dependent transition inventory   | Sets status to active and updates the timestamp                                       |
+| [Audit administration](../../../../supabase/migrations/20260904000800_audit_admin_aggregates_observability.sql#L1397)    | Audit evidence export inventory                                     | Updates the purpose and policy fields, status and timestamp, and advances the version |
+
+The PostgreSQL [`setInventory` method](../../../../services/api/src/adapters/postgres/identity-repository.ts#L160)
+updates the matching processing records by purpose. Its located callers are
+[test fixtures](../../../../services/api/test/identity-onboarding.integration.test.ts#L459).
+The installed catalog records the Core API read boundary in
+[D2–D4](t012-deployment-attribution-disposition.md#d2d4--writer-disposition-and-ownership).
+This source attribution leaves post-bootstrap operation open. T012 still
+requires an attributable approved invocation and effective role, or an
+evidenced exclusion for that target. The distinct pre-fix invalidation
+observations remain open.
+
 ## Future F012 writers
 
 | Family                                  | Accepted ownership and proof                                                                                                                                                                                     |
