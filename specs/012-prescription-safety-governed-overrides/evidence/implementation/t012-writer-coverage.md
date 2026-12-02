@@ -111,9 +111,12 @@ verified combined owner/clinician termination and valid omitted-specialty
 creation on the exact corrected runtime. Independent readback verified one
 mutation effect per accepted request, an unchanged protected licence during
 termination, and unchanged denial of F010 completion after authority loss.
-These observations are pending successor integration. The sealed control
-failure receipts, remaining workforce assertions including #642, and the
-original admission-order evidence retain their dispositions.
+The scoped compatibility successor and the #643 and #644 corrections
+integrated in [PR #646](https://github.com/YousefE1bana/shifaa-project/pull/646)
+at `c9cf83a26fb29c7d20f8a4f45675fd082aa8744c`. The original sealed control
+failures and candidate receipts retain their revision bindings. Invitation and
+bound acceptance remain open under #642, along with the outstanding
+admission-order assertions.
 
 The retained receipt is the original runtime result. The subsequent
 [authenticated Core API consent receipt](t012-deployment-attribution-disposition.md#2026-11-27-authenticated-core-api-consent)
@@ -122,7 +125,9 @@ routes. The assertions below track the remaining predicate and writer cases.
 Use the [effective writer manifest](t012-effective-writer-manifest.md) for
 source and installed-role attribution and the
 [approved deployment disposition](t012-deployment-attribution-disposition.md)
-for the target and operator scope. The [sealed-chain application observations](#sealed-chain-application-observations)
+for the target and operator scope. The [sealed purpose and inventory attribution](t012-effective-writer-manifest.md#sealed-purpose-and-processing-inventory-writers)
+indexes the six migration entry points for the family, purpose and consent row.
+The [sealed-chain application observations](#sealed-chain-application-observations)
 record the latest results against the five open rows.
 
 | Boundary                                  | T012 requirement and evidence before acceptance                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Later acceptance checkpoint                                                                                                                                                                                                                                                                                                                                           |
@@ -171,8 +176,8 @@ Both results bind local correction candidates on the sealed migration chain plus
 T009. The [sealed-input verifier](../../../../tools/verify-feature-012-migration-chain.mjs)
 passed on integrated base `72e0de8df5ed7528afe4f986d888995d0655daeb` and rejected
 each candidate at the changed facility adapter. The results provide candidate
-regression evidence. An approved compatibility successor is required before
-using the corrections as integrated predecessor evidence.
+regression evidence. The later integrated compatibility successor above
+records separate tested revisions and affected predecessor coverage.
 
 ## Installed predecessor behavior on the approved disposable database
 
