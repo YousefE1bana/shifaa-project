@@ -114,7 +114,7 @@ paths. Keep unsent files on their original machine until safely reviewed.
 ## AI tooling is optional
 
 Official Spec Kit 1.4.0 is pinned to Git commit
-`0019fa14d12f45edabc2cc3176c9168a68bd0f97`. SHIFAA workflow 2.3.0 and custom
+`0019fa14d12f45edabc2cc3176c9168a68bd0f97`. SHIFAA workflow 3.0.0 and custom
 templates remain authoritative. To prepare the ignored command runtime:
 
 ```powershell
