@@ -1,43 +1,81 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type FixtureOption, saveDraft } from './feature-012-academic/app/draft.ts';
+import { fieldsFrom, type FixtureOption, saveDraft } from './feature-012-academic/app/draft.ts';
 
 const fixtures = [
   { id: 'SYNTHETIC_CASE_0001', productCode: 'SYNTHETIC_PRODUCT_0001' },
   { id: 'SYNTHETIC_CASE_0002', productCode: 'SYNTHETIC_PRODUCT_0002' },
 ] as const satisfies readonly FixtureOption[];
+const initialAttempt = { expectedRevision: 0, producerUnavailable: false };
+const firstFields = { caseIds: [fixtures[0].id], substitution: 'yes' };
 
-test('requires an admitted fixture and an explicit choice before a local save', () => {
-  assert.deepEqual(saveDraft({ caseId: '', substitution: 'yes' }, fixtures, null), {
-    ok: false,
-    field: 'caseId',
-  });
-  assert.deepEqual(saveDraft({ caseId: 'other', substitution: 'yes' }, fixtures, null), {
-    ok: false,
-    field: 'caseId',
-  });
-  assert.deepEqual(saveDraft({ caseId: fixtures[0].id, substitution: '' }, fixtures, null), {
-    ok: false,
-    field: 'substitution',
-  });
+test('requires at least one unique admitted medication and an explicit choice', () => {
+  for (const caseIds of [
+    [],
+    ['other'],
+    [fixtures[0].id, fixtures[0].id],
+    [fixtures[0].id, 'other'],
+  ]) {
+    assert.deepEqual(saveDraft({ ...firstFields, caseIds }, fixtures, null, initialAttempt), {
+      ok: false,
+      error: 'items',
+    });
+  }
+  assert.deepEqual(
+    saveDraft({ ...firstFields, substitution: '' }, fixtures, null, initialAttempt),
+    {
+      ok: false,
+      error: 'substitution',
+    },
+  );
 });
 
-test('a valid correction advances the local revision and retains the previous snapshot', () => {
-  const original = saveDraft({ caseId: fixtures[0].id, substitution: 'yes' }, fixtures, null);
-  assert.ok(original.ok);
-  const correction = saveDraft(
-    { caseId: fixtures[1].id, substitution: 'no' },
+test('adding and removing medications in a correction preserves earlier versions', () => {
+  const created = saveDraft(firstFields, fixtures, null, initialAttempt);
+  assert.ok(created.ok);
+  const added = saveDraft(
+    { caseIds: fixtures.map(({ id }) => id), substitution: 'no' },
     fixtures,
-    original.draft,
+    created.draft,
+    { ...initialAttempt, expectedRevision: 1 },
+  );
+  assert.ok(added.ok);
+  const removed = saveDraft(
+    { caseIds: [fixtures[1].id], substitution: 'no' },
+    fixtures,
+    added.draft,
+    { ...initialAttempt, expectedRevision: 2 },
   );
 
-  assert.deepEqual(correction, {
+  assert.deepEqual(removed, {
     ok: true,
-    draft: { fixture: fixtures[1], substitutionAllowed: false, revision: 2 },
+    draft: { items: [fixtures[1]], substitutionAllowed: false, revision: 3 },
   });
-  assert.deepEqual(original.draft, {
-    fixture: fixtures[0],
-    substitutionAllowed: true,
-    revision: 1,
+  assert.deepEqual(added.draft, { items: fixtures, substitutionAllowed: false, revision: 2 });
+  assert.deepEqual(fieldsFrom(created.draft), firstFields);
+});
+
+test('producer failures and a stale editor cannot produce a saved revision', () => {
+  const producerUnavailable = true;
+  assert.deepEqual(
+    saveDraft(firstFields, fixtures, null, { ...initialAttempt, producerUnavailable }),
+    {
+      ok: false,
+      error: 'producer_failure',
+    },
+  );
+  const current = saveDraft(firstFields, fixtures, null, initialAttempt);
+  assert.ok(current.ok);
+  assert.deepEqual(
+    saveDraft(firstFields, fixtures, current.draft, { expectedRevision: 1, producerUnavailable }),
+    {
+      ok: false,
+      error: 'producer_failure',
+    },
+  );
+  assert.deepEqual(saveDraft(firstFields, fixtures, current.draft, initialAttempt), {
+    ok: false,
+    error: 'conflict',
   });
+  assert.equal(current.draft.revision, 1);
 });

@@ -32,40 +32,64 @@ test('validates and corrects an unsigned draft without sending a request', async
   await page.getByRole('button', { name: 'English' }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-EG');
 
-  const medicine = page.getByLabel('Synthetic medication');
+  const medicine = page.getByRole('checkbox', { name: 'SYNTHETIC_PRODUCT_0001' });
+  const replacement = page.getByRole('checkbox', { name: 'SYNTHETIC_PRODUCT_0002' });
   const substitution = page.getByLabel('Allow substitution in the draft');
   const save = page.getByRole('button', { name: 'Save draft locally' });
   const draft = page.getByRole('region', { name: 'Unsigned prescription draft' });
   await save.click();
   await expect(medicine).toBeFocused();
-  await expect(draft.getByRole('alert')).toHaveText('Choose a medication from the synthetic list.');
-  await medicine.selectOption('SYNTHETIC_CASE_0001');
+  await expect(draft.getByRole('alert')).toHaveText('Choose at least one synthetic medication.');
+  await medicine.check();
   await save.click();
   await expect(substitution).toBeFocused();
   await substitution.selectOption('no');
+  const producer = page.getByRole('checkbox', { name: 'Show a producer failure on save' });
+  await producer.check();
+  await save.click();
+  await expect(draft.getByRole('alert')).toContainText('Result producer failed on creation');
+  await producer.uncheck();
   await save.click();
   await expect(draft).toContainText('SYNTHETIC_PRODUCT_0001');
   const correct = page.getByRole('button', { name: 'Correct draft' });
   await expect(correct).toBeFocused();
   await correct.press('Enter');
   await expect(medicine).toBeFocused();
-  await medicine.selectOption('SYNTHETIC_CASE_0002');
+  await replacement.check();
+  await medicine.uncheck();
   await page.getByRole('button', { name: 'Redisplay example' }).click();
-  await expect(medicine).toHaveValue('SYNTHETIC_CASE_0002');
+  await expect(replacement).toBeChecked();
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(draft).toContainText('SYNTHETIC_PRODUCT_0002');
-  await expect(draft.locator('dd').first()).toHaveText('2');
+  const history = draft.getByRole('region', { name: 'Draft version history' });
+  await history.getByLabel('Displayed revision').selectOption('1');
+  await expect(history).toContainText('SYNTHETIC_PRODUCT_0001');
+  await expect(history).not.toContainText('SYNTHETIC_PRODUCT_0002');
   await correct.click();
-  await medicine.selectOption('SYNTHETIC_CASE_0003');
+  await medicine.check();
   await page.getByRole('button', { name: 'Cancel correction' }).click();
   await expect(draft).toContainText('SYNTHETIC_PRODUCT_0002');
+  await correct.click();
+  await producer.check();
+  await draft.getByRole('button', { name: 'Save correction' }).click();
+  await expect(draft.getByRole('alert')).toContainText('Result producer failed on correction');
+  await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(2);
+  await producer.uncheck();
+  await medicine.check();
+  await draft.getByRole('button', { name: 'Load a newer fixture revision' }).click();
+  await draft.getByRole('button', { name: 'Save correction' }).click();
+  await expect(draft.getByRole('alert')).toContainText('Draft version conflict');
+  await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(3);
+  await draft.getByRole('button', { name: 'Discard edit and view current revision' }).click();
+  await expect(history.getByLabel('Displayed revision')).toHaveValue('3');
+  await expect(draft).not.toContainText('SYNTHETIC_PRODUCT_0001');
 
   await page.reload();
-  await expect(page.getByLabel('دواء من البيانات الاصطناعية')).toHaveValue('');
+  await expect(medicine).not.toBeChecked();
   expect(unexpectedRequests).toEqual([]);
 });
 
-test('shows distinct fixture states without enabling review or safety actions', async ({
+test('shows distinct failures, practices acknowledgement, and keeps pharmacy review read-only', async ({
   page,
 }) => {
   await page.goto('/');
@@ -79,7 +103,6 @@ test('shows distinct fixture states without enabling review or safety actions', 
     ['A2', 'Stale'],
     ['A3', 'Partial'],
     ['A4', 'Unavailable'],
-    ['normal-warning-required', 'Warning example'],
   ]) {
     await chooseSafety.selectOption(id);
     await expect(safety.getByRole('heading', { name: new RegExp(label) })).toBeVisible();
@@ -88,16 +111,45 @@ test('shows distinct fixture states without enabling review or safety actions', 
       'not_fully_checked',
     );
   }
-  await expect(safety.getByRole('button')).toHaveCount(1);
+  await chooseSafety.selectOption('producer-check-failure');
+  await expect(
+    safety.getByRole('heading', { name: 'Result producer failed on check' }),
+  ).toBeVisible();
+  await expect(safety.locator('[data-assessment]')).toHaveCount(0);
+  await chooseSafety.selectOption('W-M');
+  const acknowledge = safety.getByRole('button', { name: 'Record practice acknowledgement' });
+  await acknowledge.click();
+  await expect(safety.getByRole('alert')).toHaveText('Confirm all required example fields.');
+  await safety.getByRole('checkbox', { name: /Structured reason/ }).check();
+  await safety.getByRole('checkbox', { name: /Justification/ }).check();
+  await acknowledge.click();
+  await expect(safety.getByRole('alert')).toBeVisible();
+  await safety.getByRole('checkbox', { name: /Synthetic monitoring plan/ }).check();
+  await acknowledge.click();
+  await expect(safety).toContainText('Acknowledgement recorded for this exercise only.');
+  await safety.getByRole('button', { name: 'Show changed source example' }).click();
+  await expect(safety).toContainText('The earlier acknowledgement is historical');
+  await expect(acknowledge).toHaveCount(0);
+  await chooseSafety.selectOption('W-NA');
+  await expect(safety.getByRole('checkbox')).toHaveCount(2);
+  await safety.getByRole('checkbox', { name: /Structured reason/ }).check();
+  await safety.getByRole('checkbox', { name: /Justification/ }).check();
+  await acknowledge.click();
+  await expect(safety).toContainText('Acknowledgement recorded for this exercise only.');
 
-  const review = page.getByRole('region', { name: 'Normal review workspace' });
+  await page.getByRole('button', { name: 'Pharmacy', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Unsigned prescription draft' })).toHaveCount(0);
+  const review = page.getByRole('region', { name: 'Pharmacy reviewer workspace' });
   for (const [state, label] of [
     ['discovery', 'Request discovery'],
+    ['assigned', 'Assigned request example'],
     ['held', 'Held by another reviewer'],
     ['conflict', 'Version conflict'],
     ['rejected', 'Rejected request'],
+    ['approved', 'Approved decision example'],
+    ['expired', 'Assignment expired'],
   ]) {
-    await page.getByLabel('Displayed review state').selectOption(state);
+    await review.getByLabel('Displayed review state').selectOption(state);
     await expect(review.getByRole('heading', { name: label })).toBeVisible();
   }
   await expect(review.getByRole('button')).toHaveCount(0);

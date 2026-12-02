@@ -22,21 +22,29 @@ Reloading or closing the page clears the local draft.
 
 ## Demonstrate
 
-- Choose an approved synthetic medication and an explicit substitution value.
-  Try saving with each required field missing. Save an unsigned draft,
-  correct it, or cancel an edit.
+- Choose one or more approved synthetic medications and an explicit
+  substitution value. Save an unsigned draft, add or remove items in a
+  correction, and inspect earlier revisions.
+- Load a newer fixture revision during a correction. Try saving the stale
+  edit, then discard it and view the current revision. Use the producer
+  failure control to see creation and correction fail without adding history.
 - View unavailable, partial, stale, missing and verified-empty source examples
-  and the read-only warning. Redisplay an example while editing to see that
-  the draft is preserved. The assessment remains `not_fully_checked`.
-- Switch between normal review discovery, held, version conflict and
-  rejected examples. All four show preparation references and state
-  descriptions only.
+  and the separate check-result producer failure. The assessment remains
+  `not_fully_checked`.
+- Practice acknowledgement with the approved W-M and W-NA inputs. Show the
+  changed-source example to observe that the prior acknowledgement is
+  historical.
+- Open the read-only Pharmacy workspace and inspect the normal review
+  lifecycle from discovery to assigned, approved, rejected, held, conflict
+  and expired examples. These states do not change a draft or sign it.
 - Switch between Arabic RTL and English LTR in the same draft session.
 
 The medication codes come from the
 [immutable engineering fixture snapshot](readiness/engineering-fixture-approval-2026-10-14.md).
 The source, warning and review examples are bound to the
 [PR #648 preparation catalogs](test-preparation/README.md).
+The warning placeholders come from the
+[approved T003 controls](decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md).
 The generated F012 client types bound the draft field subset and assessment
 literal. The wire operation still requires a full request and is never
 called by this workspace.

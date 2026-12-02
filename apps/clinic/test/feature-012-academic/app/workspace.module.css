@@ -20,6 +20,19 @@
   justify-content: space-between;
   margin-block-end: var(--space-lg);
 }
+.switcher {
+  display: flex;
+  gap: var(--space-sm);
+  margin-block-end: var(--space-md);
+}
+.workspace .switcher button[aria-pressed='true'] {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--inverse);
+}
+.reviewer {
+  max-inline-size: 44rem;
+}
 .workspace h1,
 .workspace h2,
 .workspace h3,
@@ -71,6 +84,38 @@
 .assessment {
   font-weight: 600;
 }
+.choices {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.choices legend {
+  font-weight: 600;
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-block-size: var(--target);
+  overflow-wrap: anywhere;
+}
+.choice input {
+  flex: 0 0 auto;
+  inline-size: 1rem;
+  block-size: 1rem;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--brand);
+}
+.code {
+  display: block;
+  color: var(--mutedInk);
+}
+.codes {
+  margin-block: 0;
+  padding-inline-start: var(--space-md);
+}
 .workspace button,
 .workspace select {
   min-block-size: var(--target);
@@ -92,6 +137,11 @@
 .workspace button:hover {
   background: var(--surfaceSubtle);
 }
+.workspace button:disabled {
+  cursor: default;
+  color: var(--mutedInk);
+  background: var(--surfaceSubtle);
+}
 .workspace .primary {
   background: var(--brand);
   color: var(--inverse);
@@ -106,8 +156,7 @@
 .error {
   color: var(--danger);
 }
-.assessment,
-.warning {
+.assessment {
   color: var(--warning);
 }
 .example {
