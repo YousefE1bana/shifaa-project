@@ -23,7 +23,9 @@ The [browser suite](../../tests/e2e/clinic-scheduling-patient.browser.spec.ts)
 fulfills patient API requests with its deterministic synthetic fixtures. It
 uses the actual discovery, doctor detail, and booking routes. The demo disables
 the development API proxy and requires no API server, database, account, or
-external service. Use the Playwright command so Chromium receives the fixtures.
+external service. Chromium denies geolocation for the fixture pages and shows
+the existing fallback without using the workstation's location. Use the
+Playwright command so Chromium receives the fixtures.
 
 The suite runs discovery, doctor availability, and booking in both `ar-EG` RTL
 and `en-EG` LTR at 360×800 and 412×915. Show doctor search and selection, slot

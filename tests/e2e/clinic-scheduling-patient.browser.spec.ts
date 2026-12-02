@@ -53,13 +53,22 @@ type Fixture = {
 
 async function syntheticApi(page: Page, fixture: Fixture) {
   await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url());
+    const request = route.request();
+    const url = new URL(request.url());
     if (url.origin !== test.info().project.use.baseURL) {
       await route.abort();
       return;
     }
     if (!url.pathname.startsWith('/v1/')) {
-      await route.continue();
+      if (request.resourceType() === 'document') {
+        const response = await route.fetch({ maxRedirects: 0 });
+        await route.fulfill({
+          response,
+          headers: { ...response.headers(), 'permissions-policy': 'geolocation=()' },
+        });
+      } else {
+        await route.continue();
+      }
       return;
     }
     const apiPath = url.pathname.slice('/v1'.length);
