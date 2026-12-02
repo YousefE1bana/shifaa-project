@@ -227,11 +227,12 @@ assert.throws(()=>bridge('fixture-root',()=>{throw Error('validation unavailable
         original = tooling_history.preserved_inputs(self.root)
         self.assertEqual(set(original), {item["path"] for item in record["inputs"]})
         self.assertEqual(node_projection(True), b"4")
-        for path, raw in original.items():
+        for item in record["inputs"]:
+            path = item["path"]
             historical = subprocess.check_output(
-                ["git", "cat-file", "blob", f"{record['historicalBaseline']}:{path}"], cwd=ROOT
+                ["git", "cat-file", "blob", item["historical"]["gitBlob"]], cwd=ROOT
             )
-            self.assertEqual(raw, historical, path)
+            self.assertEqual(original[path], historical, path)
         for item in record["inputs"]:
             path = self.root / item["path"]
             raw = path.read_bytes()
