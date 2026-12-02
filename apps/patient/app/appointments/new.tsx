@@ -8,6 +8,7 @@ import {
   spacing,
 } from '@shifaa/design-system';
 import type { Appointment, PublicDoctorProjection, Slot } from '@shifaa/contracts';
+import { interpolateClinicScheduling } from '@shifaa/i18n';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
@@ -428,7 +429,9 @@ export default function NewAppointmentRoute() {
                   {bookingSuccessSnapshot(result, locale).payment}
                 </Text>
                 <Text style={{ ...localizedType(locale, 'body'), color: color.ink }}>
-                  {copy('clinic.result.reference').replace('{reference}', result.id)}
+                  {interpolateClinicScheduling(copy('clinic.result.reference'), {
+                    reference: result.id,
+                  })}
                 </Text>
                 <ClinicTechnicalTimestamp
                   label={copy('clinic.result.time').replace('{timestamp}', '').trim()}
