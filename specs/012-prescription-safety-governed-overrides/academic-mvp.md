@@ -27,8 +27,10 @@ Reloading or closing the page clears the local draft.
   correction, and inspect earlier revisions.
 - Load a newer fixture revision during a correction. Compare the unsaved
   edit with the current saved draft, including empty selections. Try saving
-  the stale edit, then discard it and view the current revision. Use the producer
-  failure control to see creation and correction fail without adding history.
+  the stale edit. Discard it to view the current revision, or restart from that
+  revision with the earlier edit visible as a read-only reference. Reapply the
+  changes you want and save them explicitly. Use the producer failure control to
+  see creation and correction fail without adding history.
 - View unavailable, partial, stale, missing and verified-empty source examples
   and the separate check-result producer failure. The assessment remains
   `not_fully_checked`.

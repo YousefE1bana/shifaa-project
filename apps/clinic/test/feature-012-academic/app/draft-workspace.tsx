@@ -16,6 +16,7 @@ import { ExamplePanel } from './example-panel';
 import styles from './workspace.module.css';
 
 const emptyFields: DraftFields = { caseIds: [], substitution: '' };
+type CorrectionSnapshot = { fields: DraftFields; base: number };
 
 function MedicationCodes({ items }: { items: SavedDraft['items'] }) {
   return (
@@ -71,34 +72,39 @@ function DraftSummary({
   );
 }
 
+function UnsavedCorrectionSummary({
+  fields,
+  fixtures,
+  base,
+  words,
+}: CorrectionSnapshot & { fixtures: FixtureOption[]; words: Copy }) {
+  const items = fixtures.filter(({ id }) => fields.caseIds.includes(id));
+  const substitutionAllowed = fields.substitution === '' ? null : fields.substitution === 'yes';
+
+  return (
+    <DraftSummary
+      items={items}
+      substitutionAllowed={substitutionAllowed}
+      revision={base}
+      words={words}
+      revisionLabel={words.editingRevision}
+    />
+  );
+}
+
 function StaleCorrection({
   fields,
   fixtures,
   base,
   current,
   words,
-}: {
-  fields: DraftFields;
-  fixtures: FixtureOption[];
-  base: number;
-  current: SavedDraft;
-  words: Copy;
-}) {
-  const items = fixtures.filter(({ id }) => fields.caseIds.includes(id));
-  const substitutionAllowed = fields.substitution === '' ? null : fields.substitution === 'yes';
-
+}: CorrectionSnapshot & { fixtures: FixtureOption[]; current: SavedDraft; words: Copy }) {
   return (
     <section className={styles.stack} aria-labelledby="stale-correction-heading">
       <h3 id="stale-correction-heading">{words.staleCorrectionComparison}</h3>
       <section aria-labelledby="unsaved-correction-heading">
         <h4 id="unsaved-correction-heading">{words.unsavedCorrection}</h4>
-        <DraftSummary
-          items={items}
-          substitutionAllowed={substitutionAllowed}
-          revision={base}
-          words={words}
-          revisionLabel={words.editingRevision}
-        />
+        <UnsavedCorrectionSummary fields={fields} base={base} fixtures={fixtures} words={words} />
       </section>
       <section aria-labelledby="current-saved-draft-heading">
         <h4 id="current-saved-draft-heading">{words.currentSavedDraft}</h4>
@@ -165,11 +171,18 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
   const [history, setHistory] = useState<SavedDraft[]>([]);
   const [editing, setEditing] = useState(true);
   const [base, setBase] = useState(0);
+  const [previousEdit, setPreviousEdit] = useState<CorrectionSnapshot | null>(null);
   const [selectedRevision, setSelectedRevision] = useState<number | null>(null);
   const [producerUnavailable, setProducerUnavailable] = useState(false);
   const [error, setError] = useState<DraftError | null>(null);
   const [feedback, setFeedback] = useState<
-    'saved' | 'corrected' | 'correctionCancelled' | 'reloaded' | 'sampleAdvanced' | null
+    | 'saved'
+    | 'corrected'
+    | 'correctionCancelled'
+    | 'reloaded'
+    | 'restarted'
+    | 'sampleAdvanced'
+    | null
   >(null);
 
   const medicine = useRef<HTMLInputElement>(null);
@@ -190,6 +203,7 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
     setError(null);
     setFeedback(message);
     setProducerUnavailable(false);
+    setPreviousEdit(null);
     setSelectedRevision(null);
     restoreFocus.current = true;
     setEditing(false);
@@ -231,6 +245,18 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
     setHistory([snapshot, ...history]);
     setError(null);
     setFeedback('sampleAdvanced');
+  }
+
+  function restartCorrection() {
+    if (!current || !isStale) return;
+    setPreviousEdit({ fields, base });
+    setFields(fieldsFrom(current));
+    setBase(current.revision);
+    setSelectedRevision(null);
+    setProducerUnavailable(false);
+    setError(null);
+    setFeedback('restarted');
+    medicine.current?.focus();
   }
 
   function toggleItem(id: string, checked: boolean) {
@@ -330,6 +356,11 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
             <button type="submit" className={styles.primary}>
               {current ? words.saveCorrection : words.save}
             </button>
+            {isStale && (
+              <button type="button" onClick={restartCorrection}>
+                {words.restartCorrection}
+              </button>
+            )}
             {current && (
               <button
                 type="button"
@@ -352,6 +383,12 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
               current={current}
               words={words}
             />
+          )}
+          {previousEdit && !isStale && (
+            <section className={styles.stack} aria-labelledby="previous-edit-heading">
+              <h3 id="previous-edit-heading">{words.previousEdit}</h3>
+              <UnsavedCorrectionSummary {...previousEdit} fixtures={fixtures} words={words} />
+            </section>
           )}
         </form>
       ) : (

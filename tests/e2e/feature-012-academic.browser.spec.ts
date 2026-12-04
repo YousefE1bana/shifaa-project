@@ -122,6 +122,46 @@ test('validates and corrects an unsigned draft without sending a request', async
   await expect(correct).toBeFocused();
   await expect(draft).not.toContainText('SYNTHETIC_PRODUCT_0001');
 
+  await correct.click();
+  await medicine.check();
+  await replacement.uncheck();
+  await draft.getByRole('button', { name: 'Load a newer fixture revision' }).click();
+  await draft.getByRole('button', { name: 'Save correction' }).click();
+  await expect(draft.getByRole('alert')).toContainText('Draft version conflict');
+  await expect(
+    page.getByRole('button', { name: 'Restart correction from current revision' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'العربية' }).click();
+  const restart = page.getByRole('button', { name: 'ابدأ التصحيح من الإصدار الحالي' });
+  await restart.focus();
+  await page.keyboard.press('Enter');
+  await expect(medicine).toBeFocused();
+  await expect(page.getByRole('region', { name: 'التعديل السابق غير المحفوظ' })).toContainText(
+    'SYNTHETIC_PRODUCT_0001',
+  );
+  await page.getByRole('button', { name: 'English' }).click();
+  const earlierEdit = draft.getByRole('region', { name: 'Earlier unsaved edit' });
+  await expect(stale).toHaveCount(0);
+  await expect(draft.getByRole('alert')).toHaveCount(0);
+  await expect(draft.getByRole('status')).toContainText('Editing the current revision.');
+  await expect(earlierEdit).toContainText(/Editing revision\s*3/);
+  await expect(earlierEdit).toContainText(/Allow substitution in the draft\s*No/);
+  await expect(earlierEdit.getByRole('checkbox')).toHaveCount(0);
+  await expect(draft.getByText(/Editing revision\s*4/)).toBeVisible();
+  await expect(medicine).not.toBeChecked();
+  await expect(replacement).toBeChecked();
+  await expect(substitution).toHaveValue('yes');
+  await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(4);
+
+  await medicine.check();
+  await expect(earlierEdit).not.toContainText('SYNTHETIC_PRODUCT_0002');
+  await draft.getByRole('button', { name: 'Save correction' }).click();
+  await expect(earlierEdit).toHaveCount(0);
+  await expect(history.getByLabel('Displayed revision')).toHaveValue('5');
+  await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(5);
+  await expect(draft).toContainText('SYNTHETIC_PRODUCT_0001');
+  await expect(draft).toContainText('SYNTHETIC_PRODUCT_0002');
+
   await page.reload();
   await expect(medicine).not.toBeChecked();
   expect(unexpectedRequests).toEqual([]);
