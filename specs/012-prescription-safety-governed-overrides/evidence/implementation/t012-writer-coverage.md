@@ -13,7 +13,7 @@
 | Identity onboarding, binding and verification                                        | `platform.register_identity_onboarding` is a Core API-executable `supabase_admin` definer. The identity adapter uses the same repository transaction for onboarding and its audit. The profile and verification paths also use DML on `identity.people`, `identity.identities` and `identity.verification_cases`. Verification changes can affect recovery eligibility.                                                                     | Onboarding is RED in both orders. T013 must acquire exclusive admission before the first relevant person, patient or self-relationship write and retain it through audit and transaction end. Other identity writes still need predicate and ordering proof.                                                                                                                                                                                                                                                                                      |
 | Family relationships and consent                                                     | `shifaa_api` has insert/update privileges on the relationship and permission tables under RLS, and append privileges on `consent.records`. The family adapter locks the relationship before persisting relationship and permission changes. The only located callers of `setInventory` are tests. The catalog shows that `shifaa_api` lacks UPDATE on `consent.processing_inventory`. Migration and owner paths can change inventory state. | T013 must fence relationship grants and losses, current consent changes and applicable purpose-policy changes, including previously absent predicates. Delegation acceptance, delegation revocation and the representative consent append are RED in both orderings. Other variants, exact purpose predicates, and the processing-inventory owner paths need disposition.                                                                                                                                                                         |
 | Workforce, facility, licence, role and scan state                                    | The facility adapter uses one transaction with existing facility, professional/facility licence, membership and administrative role locks. `shifaa_api` holds the corresponding RLS-constrained DML grants. Evidence status enters through `identity.private_evidence_objects`.                                                                                                                                                             | T013 must fence applicable authority grants/losses and source eligibility changes ahead of those locks, including evidence scan and maintenance paths. Effective-date changes due to the clock need fresh checks. Workforce membership termination is RED in both orders. External scan writers and remaining writer races are open.                                                                                                                                                                                                              |
-| F007 local continuity and recovery                                                   | The Core API continuity adapter writes case/restriction changes in repository transactions. Dependent transition definers are Core API-executable. The worker-only `platform.purge_expired_continuity_decoys` also expires qualifying recovery cases before deleting old decoys.                                                                                                                                                            | Worker expiry and Core API recovery restriction staging are RED in both orders. T013 must account for both the Core API and worker paths, including case creation and restriction changes, ahead of current F007 idempotency and row locks. Native account effects follow NAC-1. Other local paths remain unexecuted.                                                                                                                                                                                                                             |
+| F007 local continuity and recovery                                                   | The Core API continuity adapter writes case/restriction changes in repository transactions. Dependent transition definers are Core API-executable. `platform.purge_expired_continuity_decoys` expires cases and deletes old decoys. The worker and definer owner can execute it.                                                                                                                                                            | Worker expiry and Core API recovery restriction staging are RED in both orders. T013 must account for both the Core API and worker paths, including case creation and restriction changes, ahead of current F007 idempotency and row locks. Native account effects follow NAC-1. Other local paths remain unexecuted.                                                                                                                                                                                                                             |
 | F012 roster and current reviewer authority                                           | F012 roster provisioning and revocation are future write paths in the [accepted task ledger](../../tasks.md). Current F011 governance, facility, role and workforce sources have the predecessor paths above.                                                                                                                                                                                                                               | T013 owns the fence composition. T015 owns roster implementation and generation/CAS rules. Actual future roster grants and races require their owning tasks.                                                                                                                                                                                                                                                                                                                                                                                      |
 | Projection and withdrawal                                                            | The accepted model has a same-transaction sign/release path and a restricted offline policy/grant/withdrawal path. The F012 product write paths are absent on this baseline.                                                                                                                                                                                                                                                                | T013 must ensure admission composition and maintenance quiescence. T055–T058 own the later projection schema and writer proofs, including current grant/policy loss.                                                                                                                                                                                                                                                                                                                                                                              |
 | P3 prescribed statements                                                             | The accepted producer is successful F012 sign. The installed predecessor chain has no such product writer. Cancel and supersede do not rewrite the prescribed statement into an externally sourced medication status.                                                                                                                                                                                                                       | T013 must preserve the generation contract and T038/T039 own the later P3/sign implementation and proof. Unknown or later producers stay outside admitted membership.                                                                                                                                                                                                                                                                                                                                                                             |
@@ -111,9 +111,12 @@ verified combined owner/clinician termination and valid omitted-specialty
 creation on the exact corrected runtime. Independent readback verified one
 mutation effect per accepted request, an unchanged protected licence during
 termination, and unchanged denial of F010 completion after authority loss.
-These observations are pending successor integration. The sealed control
-failure receipts, remaining workforce assertions including #642, and the
-original admission-order evidence retain their dispositions.
+The scoped compatibility successor and the #643 and #644 corrections
+integrated in [PR #646](https://github.com/YousefE1bana/shifaa-project/pull/646)
+at `c9cf83a26fb29c7d20f8a4f45675fd082aa8744c`. The original sealed control
+failures and candidate receipts retain their revision bindings. Invitation and
+bound acceptance remain open under #642, along with the outstanding
+admission-order assertions.
 
 The retained receipt is the original runtime result. The subsequent
 [authenticated Core API consent receipt](t012-deployment-attribution-disposition.md#2026-11-27-authenticated-core-api-consent)
@@ -122,7 +125,9 @@ routes. The assertions below track the remaining predicate and writer cases.
 Use the [effective writer manifest](t012-effective-writer-manifest.md) for
 source and installed-role attribution and the
 [approved deployment disposition](t012-deployment-attribution-disposition.md)
-for the target and operator scope. The [sealed-chain application observations](#sealed-chain-application-observations)
+for the target and operator scope. The [sealed purpose and inventory attribution](t012-effective-writer-manifest.md#sealed-purpose-and-processing-inventory-writers)
+indexes the six migration entry points for the family, purpose and consent row.
+The [sealed-chain application observations](#sealed-chain-application-observations)
 record the latest results against the five open rows.
 
 | Boundary                                  | T012 requirement and evidence before acceptance                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Later acceptance checkpoint                                                                                                                                                                                                                                                                                                                                           |
@@ -171,8 +176,8 @@ Both results bind local correction candidates on the sealed migration chain plus
 T009. The [sealed-input verifier](../../../../tools/verify-feature-012-migration-chain.mjs)
 passed on integrated base `72e0de8df5ed7528afe4f986d888995d0655daeb` and rejected
 each candidate at the changed facility adapter. The results provide candidate
-regression evidence. An approved compatibility successor is required before
-using the corrections as integrated predecessor evidence.
+regression evidence. The later integrated compatibility successor above
+records separate tested revisions and affected predecessor coverage.
 
 ## Installed predecessor behavior on the approved disposable database
 
@@ -259,6 +264,33 @@ disposition remains fixture-only.
 Both runs used the same sealed predecessor chain and T009 hash recorded
 above. Both launchers had empty stderr and preserved the inventory of
 12 retained containers and four volumes.
+
+### Credential eligibility at UTC date rollover
+
+The expanded [workforce fixture](../../../../infra/db/tests/feature-012-predecessor-workforce.sql)
+tested clock-only loss independently for the professional licence and the
+facility licence. On each run of the predicate, the caller was
+`shifaa_f011_executor` and the local fixture clock matched the intended instant.
+The licence was eligible at `2030-04-05T23:59:59.999999Z` and ineligible at
+`2030-04-06T00:00:00Z`. Both licence rows and the domain write counters were
+unchanged between the observations in each case. The other licence stayed valid.
+
+The successful run executed the sealed 38-migration predecessor followed by
+T009. All 17 fixture cases passed, including the two new clock-only cases with
+four Boolean observations. The fixture SHA-256 was
+`52eba4f1e3f0bb6fa12264600d4ae791f224970816535be100025ae0ffed44b3`.
+Both attempts preserved the 12 retained containers and four volumes. The
+private receipts are under `LOCALAPPDATA/SHIFAA-Recovery/2026-11-28-t012-workforce-clock/`.
+
+| Attempt                               | Candidate and run ID                                                                | Result                                                                                                     | Receipt SHA-256                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `t012-workforce-clock-attempt-1.json` | `5a634eadd426406b3e5f87009b49c11c27a3c116` / `4a0ebf96-f5bc-4fed-a22d-2bf9cdc66167` | Fixture exit 3. The original 15 verdicts were emitted before a PL/pgSQL parse error in the new assertions. | `5e00a0a0acb2aabf7ee7cfbd2dc89701dde6a5a97d9836fdfa268e42f6847f45` |
+| `t012-workforce-clock-attempt-2.json` | `3b878c64de9468b01fa43f9c9424ef6b5e826618` / `0d1d0dcb-796e-44fa-b222-3ded6e9a16d8` | Exit 0 after parenthesizing the fixture's conditional expressions. Both new cases passed.                  | `997cefe81d5f08b2a3d22aaf679b02cf553e768483fcf4ea9f47f5ed419fa3e7` |
+
+This satisfies the predecessor clock-only credential predicate assertion.
+The workforce row remains open for corrected invitation and acceptance
+compatibility, the applicable operational writer dispositions and the remaining
+T012 admission evidence. T013 owns the correction and GREEN regression.
 
 ### Scheduling routine calls under the API database role
 

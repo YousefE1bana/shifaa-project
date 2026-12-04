@@ -52,9 +52,26 @@ type Fixture = {
 };
 
 async function syntheticApi(page: Page, fixture: Fixture) {
-  await page.route('http://127.0.0.1:18089/**', async (route) => {
-    const url = new URL(route.request().url());
-    const apiPath = url.pathname.replace(/^\/v1/, '');
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== test.info().project.use.baseURL) {
+      await route.abort();
+      return;
+    }
+    if (!url.pathname.startsWith('/v1/')) {
+      if (request.resourceType() === 'document') {
+        const response = await route.fetch({ maxRedirects: 0 });
+        await route.fulfill({
+          response,
+          headers: { ...response.headers(), 'permissions-policy': 'geolocation=()' },
+        });
+      } else {
+        await route.continue();
+      }
+      return;
+    }
+    const apiPath = url.pathname.slice('/v1'.length);
     let status = 200;
     let body: unknown;
     if (apiPath === '/discovery/doctors') {
@@ -132,7 +149,7 @@ async function syntheticApi(page: Page, fixture: Fixture) {
             : appointment
           : { code: status === 409 ? 'slot-conflict' : 'unavailable' };
     } else {
-      await route.continue();
+      await route.abort();
       return;
     }
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -276,7 +293,18 @@ async function capture(page: Page, locale: 'ar-EG' | 'en-EG', sourceState: strin
       throw new Error(`No visible-state anchor defined for ${sourceState}`);
   }
   await expect(visibleState, `${sourceState} rendered before capture`).toBeVisible();
-  await captureFeature009Ui(page, descriptor[0], locale, descriptor[1], visibleState);
+  const captureDirectory = test.info().config.metadata['captureDirectory'];
+  if (typeof captureDirectory !== 'string')
+    throw new Error('The F009 browser config must supply a temporary capture directory.');
+  await captureFeature009Ui(
+    page,
+    descriptor[0],
+    locale,
+    descriptor[1],
+    visibleState,
+    'center',
+    captureDirectory,
+  );
 }
 
 async function checkLayout(page: Page, width: number) {
@@ -286,14 +314,15 @@ async function checkLayout(page: Page, width: number) {
   const controls = page.getByRole('button').or(page.getByRole('link')).or(page.getByRole('radio'));
   for (const control of await controls.all()) {
     if (!(await control.isVisible())) continue;
-    const bounds = await control.boundingBox();
-    if (bounds) {
-      expect(
-        bounds.width,
-        `interactive target width: ${(await control.getAttribute('aria-label')) ?? (await control.innerText())}`,
-      ).toBeGreaterThanOrEqual(44);
-      expect(bounds.height, 'interactive target height').toBeGreaterThanOrEqual(44);
-    }
+    const size = await control.evaluate((element) => {
+      const { width, height } = element.getBoundingClientRect();
+      return { width, height };
+    });
+    expect(
+      size.width,
+      `interactive target width: ${(await control.getAttribute('aria-label')) ?? (await control.innerText())}`,
+    ).toBeGreaterThanOrEqual(44);
+    expect(size.height, 'interactive target height').toBeGreaterThanOrEqual(44);
     expect((await control.getAttribute('aria-label')) ?? (await control.innerText())).not.toBe('');
   }
 }
@@ -775,8 +804,27 @@ for (const [locale, width, height] of [
       await syntheticApi(page, fixture);
       await signIn(page, locale);
       const query = new URLSearchParams(slot).toString();
+      await clientNavigate(page, '/discover');
+      await page
+        .getByRole('button', { name: locale === 'ar-EG' ? 'ابحث عن الأطباء' : 'Search doctors' })
+        .click();
+      await page
+        .getByRole('link', { name: locale === 'ar-EG' ? 'اعرض الطبيب' : 'View doctor' })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`/doctors/${doctorId}\\?`));
+      await page
+        .getByRole('button', {
+          name: locale === 'ar-EG' ? 'اعرض الأوقات الحالية' : 'Show current slots',
+        })
+        .click();
+      await page.getByRole('radio', { name: slot.startsAt }).click();
       fixture.availability = 'loading';
-      await clientNavigate(page, `/appointments/new?${query}`);
+      await page
+        .getByRole('button', {
+          name: locale === 'ar-EG' ? 'تابع إلى مراجعة الحجز' : 'Continue to booking review',
+        })
+        .click();
+      await expect(page).toHaveURL(/\/appointments\/new\?/);
       await expect(
         page.getByText(locale === 'ar-EG' ? 'جارٍ تحميل بيانات العيادة…' : 'Loading clinic data…'),
       ).toBeVisible();
@@ -785,7 +833,7 @@ for (const [locale, width, height] of [
       fixture.availability = 'fresh';
       fixture.releaseAvailability?.();
       await expect(page.getByText('Synthetic Patient').last()).toBeVisible();
-      await expect(page.getByText(/350 EGP/)).toBeVisible();
+      await expect(page.getByRole('main').getByText(/350 EGP/)).toBeVisible();
       await expectIsolatedTimestamp(page, slot.startsAt);
       await checkLayout(page, width);
       await checkPatientTextScaling(page, width);
@@ -907,6 +955,9 @@ for (const [locale, width, height] of [
       await expect(
         page.getByText(locale === 'ar-EG' ? 'تم تأكيد الموعد.' : 'Appointment confirmed.'),
       ).toBeVisible();
+      await expect(page.getByText(appointment.id, { exact: false })).toHaveText(
+        `${locale === 'ar-EG' ? 'المرجع' : 'Reference'}: \u2066${appointment.id}\u2069`,
+      );
       await expectIsolatedTimestamp(page, appointment.startsAt);
       await capture(page, locale, 'booking-success');
 

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "candidate": "SHIFAA-ADAS/1.0.0",
+  "baselineCommit": "8c12f54c9b01c90d5278581738438d34e63fa8fa",
+  "files": [
+    {
+      "path": "docs/governance/adas-v1/academic-delivery-assurance-separation.md",
+      "bytes": 19638,
+      "sha256": "d47364a1e49abf42d44bac7086de23089493ee1d0b6548de1f22b0b167e586c7"
+    }
+  ]
+}

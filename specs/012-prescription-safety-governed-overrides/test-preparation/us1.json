@@ -1,0 +1,336 @@
+{
+  "status": "UNEXECUTED",
+  "sourceMatrix": "spec.md#q1--evidence-envelope-and-action-matrix",
+  "operations": [
+    "createPrescription",
+    "getPrescription",
+    "updatePrescription",
+    "runPrescriptionSafety"
+  ],
+  "syntheticBinding": {
+    "approval": "decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md",
+    "sha256": {
+      "evidence/implementation/t003-candidate/manifest.json": "794d2e272d6455ff048441389730a111233134301aa44583b463e135c019e13f",
+      "evidence/implementation/t003-candidate/vectors.json": "9df5225f65b67747e32d86b1ab2f6df186a7c21f0d80c063ddaa08244ae6671b",
+      "../../packages/test-kit/src/feature-012.ts": "52dd389af1c6baa827baf341a22a455194c4aec44e8ae56adc08c6a4923e5a3d"
+    }
+  },
+  "clinic": {
+    "locales": ["ar-EG", "en-EG"],
+    "viewports": [
+      {
+        "width": 360,
+        "height": 800
+      },
+      {
+        "width": 412,
+        "height": 915
+      },
+      {
+        "width": 768,
+        "height": 1024
+      },
+      {
+        "width": 1440,
+        "height": 900
+      }
+    ],
+    "baseline": "design/c3-mobile-2026-11-11-v0.3.0/baselines/manifest.json",
+    "baselineSha256": "85708ffa055a0fda5ac582425a24706e1cafc1d7911f6abb6a003a0ceb07bde6",
+    "approval": "readiness/final-po-decisions-2026-11-11/product-owner-decision-record.md",
+    "family": "authoring",
+    "states": [
+      "loading",
+      "empty",
+      "verified_empty",
+      "missing",
+      "stale",
+      "partial",
+      "unavailable",
+      "producer_failure",
+      "conflict",
+      "success"
+    ],
+    "uiContract": "../../docs/design/SHIFAA-UI-Contract.md"
+  },
+  "sourceRows": [
+    {
+      "id": "A0",
+      "source": "allergy",
+      "state": "verified-empty",
+      "currentReadTier": "T1",
+      "assessment": "not_fully_checked",
+      "observation": "Verified bounded empty pages and metadata leave allergy status unknown.",
+      "recovery": "Refresh permitted current and historical scope, then recheck."
+    },
+    {
+      "id": "A1",
+      "source": "allergy",
+      "state": "missing",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Required response or evidence is missing. Empty results are a distinct state.",
+      "recovery": "Obtain permitted evidence and recheck."
+    },
+    {
+      "id": "A2",
+      "source": "allergy",
+      "state": "stale",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Expose the actual stale revision or time. Preserve attributable history.",
+      "recovery": "Refresh the current permitted scope and recheck."
+    },
+    {
+      "id": "A3",
+      "source": "allergy",
+      "state": "partial",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Identify missing pages, status or scope. Preserve the verified subset with its scope.",
+      "recovery": "Obtain the missing permitted coverage and recheck."
+    },
+    {
+      "id": "A4",
+      "source": "allergy",
+      "state": "unavailable",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "If a truthful incomplete result is produced, identify unavailable evidence. Required result failure follows Q1-U2.",
+      "recovery": "Recover the permitted dependency and recheck."
+    },
+    {
+      "id": "M0",
+      "source": "medication",
+      "state": "verified-empty",
+      "currentReadTier": "T1",
+      "assessment": "not_fully_checked",
+      "observation": "Show the zero result in the confirmed producer, page and status scope, with unknown broader medication coverage.",
+      "recovery": "Refresh permitted history and producer coverage, then recheck."
+    },
+    {
+      "id": "M1",
+      "source": "medication",
+      "state": "missing",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Identify the absent history or producer envelope. Prescribed and dispensed history remain distinct.",
+      "recovery": "Obtain permitted evidence and recheck."
+    },
+    {
+      "id": "M2",
+      "source": "medication",
+      "state": "stale",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Identify the actual source, revision or time limit on the history.",
+      "recovery": "Refresh permitted current history and recheck."
+    },
+    {
+      "id": "M3",
+      "source": "medication",
+      "state": "partial",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Identify covered and missing status or source scope. One valid page leaves the remaining required coverage unknown.",
+      "recovery": "Reconcile permitted pages or status scope and recheck."
+    },
+    {
+      "id": "M4",
+      "source": "medication",
+      "state": "unavailable",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Distinguish a produced incomplete result from failure to produce the required result.",
+      "recovery": "Recover the permitted dependency and recheck."
+    },
+    {
+      "id": "C0",
+      "source": "content",
+      "state": "verified-empty",
+      "currentReadTier": "T1",
+      "assessment": "not_fully_checked",
+      "observation": "Zero eligible releases in an authorized status read leaves mechanism evidence unknown.",
+      "recovery": "Refresh the permitted status and obtain separately approved mechanism evidence when applicable."
+    },
+    {
+      "id": "C1",
+      "source": "content",
+      "state": "missing",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Identify the missing fixture, scenario, version or digest binding.",
+      "recovery": "Obtain only permitted binding evidence and recheck."
+    },
+    {
+      "id": "C2",
+      "source": "content",
+      "state": "stale",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Show the obsolete, mismatched, future or ineligible release limitation. Historical signatures remain historical.",
+      "recovery": "Refresh and recheck against currently eligible evidence."
+    },
+    {
+      "id": "C3",
+      "source": "content",
+      "state": "partial",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Identify exactly which mechanism proof is missing. Complete status metadata stays a status projection.",
+      "recovery": "Complete only permitted evidence and recheck."
+    },
+    {
+      "id": "C4",
+      "source": "content",
+      "state": "unavailable",
+      "currentReadTier": "T0",
+      "assessment": "not_fully_checked",
+      "observation": "Identify unavailable proof in any genuine incomplete result. Missing required results follow Q1-U2.",
+      "recovery": "Recover the permitted dependency, reauthorize and recheck."
+    }
+  ],
+  "cases": [
+    {
+      "id": "draft-with-result",
+      "task": "T022",
+      "source": "spec.md#journey-j-01--prepare-check-and-correct",
+      "steps": [
+        "Create a draft with unchanged accepted synthetic item inputs and read the committed version."
+      ],
+      "expect": [
+        "One unsigned version and its bound safety result are visible together. Signing and fulfilment remain separate."
+      ]
+    },
+    {
+      "id": "correct-and-recheck",
+      "task": "T022",
+      "source": "spec.md#journey-j-01--prepare-check-and-correct",
+      "steps": [
+        "Correct the current unsigned version under its current version precondition, then read the new version and rerun result."
+      ],
+      "expect": [
+        "The previous version remains historical. The current version has a bound result and affected previous reliance is invalidated."
+      ]
+    },
+    {
+      "id": "source-refresh",
+      "task": "T022",
+      "source": "spec.md#ac-03--degraded-evidence-recovery",
+      "steps": [
+        "Refresh and recheck every Q1 row after its specified recovery with the same approved item input."
+      ],
+      "expect": [
+        "The new result reflects current permitted evidence. Cached, incomplete or stale evidence cannot become current complete proof."
+      ]
+    },
+    {
+      "id": "t1-and-t2-boundary",
+      "task": "T022",
+      "source": "readiness/po-decision-approval-2026-10-23.md#d1--approved",
+      "steps": [
+        "Compare verified-empty scoped T1 metadata with the approved coherent T2 evidence requirement."
+      ],
+      "expect": [
+        "T1 never implies a complete mechanism or complete history. An explicitly declared synthetic zero allergy or medication history is eligible only within coherent approved T2 plus every G guard. C0 status alone never suffices. Separate sign is owned by T039."
+      ]
+    },
+    {
+      "id": "stale-version",
+      "task": "T022",
+      "source": "contracts/openapi.yaml",
+      "steps": [
+        "Submit a correction using a version that was superseded by a committed edit. Read back the current version."
+      ],
+      "expect": [
+        "The stale correction conflicts and adds no successful version. Refresh yields the current committed view."
+      ]
+    },
+    {
+      "id": "producer-create-failure",
+      "task": "T022",
+      "source": "spec.md#q1--evidence-envelope-and-action-matrix",
+      "steps": [
+        "Use the owning harness to observe required result-producer failure on create, then inspect independent readback."
+      ],
+      "expect": [
+        "No successful prescription, version, check, approval, outbox or completed-success receipt survives."
+      ]
+    },
+    {
+      "id": "producer-update-failure",
+      "task": "T022",
+      "source": "spec.md#q1--evidence-envelope-and-action-matrix",
+      "steps": [
+        "Observe required recomputation failure on an existing unsigned draft and read back the previous baseline."
+      ],
+      "expect": [
+        "No new version, successful check or changed approval binding is committed. Previous history remains available."
+      ]
+    },
+    {
+      "id": "producer-check-failure",
+      "task": "T022",
+      "source": "spec.md#q1--evidence-envelope-and-action-matrix",
+      "steps": ["Observe required producer failure on explicit check for an existing draft."],
+      "expect": [
+        "There is no successful fresh check, digest or receipt. A previous check stays historical and actual source staleness remains in force."
+      ]
+    },
+    {
+      "id": "clinic-loading-empty",
+      "task": "T029",
+      "source": "spec.md#journey-j-01--prepare-check-and-correct",
+      "steps": [
+        "Observe loading followed by each approved empty or missing source presentation in the Clinic workspace."
+      ],
+      "expect": [
+        "Loading and the resolved source state are distinguishable. Verified empty shows bounded scope and the assessment remains not_fully_checked."
+      ]
+    },
+    {
+      "id": "clinic-prepare-correct",
+      "task": "T029",
+      "source": "spec.md#journey-j-01--prepare-check-and-correct",
+      "steps": [
+        "Prepare, check and correct an unsigned prescription using only the approved input and UI states."
+      ],
+      "expect": [
+        "The UI shows the actual result and current version. Draft preparation and correction leave the prescription unsigned."
+      ]
+    },
+    {
+      "id": "clinic-errors-and-refresh",
+      "task": "T029",
+      "source": "spec.md#ac-03--degraded-evidence-recovery",
+      "steps": [
+        "Inspect missing, stale, partial and unavailable evidence, actual result-producer failure, and a stale version conflict. Follow the approved refresh or retry path."
+      ],
+      "expect": [
+        "Honest incomplete results and operation failures are distinct. The stale version prompts refresh without optimistic success or discarding committed history."
+      ]
+    },
+    {
+      "id": "clinic-locale-and-keyboard",
+      "task": "T029",
+      "source": "spec.md#ac-15--bilingual-accessible-and-privacy-safe-outcomes",
+      "steps": [
+        "Repeat prepare, check, correction and error recovery with keyboard navigation in Arabic and English."
+      ],
+      "expect": [
+        "Localized names identify the fields and actions. Logical tab order, visible focus, correct direction and reachable recovery actions persist in both locales."
+      ]
+    },
+    {
+      "id": "clinic-dark-and-scaling",
+      "task": "T029",
+      "source": "tasks.md#phase-3--us1--j-01-prepare-check-and-correct",
+      "steps": [
+        "Compare accepted Clinic states at the four approved viewports, in shared-dark, at 200 percent text and applicable 400 percent web reflow."
+      ],
+      "expect": [
+        "Version, assessment, source limitations and recovery actions remain distinguishable and operable. Native accessibility and visual acceptance require their own evidence."
+      ]
+    }
+  ]
+}

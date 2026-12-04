@@ -15,6 +15,7 @@ export async function captureFeature009Ui(
   state: string,
   visibleState: Locator,
   alignment: ScrollLogicalPosition = 'center',
+  captureDirectory = actualDirectory,
 ) {
   const viewport = page.viewportSize();
   if (!viewport) throw new Error('Feature 009 UI evidence requires a fixed browser viewport.');
@@ -105,9 +106,9 @@ export async function captureFeature009Ui(
     throw new Error(
       `Feature 009 ${state} capture anchor is outside the ${viewport.width}x${viewport.height} viewport.`,
     );
-  await fs.mkdir(actualDirectory, { recursive: true });
+  await fs.mkdir(captureDirectory, { recursive: true });
   const fileName = `${baselineId}--${locale}--${viewport.width}x${viewport.height}--${state}.png`;
-  const filePath = path.join(actualDirectory, fileName);
+  const filePath = path.join(captureDirectory, fileName);
   const featureRoot = path.resolve(process.cwd(), 'specs/009-clinic-scheduling-appointments-queue');
   const referenceManifest = JSON.parse(
     await fs.readFile(path.join(featureRoot, 'visual-baselines/reference-manifest.json'), 'utf8'),
@@ -133,7 +134,7 @@ export async function captureFeature009Ui(
     );
   await page.screenshot({ path: filePath });
   const image = await fs.readFile(filePath);
-  const indexPath = path.join(actualDirectory, 'capture-manifest.json');
+  const indexPath = path.join(captureDirectory, 'capture-manifest.json');
   let index: { schemaVersion: string; captures: Array<Record<string, unknown>> };
   try {
     index = JSON.parse(await fs.readFile(indexPath, 'utf8')) as typeof index;

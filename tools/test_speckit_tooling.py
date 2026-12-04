@@ -75,6 +75,7 @@ class ToolingTests(unittest.TestCase):
             (tooling.SOURCE_PATH, lambda d: d.update(tag="v9.0.0")),
             (".specify/integrations/codex.manifest.json", lambda d: d.update(version="9.0.0")),
             (".specify/integrations/speckit.manifest.json", lambda d: d.update(files={"../escape": "0" * 64})),
+            (".specify/workflows/workflow-registry.json", lambda d: d["workflows"]["speckit"].update(version="2.3.0")),
             (".specify/workflows/workflow-registry.json", lambda d: d["workflows"]["speckit"].update(version="9.0.0")),
         ]
         for path, change in cases:
@@ -199,23 +200,21 @@ assert.throws(()=>bridge('fixture-root',()=>{throw Error('validation unavailable
 
     def test_one_time_policy_history_is_exact_and_has_no_metadata_version_gate(self):
         import tooling_history
-        import shutil
-        record = json.loads((ROOT / tooling_history.RECORD).read_bytes())
+        # PR #498 contains the exact post-policy inputs before later successors.
+        policy_revision = "00543fb434580fe587f251723d135631778405e1"
+        record_bytes = (ROOT / tooling_history.RECORD).read_bytes()
+        record = json.loads(record_bytes)
         self.assertFalse(set(tooling.METADATA_PATHS) & {item["path"] for item in record["inputs"]})
         target = self.root / tooling_history.RECORD
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((ROOT / tooling_history.RECORD).read_bytes())
-        # This case retains the original no-successor path; the new appendix
-        # regression exercises the separately bound successor independently.
-        successors = json.loads((ROOT / tooling_history.APPENDIX_SUCCESSOR).read_bytes())
+        target.write_bytes(record_bytes)
         for item in record["inputs"]:
-            output = self.root / item["path"]
+            path = item["path"]
+            output = self.root / path
             output.parent.mkdir(parents=True, exist_ok=True)
-            previous = next((entry["predecessor"] for entry in successors["inputs"] if entry["path"] == item["path"]), None)
-            if previous:
-                output.write_bytes(subprocess.check_output(["git", "cat-file", "blob", previous["gitBlob"]], cwd=ROOT))
-            else:
-                shutil.copyfile(ROOT / item["path"], output)
+            output.write_bytes(subprocess.check_output(
+                ["git", "cat-file", "blob", f"{policy_revision}:{path}"], cwd=ROOT
+            ))
         gitdir = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT,
                                 capture_output=True, check=True).stdout.decode().strip()
         (self.root / ".git").write_text("gitdir: " + gitdir + "\n")
@@ -226,8 +225,14 @@ assert.throws(()=>bridge('fixture-root',()=>{throw Error('validation unavailable
             self.assertEqual(result.returncode == 0, expected_success, result.stderr.decode())
             return result.stdout.strip()
         original = tooling_history.preserved_inputs(self.root)
-        self.assertEqual(len(original), 4)
+        self.assertEqual(set(original), {item["path"] for item in record["inputs"]})
         self.assertEqual(node_projection(True), b"4")
+        for item in record["inputs"]:
+            path = item["path"]
+            historical = subprocess.check_output(
+                ["git", "cat-file", "blob", item["historical"]["gitBlob"]], cwd=ROOT
+            )
+            self.assertEqual(original[path], historical, path)
         for item in record["inputs"]:
             path = self.root / item["path"]
             raw = path.read_bytes()

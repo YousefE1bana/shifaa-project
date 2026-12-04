@@ -126,7 +126,7 @@ def validate_configuration(root: Path, *, require_runtime: bool = False) -> dict
             if integration == "speckit" and path in MANAGED_SCRIPT_PATHS:
                 managed_scripts.append(path)
     registry = read_json(root, ".specify/workflows/workflow-registry.json")
-    if registry.get("workflows", {}).get("speckit", {}).get("version") != "2.3.0":
+    if registry.get("workflows", {}).get("speckit", {}).get("version") != "3.0.0":
         raise ValueError("SHIFAA workflow registration changed")
     return {"version": version, "upstreamCommit": source["commit"], "managedFilesVerified": managed_count,
             "managedScriptPaths": sorted(managed_scripts), "missingLocalSkills": missing, "provenance": "DECLARATION_ONLY", "installedCli": "NOT_CHECKED",
