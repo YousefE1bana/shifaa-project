@@ -25,7 +25,7 @@ overrides:
   'vitest@4.1.0': 4.1.12
   'vite@>=7.0.0 <7.3.7': 7.3.7
   'yaml@>=2.0.0 <2.8.3': 2.8.3
-  'cross-spawn@>=7.0.0 <7.1.0': 7.1.0 # GHSA-ghv9-86vm-4v8m
+  'cross-spawn@>=7.0.0 <7.1.1': 7.1.1 # GHSA-w3gc-668g-rf8f
   'glob@>=14.0.0 <14.0.6': 14.0.6 # GHSA-qxr8-q827-836c
   'minimatch@>=11.0.0 <11.0.8': 11.0.8 # GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75
   # Fingerprint 0.20.17 removed glob and still declares minimatch 10.
