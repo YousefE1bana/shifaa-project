@@ -11,6 +11,7 @@ test('validates and corrects an unsigned draft without sending a request', async
   page,
   baseURL,
 }) => {
+  await page.setViewportSize(viewports[1]);
   const unexpectedRequests: string[] = [];
   await page.route('**/*', async (route) => {
     const request = route.request();
@@ -88,13 +89,37 @@ test('validates and corrects an unsigned draft without sending a request', async
   await expect(draft.getByRole('alert')).toContainText('Result producer failed on correction');
   await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(2);
   await producer.uncheck();
-  await medicine.check();
+  await replacement.uncheck();
+  await substitution.selectOption('');
   await draft.getByRole('button', { name: 'Load a newer fixture revision' }).click();
+  await expect(draft.getByRole('alert')).toHaveCount(0);
+  const stale = draft.getByRole('region', { name: 'Compare unsaved edit with current revision' });
+  const unsaved = stale.getByRole('region', { name: 'Unsaved correction' });
+  const latest = stale.getByRole('region', { name: 'Current saved draft' });
+  await expect(unsaved).toContainText('No medications selected.');
+  await expect(unsaved).toContainText(/Editing revision\s*2/);
+  await expect(unsaved).toContainText('Not selected');
+  await expect(latest).toContainText(/Local draft revision\s*3/);
+  await expect(latest).toContainText('SYNTHETIC_PRODUCT_0002');
+  await expect(latest).toContainText(/Allow substitution in the draft\s*No/);
+  await medicine.check();
+  await substitution.selectOption('yes');
+  await expect(unsaved).toContainText('SYNTHETIC_PRODUCT_0001');
+  await expect(unsaved).toContainText(/Allow substitution in the draft\s*Yes/);
+  await page.getByRole('button', { name: 'العربية' }).click();
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+  await expect(
+    page.getByRole('region', { name: 'التعديل غير المحفوظ', exact: true }),
+  ).toContainText('SYNTHETIC_PRODUCT_0001');
+  await page.getByRole('button', { name: 'English' }).click();
   await draft.getByRole('button', { name: 'Save correction' }).click();
   await expect(draft.getByRole('alert')).toContainText('Draft version conflict');
+  await expect(unsaved).toContainText('SYNTHETIC_PRODUCT_0001');
   await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(3);
   await draft.getByRole('button', { name: 'Discard edit and view current revision' }).click();
   await expect(history.getByLabel('Displayed revision')).toHaveValue('3');
+  await expect(stale).toHaveCount(0);
+  await expect(correct).toBeFocused();
   await expect(draft).not.toContainText('SYNTHETIC_PRODUCT_0001');
 
   await page.reload();
