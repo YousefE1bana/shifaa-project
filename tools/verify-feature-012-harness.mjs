@@ -4512,6 +4512,52 @@ function verifyPredecessorAppointmentLink(report, db, invoke, read) {
   const after = read(snapshot);
   assert.deepEqual(after, before);
   Object.assign(report.appointmentLink, { before, after });
+
+  // Change only the scope timezone on this disposable fixture. The queue-entry
+  // trigger stays enabled and the called entry still matches its appointment.
+  const readScope = () =>
+    read(`SELECT json_build_object(
+      'appointmentTimezone',a.timezone_name,'scopeTimezone',s.timezone_name,
+      'matchingFacilityClinicianDate',
+        (a.facility_id,a.doctor_person_id,a.civil_date)=(s.facility_id,s.doctor_person_id,s.civil_date)
+        AND (a.facility_id,a.doctor_person_id,a.civil_date)=(q.facility_id,q.doctor_person_id,q.civil_date),
+      'queueGuardEnabled',EXISTS (
+        SELECT 1 FROM pg_trigger WHERE tgrelid='clinical.queue_entries'::regclass
+        AND tgname='queue_entries_guard' AND tgenabled='O'))
+      FROM clinical.appointments a JOIN clinical.queue_entries q ON q.appointment_id=a.id
+      JOIN clinical.queue_scopes s ON s.id=q.queue_scope_id WHERE a.id='${linked}';`);
+  const matchingScope = readScope();
+  assert.deepEqual(matchingScope, {
+    appointmentTimezone: 'Africa/Cairo',
+    scopeTimezone: 'Africa/Cairo',
+    matchingFacilityClinicianDate: true,
+    queueGuardEnabled: true,
+  });
+  sql(
+    db,
+    `UPDATE clinical.queue_scopes SET timezone_name='Etc/UTC'
+      WHERE id=(SELECT queue_scope_id FROM clinical.queue_entries WHERE appointment_id='${linked}');`,
+  );
+  const mismatchedScope = readScope();
+  assert.deepEqual(mismatchedScope, { ...matchingScope, scopeTimezone: 'Etc/UTC' });
+  assert.deepEqual(read(snapshot), before);
+  const mismatch = (report.appointmentLink.calledScopeMismatch = {
+    matchingScope,
+    mismatchedScope,
+    ...invoke('appointment-link-api', [
+      {
+        name: 'called queue with mismatched scope timezone',
+        appointmentId: linked,
+        patientId: patient,
+        status: 409,
+        code: 'state-transition-invalid',
+      },
+    ]),
+    after: read(snapshot),
+    scopeAfter: readScope(),
+  });
+  assert.deepEqual(mismatch.after, before);
+  assert.deepEqual(mismatch.scopeAfter, mismatchedScope);
 }
 
 function verifyPredecessorProfessionalOmittedSpecialty(report, invoke, read) {
