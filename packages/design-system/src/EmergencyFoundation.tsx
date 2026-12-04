@@ -52,7 +52,8 @@ export function StalenessIndicator({
           ? { borderRightColor: tone, borderRightWidth: 4 }
           : { borderLeftColor: tone, borderLeftWidth: 4 }),
         backgroundColor: color.surfaceSubtle,
-        padding: spacing.md,
+        paddingBlock: spacing.md,
+        paddingInline: separateUpdatedAt ? spacing.sm : spacing.md,
         gap: spacing.xs,
       }}
     >
