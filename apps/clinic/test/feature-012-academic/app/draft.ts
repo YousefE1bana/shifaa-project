@@ -41,3 +41,14 @@ export function fieldsFrom(draft: SavedDraft): DraftFields {
     substitution: draft.substitutionAllowed ? 'yes' : 'no',
   };
 }
+
+export function compareDraftRevisions(previous: SavedDraft, current: SavedDraft) {
+  const previousIds = new Set(previous.items.map(({ id }) => id));
+  const currentIds = new Set(current.items.map(({ id }) => id));
+
+  return {
+    added: current.items.filter(({ id }) => !previousIds.has(id)),
+    removed: previous.items.filter(({ id }) => !currentIds.has(id)),
+    substitutionChanged: previous.substitutionAllowed !== current.substitutionAllowed,
+  };
+}

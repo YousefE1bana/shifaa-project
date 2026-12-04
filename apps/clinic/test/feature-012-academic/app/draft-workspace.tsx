@@ -7,6 +7,7 @@ import {
   type DraftFields,
   type FixtureOption,
   type SavedDraft,
+  compareDraftRevisions,
   fieldsFrom,
   saveDraft,
 } from './draft';
@@ -15,6 +16,18 @@ import { ExamplePanel } from './example-panel';
 import styles from './workspace.module.css';
 
 const emptyFields: DraftFields = { caseIds: [], substitution: '' };
+
+function MedicationCodes({ items }: { items: SavedDraft['items'] }) {
+  return (
+    <ul className={styles.codes}>
+      {items.map(({ id, productCode }) => (
+        <li key={id}>
+          <bdi>{productCode}</bdi>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function DraftRevision({ draft, words }: { draft: SavedDraft; words: Copy }) {
   return (
@@ -26,13 +39,7 @@ function DraftRevision({ draft, words }: { draft: SavedDraft; words: Copy }) {
       <div>
         <dt>{words.items}</dt>
         <dd>
-          <ul className={styles.codes}>
-            {draft.items.map(({ id, productCode }) => (
-              <li key={id}>
-                <bdi>{productCode}</bdi>
-              </li>
-            ))}
-          </ul>
+          <MedicationCodes items={draft.items} />
         </dd>
       </div>
       <div>
@@ -40,6 +47,58 @@ function DraftRevision({ draft, words }: { draft: SavedDraft; words: Copy }) {
         <dd>{draft.substitutionAllowed ? words.yes : words.no}</dd>
       </div>
     </dl>
+  );
+}
+
+function RevisionChanges({
+  previous,
+  current,
+  words,
+}: {
+  previous: SavedDraft;
+  current: SavedDraft;
+  words: Copy;
+}) {
+  const { added, removed, substitutionChanged } = compareDraftRevisions(previous, current);
+
+  return (
+    <section className={styles.stack} aria-labelledby="revision-changes-heading">
+      <h4 id="revision-changes-heading">{words.compareRevision}</h4>
+      {added.length || removed.length || substitutionChanged ? (
+        <dl className={styles.summary}>
+          {added.length > 0 && (
+            <div>
+              <dt>{words.addedMedications}</dt>
+              <dd>
+                <MedicationCodes items={added} />
+              </dd>
+            </div>
+          )}
+          {removed.length > 0 && (
+            <div>
+              <dt>{words.removedMedications}</dt>
+              <dd>
+                <MedicationCodes items={removed} />
+              </dd>
+            </div>
+          )}
+          {substitutionChanged && (
+            <>
+              <div>
+                <dt>{words.previousSubstitution}</dt>
+                <dd>{previous.substitutionAllowed ? words.yes : words.no}</dd>
+              </div>
+              <div>
+                <dt>{words.currentSubstitution}</dt>
+                <dd>{current.substitutionAllowed ? words.yes : words.no}</dd>
+              </div>
+            </>
+          )}
+        </dl>
+      ) : (
+        <p>{words.noRevisionChanges}</p>
+      )}
+    </section>
   );
 }
 
@@ -256,7 +315,12 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
               ))}
             </select>
           </div>
-          <DraftRevision draft={selected} words={words} />
+          <div aria-live="polite">
+            <DraftRevision draft={selected} words={words} />
+            {selected.revision !== current.revision && (
+              <RevisionChanges previous={selected} current={current} words={words} />
+            )}
+          </div>
         </section>
       )}
     </section>

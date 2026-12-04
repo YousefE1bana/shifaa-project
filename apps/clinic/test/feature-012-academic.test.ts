@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fieldsFrom, type FixtureOption, saveDraft } from './feature-012-academic/app/draft.ts';
+import {
+  compareDraftRevisions,
+  fieldsFrom,
+  type FixtureOption,
+  saveDraft,
+} from './feature-012-academic/app/draft.ts';
 
 const fixtures = [
   { id: 'SYNTHETIC_CASE_0001', productCode: 'SYNTHETIC_PRODUCT_0001' },
@@ -53,6 +58,21 @@ test('adding and removing medications in a correction preserves earlier versions
   });
   assert.deepEqual(added.draft, { items: fixtures, substitutionAllowed: false, revision: 2 });
   assert.deepEqual(fieldsFrom(created.draft), firstFields);
+});
+
+test('revision comparison shows net additions, removals, and substitution changes', () => {
+  const previous = { items: [fixtures[0]], substitutionAllowed: false, revision: 1 };
+  const current = { items: [fixtures[1]], substitutionAllowed: true, revision: 3 };
+  assert.deepEqual(compareDraftRevisions(previous, current), {
+    added: [fixtures[1]],
+    removed: [fixtures[0]],
+    substitutionChanged: true,
+  });
+  assert.deepEqual(compareDraftRevisions(current, { ...current, revision: 4 }), {
+    added: [],
+    removed: [],
+    substitutionChanged: false,
+  });
 });
 
 test('producer failures and a stale editor cannot produce a saved revision', () => {
