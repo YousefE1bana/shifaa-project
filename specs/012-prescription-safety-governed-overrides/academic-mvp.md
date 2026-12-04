@@ -25,8 +25,9 @@ Reloading or closing the page clears the local draft.
 - Choose one or more approved synthetic medications and an explicit
   substitution value. Save an unsigned draft, add or remove items in a
   correction, and inspect earlier revisions.
-- Load a newer fixture revision during a correction. Try saving the stale
-  edit, then discard it and view the current revision. Use the producer
+- Load a newer fixture revision during a correction. Compare the unsaved
+  edit with the current saved draft, including empty selections. Try saving
+  the stale edit, then discard it and view the current revision. Use the producer
   failure control to see creation and correction fail without adding history.
 - View unavailable, partial, stale, missing and verified-empty source examples
   and the separate check-result producer failure. The assessment remains

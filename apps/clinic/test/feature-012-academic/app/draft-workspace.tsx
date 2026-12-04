@@ -29,24 +29,82 @@ function MedicationCodes({ items }: { items: SavedDraft['items'] }) {
   );
 }
 
-function DraftRevision({ draft, words }: { draft: SavedDraft; words: Copy }) {
+function DraftSummary({
+  items,
+  substitutionAllowed,
+  revision,
+  words,
+  revisionLabel = words.revision,
+}: {
+  items: SavedDraft['items'];
+  substitutionAllowed: boolean | null;
+  revision: number;
+  words: Copy;
+  revisionLabel?: string;
+}) {
+  const substitutionLabel =
+    substitutionAllowed === null
+      ? words.substitutionNotSelected
+      : substitutionAllowed
+        ? words.yes
+        : words.no;
+
   return (
     <dl className={styles.summary}>
       <div>
-        <dt>{words.revision}</dt>
-        <dd>{draft.revision}</dd>
+        <dt>{revisionLabel}</dt>
+        <dd>
+          <bdi>{revision}</bdi>
+        </dd>
       </div>
       <div>
         <dt>{words.items}</dt>
         <dd>
-          <MedicationCodes items={draft.items} />
+          {items.length > 0 ? <MedicationCodes items={items} /> : words.noMedicationsSelected}
         </dd>
       </div>
       <div>
         <dt>{words.substitution}</dt>
-        <dd>{draft.substitutionAllowed ? words.yes : words.no}</dd>
+        <dd>{substitutionLabel}</dd>
       </div>
     </dl>
+  );
+}
+
+function StaleCorrection({
+  fields,
+  fixtures,
+  base,
+  current,
+  words,
+}: {
+  fields: DraftFields;
+  fixtures: FixtureOption[];
+  base: number;
+  current: SavedDraft;
+  words: Copy;
+}) {
+  const items = fixtures.filter(({ id }) => fields.caseIds.includes(id));
+  const substitutionAllowed = fields.substitution === '' ? null : fields.substitution === 'yes';
+
+  return (
+    <section className={styles.stack} aria-labelledby="stale-correction-heading">
+      <h3 id="stale-correction-heading">{words.staleCorrectionComparison}</h3>
+      <section aria-labelledby="unsaved-correction-heading">
+        <h4 id="unsaved-correction-heading">{words.unsavedCorrection}</h4>
+        <DraftSummary
+          items={items}
+          substitutionAllowed={substitutionAllowed}
+          revision={base}
+          words={words}
+          revisionLabel={words.editingRevision}
+        />
+      </section>
+      <section aria-labelledby="current-saved-draft-heading">
+        <h4 id="current-saved-draft-heading">{words.currentSavedDraft}</h4>
+        <DraftSummary {...current} words={words} />
+      </section>
+    </section>
   );
 }
 
@@ -171,6 +229,7 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
       substitutionAllowed: !current.substitutionAllowed,
     };
     setHistory([snapshot, ...history]);
+    setError(null);
     setFeedback('sampleAdvanced');
   }
 
@@ -285,11 +344,20 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
               </button>
             )}
           </div>
+          {current && isStale && (
+            <StaleCorrection
+              fields={fields}
+              fixtures={fixtures}
+              base={base}
+              current={current}
+              words={words}
+            />
+          )}
         </form>
       ) : (
         current && (
           <div className={styles.stack}>
-            <DraftRevision draft={current} words={words} />
+            <DraftSummary {...current} words={words} />
             <div className={styles.actions}>
               <button ref={correction} type="button" onClick={startCorrection}>
                 {words.correct}
@@ -316,7 +384,7 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
             </select>
           </div>
           <div aria-live="polite">
-            <DraftRevision draft={selected} words={words} />
+            <DraftSummary {...selected} words={words} />
             {selected.revision !== current.revision && (
               <RevisionChanges previous={selected} current={current} words={words} />
             )}
