@@ -1,5 +1,47 @@
-Isolated candidate wiring. Adoption also places the sibling authority-writer-transactions.ts in services/api/src/adapters/postgres/ under protected integration.
+Isolated candidate wiring. Adoption also places authority-writer-transactions.ts in the Postgres adapter and bound-enrollment.ts in the identity-continuity module. Protected integration is required.
 
+diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/api/src/adapters/postgres/idempotency-store.ts
+--- a/services/api/src/adapters/postgres/idempotency-store.ts
++++ b/services/api/src/adapters/postgres/idempotency-store.ts
+@@ -8,7 +8,15 @@
+   type IdempotencyStore,
+   type StoredHttpResult,
+ } from '../../platform/idempotency.js';
++import type { TransactionSql } from 'postgres';
++
+ import { PostgresIdentityRepository } from './identity-repository.js';
++
++const GUARDED_PREPARED_ROUTES: ReadonlySet<string> = new Set([
++  '/v1/auth/recovery/:caseId/complete',
++  '/v1/auth/register',
++  '/v1/auth/mfa/enroll/verify',
++]);
+
+ interface ProtectedEnvelope {
+   encoding: 'aes-256-gcm-v1';
+@@ -254,7 +262,7 @@
+     requestHash: string,
+     prepared: P,
+   ): Promise<StoredHttpResult<T>> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    const commit = async (sql: TransactionSql): Promise<StoredHttpResult<T>> => {
+       await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
+       const [record] = await sql<
+         IdempotencyRow[]
+@@ -269,7 +277,12 @@
+         await sql`update platform.idempotency_records set state='completed',resource_type=null,response_status=${result.status},response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now() where id=${record.id}::uuid returning id`;
+       if (completed.length !== 1) throw new Error('Prepared idempotency reservation was lost.');
+       return result;
+-    });
++    };
++    // Native preparation and its sealed checkpoint have already finished.
++    // The final receipt must be locked only after rank-zero admission.
++    if (scope.method === 'POST' && GUARDED_PREPARED_ROUTES.has(scope.route))
++      return this.repository.withAuthorityWriterTransaction(commit);
++    return this.repository.withRawTransaction(commit);
+   }
+
+   private async removeReservation(scope: PersistedIdempotencyScope): Promise<void> {
 diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/services/api/src/adapters/postgres/identity-repository.ts
 --- a/services/api/src/adapters/postgres/identity-repository.ts
 +++ b/services/api/src/adapters/postgres/identity-repository.ts
@@ -8,7 +50,7 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
  } from '../../modules/identity-onboarding/ports.js';
 
 +import { retainSourceWriter } from './feature-012-source-fence.js';
-+import { AuthorityWriterTransactions } from './recovery-writer-transactions.js';
++import { AuthorityWriterTransactions } from './authority-writer-transactions.js';
 +
  type TxState = { sql: TransactionSql; context?: RepositoryContext };
 
@@ -59,7 +101,51 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
 diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b/services/api/src/adapters/postgres/identity-continuity-service.ts
 --- a/services/api/src/adapters/postgres/identity-continuity-service.ts
 +++ b/services/api/src/adapters/postgres/identity-continuity-service.ts
-@@ -370,6 +370,7 @@
+@@ -7,6 +7,7 @@
+   ContinuityRepository,
+   ContinuityRestriction,
+   PendingEnrollmentMarker,
++  PreparedMfaEnrollment,
+   FactorRemovalMarker,
+   RefreshRotationMarker,
+   RecoveryResumeMarker,
+@@ -254,9 +255,13 @@
+               expiresAt: String(row.response_body.expiresAt ?? ''),
+             },
+             new Date(0),
+-          ) as { enrollmentId?: unknown };
++          ) as { enrollmentId?: unknown; prepared?: PreparedMfaEnrollment };
+           if (typeof envelope.enrollmentId !== 'string') return undefined;
+-          return { enrollmentId: envelope.enrollmentId, expiresAtMs: Date.parse(row.expires_at) };
++          return {
++            enrollmentId: envelope.enrollmentId,
++            expiresAtMs: Date.parse(row.expires_at),
++            ...(envelope.prepared === undefined ? {} : { prepared: envelope.prepared }),
++          };
+         } catch {
+           return undefined;
+         }
+@@ -270,6 +275,7 @@
+     markerKey: string;
+     enrollmentId: string;
+     expiresAt: string;
++    prepared?: PreparedMfaEnrollment;
+   }): Promise<void> {
+     await this.repository.withRawTransaction(async (sql) => {
+       const scope = persistedIdempotencyScope(input.markerKey, input.enrollmentId);
+@@ -282,7 +288,10 @@
+           where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash}
+             and route_template=${PENDING_MARKER_ROUTE}`;
+         const sealed = this.cipher.seal(
+-          { enrollmentId: input.enrollmentId },
++          {
++            enrollmentId: input.enrollmentId,
++            ...(input.prepared === undefined ? {} : { prepared: input.prepared }),
++          },
+           new Date(input.expiresAt),
+         );
+         const sealedJson = sealed as unknown as Record<string, string>;
+@@ -370,6 +379,7 @@
      occurredAt: string;
    }): Promise<void> {
      await this.repository.withRawTransaction(async (sql) => {
@@ -67,7 +153,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        const [mapping] = await sql<{ person_id: string | null }[]>`
          select platform.resolve_person_id(${input.subjectId}::uuid)::text person_id`;
        if (!mapping?.person_id)
-@@ -742,7 +743,7 @@
+@@ -742,7 +752,7 @@
      caseId: string;
      personId: string;
    }): Promise<void> {
@@ -76,7 +162,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        await sql`
          select set_config('shifaa.person_id',${input.personId},true),
                 set_config('shifaa.actor_role','PAT',true),
-@@ -774,6 +775,7 @@
+@@ -774,6 +784,7 @@
      occurredAt: string;
    }): Promise<void> {
      await this.repository.withRawTransaction(async (sql) => {
@@ -84,44 +170,316 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        await sql`
          select set_config('shifaa.person_id',${input.personId},true),
                 set_config('shifaa.actor_role','PAT',true),
-diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/api/src/adapters/postgres/idempotency-store.ts
---- a/services/api/src/adapters/postgres/idempotency-store.ts
-+++ b/services/api/src/adapters/postgres/idempotency-store.ts
-@@ -8,7 +8,14 @@
-   type IdempotencyStore,
-   type StoredHttpResult,
- } from '../../platform/idempotency.js';
-+import type { TransactionSql } from 'postgres';
-+
- import { PostgresIdentityRepository } from './identity-repository.js';
-+
-+const GUARDED_PREPARED_ROUTES: ReadonlySet<string> = new Set([
-+  '/v1/auth/recovery/:caseId/complete',
-+  '/v1/auth/register',
-+]);
+diff --git a/services/api/src/modules/identity-continuity/types.ts b/services/api/src/modules/identity-continuity/types.ts
+--- a/services/api/src/modules/identity-continuity/types.ts
++++ b/services/api/src/modules/identity-continuity/types.ts
+@@ -20,6 +20,9 @@
+ } from '@shifaa/contracts/identity-continuity';
+ import type { NativeSessionProjection } from '@shifaa/auth';
 
- interface ProtectedEnvelope {
-   encoding: 'aes-256-gcm-v1';
-@@ -254,7 +261,7 @@
-     requestHash: string,
-     prepared: P,
-   ): Promise<StoredHttpResult<T>> {
--    return this.repository.withRawTransaction(async (sql) => {
-+    const commit = async (sql: TransactionSql): Promise<StoredHttpResult<T>> => {
-       await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
-       const [record] = await sql<
-         IdempotencyRow[]
-@@ -269,7 +276,12 @@
-         await sql`update platform.idempotency_records set state='completed',resource_type=null,response_status=${result.status},response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now() where id=${record.id}::uuid returning id`;
-       if (completed.length !== 1) throw new Error('Prepared idempotency reservation was lost.');
-       return result;
++import type { EnrollmentMarker, PreparedEnrollment } from './bound-enrollment.js';
++
++export type PreparedMfaEnrollment = PreparedEnrollment<FactorResult>;
+ export type ContinuityRestriction = 'mfa_enrollment_only' | 'recovery_expired' | null;
+
+ export const guardianshipReviewPurpose = 'guardianship_review' as const;
+@@ -124,10 +127,7 @@
+   expiresAt: string;
+ }
+
+-export interface PendingEnrollmentMarker {
+-  enrollmentId: string;
+-  expiresAtMs: number;
+-}
++export type PendingEnrollmentMarker = EnrollmentMarker<FactorResult>;
+
+ export interface ContinuityRepository {
+   isNativeSessionCurrent(sessionId: string, subjectId: string, claimedAal: 1 | 2): Promise<boolean>;
+@@ -166,6 +166,7 @@
+     markerKey: string;
+     enrollmentId: string;
+     expiresAt: string;
++    prepared?: PreparedMfaEnrollment;
+   }): Promise<void>;
+   consumePendingEnrollmentMarker(input: { markerKey: string }): Promise<void>;
+   completeRestrictedEnrollmentCase(input: {
+@@ -246,6 +247,15 @@
+     context: ContinuityRequestContext,
+     body: VerifyEnrollmentRequest,
+   ): Promise<FactorResult>;
++  prepareMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
++  ): Promise<PreparedMfaEnrollment>;
++  commitMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
++    prepared: PreparedMfaEnrollment,
++  ): Promise<FactorResult>;
+   removeMfaFactor(
+     context: ContinuityRequestContext,
+     factorId: string,
+diff --git a/services/api/src/routes/identity-continuity.ts b/services/api/src/routes/identity-continuity.ts
+--- a/services/api/src/routes/identity-continuity.ts
++++ b/services/api/src/routes/identity-continuity.ts
+@@ -314,10 +314,11 @@
+         route: request.routeOptions.url ?? request.url,
+         key: idempotencyKey(request),
+         body: request.body,
+-        work: async () => ({
++        prepare: () => dependencies.service.prepareMfaEnrollment(context, body),
++        work: async (prepared) => ({
+           status: 200,
+           headers: responseHeaders(request),
+-          body: await dependencies.service.verifyMfaEnrollment(context, body),
++          body: await dependencies.service.commitMfaEnrollment(context, body, prepared),
+         }),
+       });
+       const response = { ...stored.body, session: { ...stored.body.session } };
+diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/api/src/modules/identity-continuity/service.ts
+--- a/services/api/src/modules/identity-continuity/service.ts
++++ b/services/api/src/modules/identity-continuity/service.ts
+@@ -5,6 +5,7 @@
+   RefreshRequest,
+   RemoveFactorRequest,
+   CompleteRecoveryResult,
++  FactorResult,
+   StartRecoveryRequest,
+   TransitionRequest,
+   VerifyEnrollmentRequest,
+@@ -20,12 +21,14 @@
+
+ import { ApiPolicyError } from '../identity-onboarding/errors.js';
+ import { constantTimeMatch, hmacDigest, HmacRateLimiter, scopedPrincipal } from './security.js';
++import { prepareEnrollment, commitEnrollment } from './bound-enrollment.js';
+ import { guardianshipReviewPurpose } from './types.js';
+ import type {
+   ContinuityRepository,
+   ContinuityRequestContext,
+   IdentityContinuityServicePort,
+   PreparedRecoveryOperation,
++  PreparedMfaEnrollment,
+   PreparedLogout,
+   FactorRemovalMarker,
+   RefreshRotationMarker,
+@@ -68,6 +71,12 @@
+     return this.unavailable();
+   }
+   public async verifyMfaEnrollment(): Promise<never> {
++    return this.unavailable();
++  }
++  public async prepareMfaEnrollment(): Promise<never> {
++    return this.unavailable();
++  }
++  public async commitMfaEnrollment(): Promise<never> {
+     return this.unavailable();
+   }
+   public async removeMfaFactor(): Promise<never> {
+@@ -292,62 +301,129 @@
+     context: ContinuityRequestContext,
+     body: VerifyEnrollmentRequest,
+   ) {
+-    const { accessToken, claims } = await this.currentActor(context, 'verifyMfaEnrollment');
+-    return this.dependencies.repository.withSerializedFactorState(claims.subjectId, () =>
+-      this.verifyMfaEnrollmentSerialized(context, body, accessToken, claims),
+-    );
+-  }
+-
+-  private async verifyMfaEnrollmentSerialized(
++    const prepared = await this.prepareMfaEnrollment(context, body);
++    return this.commitMfaEnrollment(context, body, prepared);
++  }
++
++  private enrollmentBinding(context: ContinuityRequestContext, body: VerifyEnrollmentRequest) {
++    if (!context.accessToken)
++      throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
++    return scopedPrincipal(
++      'mfa-enrollment-preparation',
++      JSON.stringify([context.accessToken, context.idempotencyKey, body.enrollmentId, body.code]),
++      this.dependencies.hmacKey,
++    );
++  }
++
++  private enrollmentDenied(reason: 'unavailable' | 'expired' | 'changed' | 'session'): never {
++    if (reason === 'expired')
++      throw new ApiPolicyError(
++        'factor-enrollment-pending', 410, 'The setup window expired. Start a new setup.',
++      );
++    if (reason === 'session')
++      throw new ApiPolicyError('session-revoked', 401, 'The session is not current.');
++    if (reason === 'changed')
++      throw new ApiPolicyError('idempotency-conflict', 409, 'Use the original enrollment request.');
++    throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
++  }
++
++  public async prepareMfaEnrollment(
+     context: ContinuityRequestContext,
+     body: VerifyEnrollmentRequest,
+-    accessToken: string,
+-    claims: VerifiedContinuitySession,
+-  ) {
+-    const marker = await this.dependencies.repository.findPendingEnrollmentMarker({
+-      markerKey: this.pendingMarkerKey(claims.subjectId),
+-      liveOnly: false,
 -    });
-+    };
-+    // Native preparation and its sealed checkpoint have already finished.
-+    // The final receipt must be locked only after rank-zero admission.
-+    if (scope.method === 'POST' && GUARDED_PREPARED_ROUTES.has(scope.route))
-+      return this.repository.withAuthorityWriterTransaction(commit);
-+    return this.repository.withRawTransaction(commit);
+-    if (!marker || marker.enrollmentId !== body.enrollmentId)
+-      throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
+-    if (this.dependencies.now().getTime() >= marker.expiresAtMs)
+-      throw new ApiPolicyError(
+-        'factor-enrollment-pending',
+-        410,
+-        'The setup window expired. Start a new setup.',
+-      );
+-    const verification = await this.dependencies.auth.verifyTotp(
+-      accessToken,
+-      body.enrollmentId,
+-      body.code,
+-    );
+-    await this.dependencies.repository.consumePendingEnrollmentMarker({
+-      markerKey: this.pendingMarkerKey(claims.subjectId),
+-    });
+-    await this.completeRestrictedEnrollmentWhenBound(context, claims);
+-    const recipientPersonId = await this.requirePersonForActor(claims);
+-    const occurredAt = this.dependencies.now().toISOString();
+-    await this.dependencies.repository.appendFactorChangedEvidence({
+-      event: {
+-        aggregateId: verification.factor.id,
+-        aggregateVersion: 1,
+-        eventType: 'identity.factor.changed',
+-        payload: { recipientPersonId, support_action: 'verified', action_time: occurredAt },
+-      },
+-      audit: {
+-        actorPersonId: recipientPersonId,
+-        requestId: context.requestId,
+-        action: 'identity.factor.verified',
+-        outcome: 'succeeded',
+-        occurredAt,
+-        metadata: { aal: 'aal2' },
+-      },
+-    });
+-    return {
+-      factor: verification.factor,
+-      assurance: 'aal2' as const,
+-      session: { ...verification.session, restriction: null },
+-    };
++  ): Promise<PreparedMfaEnrollment> {
++    const requestBinding = this.enrollmentBinding(context, body);
++    const accessToken = context.accessToken!;
++    const { auth, repository, now } = this.dependencies;
++    const claims = await auth.verifyAccessToken(accessToken);
++    if (!claims || now().getTime() >= claims.expiresAt * 1_000)
++      this.enrollmentDenied('session');
++    const markerKey = this.pendingMarkerKey(claims.subjectId);
++    return repository.withSerializedFactorState(claims.subjectId, () =>
++      prepareEnrollment<FactorResult>({
++        load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
++        now: () => now().getTime(),
++        deny: (reason) => this.enrollmentDenied(reason),
++        save: (marker) => repository.savePendingEnrollmentMarker({
++          markerKey,
++          enrollmentId: marker.enrollmentId,
++          expiresAt: new Date(marker.expiresAtMs).toISOString(),
++          ...(marker.prepared ? { prepared: marker.prepared } : {}),
++        }),
++        verify: async () => {
++          if (!await repository.isNativeSessionCurrent(claims.sessionId, claims.subjectId, claims.aal))
++            this.enrollmentDenied('session');
++          const restriction = await repository.restrictionForSession(claims.sessionId, claims.subjectId);
++          if (restriction === 'recovery_expired') this.enrollmentDenied('session');
++          const personId = await this.requirePersonForActor(claims);
++          const verification = await auth.verifyTotp(accessToken, body.enrollmentId, body.code);
++          const elevated = await auth.verifyAccessToken(verification.session.accessToken);
++          if (
++            !elevated || elevated.subjectId !== claims.subjectId ||
++            elevated.sessionId !== claims.sessionId || elevated.aal !== 2 ||
++            verification.session.sessionId !== claims.sessionId ||
++            verification.session.assurance !== 'aal2' || verification.factor.id !== body.enrollmentId
++          ) this.enrollmentDenied('session');
++          return {
++            subjectId: claims.subjectId,
++            personId,
++            sessionId: claims.sessionId,
++            restriction,
++            tokenExpiresAt: elevated.expiresAt,
++            result: {
++              factor: verification.factor,
++              assurance: 'aal2',
++              session: { ...verification.session, restriction: null },
++            },
++          };
++        },
++      }, body.enrollmentId, requestBinding),
++    );
++  }
++
++  public async commitMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
++    prepared: PreparedMfaEnrollment,
++  ): Promise<FactorResult> {
++    const requestBinding = this.enrollmentBinding(context, body);
++    const { repository, now } = this.dependencies;
++    const markerKey = this.pendingMarkerKey(prepared.subjectId);
++    return repository.withSerializedFactorState(prepared.subjectId, () =>
++      commitEnrollment({
++        load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
++        now: () => now().getTime(),
++        deny: (reason) => this.enrollmentDenied(reason),
++        current: async (bound) =>
++          await repository.isNativeSessionCurrent(bound.sessionId, bound.subjectId, 2) &&
++          await repository.resolveSubjectPerson(bound.subjectId) === bound.personId &&
++          await repository.restrictionForSession(bound.sessionId, bound.subjectId) === bound.restriction,
++        apply: async (bound) => {
++          const occurredAt = now().toISOString();
++          if (bound.restriction === 'mfa_enrollment_only') {
++            await repository.completeRestrictedEnrollmentCase({
++              sessionId: bound.sessionId, subjectId: bound.subjectId,
++              requestId: context.requestId, occurredAt,
++            });
++          }
++          await repository.consumePendingEnrollmentMarker({ markerKey });
++          await repository.appendFactorChangedEvidence({
++            event: {
++              aggregateId: bound.result.factor.id,
++              aggregateVersion: 1,
++              eventType: 'identity.factor.changed',
++              payload: {
++                recipientPersonId: bound.personId, support_action: 'verified', action_time: occurredAt,
++              },
++            },
++            audit: {
++              actorPersonId: bound.personId, requestId: context.requestId,
++              action: 'identity.factor.verified', outcome: 'succeeded', occurredAt,
++              metadata: { aal: 'aal2' },
++            },
++          });
++        },
++      }, prepared, requestBinding),
++    );
    }
 
-   private async removeReservation(scope: PersistedIdempotencyScope): Promise<void> {
+   public async removeMfaFactor(
+@@ -856,23 +932,6 @@
+     }
+   }
+
+-  private async completeRestrictedEnrollmentWhenBound(
+-    context: ContinuityRequestContext,
+-    claims: VerifiedContinuitySession,
+-  ): Promise<void> {
+-    const restriction = await this.dependencies.repository.restrictionForSession(
+-      claims.sessionId,
+-      claims.subjectId,
+-    );
+-    if (restriction !== 'mfa_enrollment_only') return;
+-    await this.dependencies.repository.completeRestrictedEnrollmentCase({
+-      sessionId: claims.sessionId,
+-      subjectId: claims.subjectId,
+-      requestId: context.requestId,
+-      occurredAt: this.dependencies.now().toISOString(),
+-    });
+-  }
+-
+   private async requirePersonForActor(claims: VerifiedContinuitySession): Promise<string> {
+     const personId = await this.dependencies.repository.resolveSubjectPerson(claims.subjectId);
+     if (!personId)

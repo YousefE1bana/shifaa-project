@@ -232,13 +232,17 @@ test('registration requires an existing exclusive fence before the unchanged ide
   assert.doesNotMatch(candidate, /FOR UPDATE|f012_(?:read|advance)_generation_v1/);
 });
 
-test('prepared writer composition covers only recovery completion and registration', () => {
+test('prepared writer composition covers the three enrolled Core API routes', () => {
   const patch = readFileSync(
     new URL('./core-api-writer-composition.patch', import.meta.url),
     'utf8',
   );
   const routes = patch.match(/^\+\s+'(\/v1\/[^']+)',?$/gm);
-  assert.deepEqual(routes, ["+  '/v1/auth/recovery/:caseId/complete',", "+  '/v1/auth/register',"]);
+  assert.deepEqual(routes, [
+    "+  '/v1/auth/recovery/:caseId/complete',",
+    "+  '/v1/auth/register',",
+    "+  '/v1/auth/mfa/enroll/verify',",
+  ]);
   assert.match(patch, /scope\.method === 'POST' && GUARDED_PREPARED_ROUTES\.has\(scope\.route\)/);
   assert.match(patch, /withAuthorityWriterTransaction\(commit\)/);
   assert.match(patch, /this\.scope\.getStore\(\).*must start at rank zero/);
