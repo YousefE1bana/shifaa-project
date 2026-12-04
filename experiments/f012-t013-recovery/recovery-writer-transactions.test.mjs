@@ -221,10 +221,10 @@ test('registration requires an existing exclusive fence before the unchanged ide
   );
   const start = 'CREATE OR REPLACE FUNCTION platform.register_identity_onboarding(';
   const block = (text) => text.slice(text.indexOf(start)).split('\n$$;')[0].replaceAll('\r', '');
-  const guard = '  PERFORM platform.f012_require_registration_admission_v1();\n';
+  const guard = '  PERFORM platform.f012_require_online_writer_admission_v1();\n';
   assert.match(
     block(candidate),
-    /BEGIN\n  PERFORM platform\.f012_require_registration_admission_v1\(\);\n  INSERT INTO identity\.people/,
+    /BEGIN\n  PERFORM platform\.f012_require_online_writer_admission_v1\(\);\n  INSERT INTO identity\.people/,
   );
   assert.equal(block(candidate).replace(guard, ''), block(previous));
   assert.match(candidate, /session_user <> 'shifaa_api'/);
@@ -243,7 +243,7 @@ test('prepared writer composition covers the three enrolled Core API routes', ()
     "+  '/v1/auth/register',",
     "+  '/v1/auth/mfa/enroll/verify',",
   ]);
-  assert.match(patch, /scope\.method === 'POST' && GUARDED_PREPARED_ROUTES\.has\(scope\.route\)/);
+  assert.match(patch, /scope\.method === 'POST' && GUARDED_PREPARED_ROUTES\.has\(scope\.routeTemplate\)/);
   assert.match(patch, /withAuthorityWriterTransaction\(commit\)/);
   assert.match(patch, /this\.scope\.getStore\(\).*must start at rank zero/);
 });
