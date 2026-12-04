@@ -458,7 +458,7 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
      this.sql = postgres(databaseUrl, {
        max: 20,
        idle_timeout: 20,
-@@ -65,3 +79,24 @@
+@@ -65,3 +79,26 @@
    }
 
 +  public withAuthorityWriterTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
@@ -482,8 +482,10 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
 +      await sql`select set_config('statement_timeout','10000',true),set_config('lock_timeout','5000',true)`;
 +      return work(sql);
 +    });
++  }
++
    public async withSessionAdvisoryLock<T>(lockKey: string, work: () => Promise<T>): Promise<T> {
-@@ -266,7 +301,9 @@
+@@ -266,7 +303,9 @@
      return rows.map((r: any) => this.consentRecord(r));
    }
    public async appendConsent(record: ConsentRecord): Promise<void> {
