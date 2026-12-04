@@ -1027,3 +1027,70 @@ diff --git a/services/api/test/identity-continuity.integration.test.ts b/service
    public removeMfaFactor() {
      return this.invoked({
        removedFactorId: ids.factor,
+diff --git a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
+--- a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
++++ b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
+@@ -23,7 +23,7 @@
+ function fakeRepository(response: unknown) {
+   const calls: unknown[][] = [];
+   const statements: string[] = [];
+-  let transactionCount = 0;
++  const transactions: Array<'ordinary' | 'authority'> = [];
+   const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+     calls.push(values);
+     statements.push(strings.join(''));
+@@ -33,12 +33,16 @@
+   return {
+     calls,
+     statements,
+-    get transactionCount() {
+-      return transactionCount;
+-    },
++    transactions,
+     repository: {
+-      withRawTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
+-        transactionCount += 1;
++      withRawTransaction: <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
++        transactions.push('ordinary');
++        return work(sql);
++      },
++      withAuthorityWriterTransaction: <T>(
++        work: (sql: TransactionSql) => Promise<T>,
++      ): Promise<T> => {
++        transactions.push('authority');
+         return work(sql);
+       },
+     },
+@@ -122,6 +126,7 @@
+       ),
+     ).rejects.toThrow('invalid response DTO');
+
++    expect(fake.transactions).toEqual(['authority']);
+     expect(fake.statements.at(-1)).toContain('clinical.reschedule_appointment_v1');
+     expect(fake.statements.at(-1)).not.toContain(reason);
+     expect(fake.calls.at(-1)?.at(-1)).toBe(reason);
+@@ -141,7 +146,7 @@
+         adapter.getQueue(actor, filter, { cursor: 'not-a-cursor', limit: 1 }),
+       ),
+     ).rejects.toThrow('Invalid queue cursor');
+-    expect(fake.transactionCount).toBe(0);
++    expect(fake.transactions).toEqual([]);
+   });
+
+   it('binds the complete discovery key and queue tuple when following cursors', async () => {
+@@ -194,6 +199,7 @@
+     const first = await adapter.searchDoctors(null, { near: '30,31' }, { limit: 1 });
+     expect(first.nextCursor).toEqual(expect.any(String));
+     await adapter.searchDoctors(null, { near: '30,31' }, { cursor: first.nextCursor!, limit: 1 });
++    expect(fake.transactions).toEqual(['ordinary', 'ordinary']);
+     const searchCall = fake.calls.at(-1)!;
+     expect(searchCall.slice(6, 9)).toEqual([10, filter.doctorId, filter.facilityId]);
+
+@@ -232,6 +238,7 @@
+     const firstQueue = await queueAdapter.getQueue(actor, filter, { limit: 1 });
+     expect(firstQueue.nextCursor).toEqual(expect.any(String));
+     await queueAdapter.getQueue(actor, filter, { cursor: firstQueue.nextCursor!, limit: 1 });
++    expect(queueFake.transactions).toEqual(['ordinary', 'ordinary']);
+     const queueCall = queueFake.calls.at(-1)!;
+     expect(queueCall.slice(3, 9)).toEqual([0, 1, 1, queue.entries[0]!.id, 3, 2]);
+   });
