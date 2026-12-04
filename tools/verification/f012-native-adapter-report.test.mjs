@@ -126,3 +126,38 @@ test('fails closed when the report is absent, belongs to another file or the run
   report.testResults[0].name = '/fixture/unrelated.test.ts';
   assert.equal(summary(report).status, 'FAIL');
 });
+
+test('keeps missing, unexecuted and skipped cases separate from execution', () => {
+  const result = summary(fixture(['skipped', 'todo']));
+  assert.deepEqual(result.requiredCaseCounts, {
+    PASS: 0,
+    FAIL: 0,
+    SKIPPED: 1,
+    UNEXECUTED: 1,
+    MISSING: 1,
+  });
+  assert.equal(result.hostedCounts.executed, 0);
+});
+
+test('fails closed on malformed rows and duplicated ordinary execution records', () => {
+  const malformed = fixture(['passed', 'passed', 'passed']);
+  malformed.testResults[0].assertionResults[0] = { status: 'passed' };
+  const duplicate = fixture(['passed', 'passed', 'passed']);
+  const rows = duplicate.testResults[0].assertionResults;
+  rows[1] = { ...rows[0] };
+  for (const report of [malformed, duplicate]) {
+    const result = summary(report);
+    assert.equal(result.status, 'FAIL');
+    assert.ok(result.reportDiagnostics.includes('INVALID_OR_DUPLICATE_CASE_IDENTITY'));
+  }
+});
+
+test('a floating revision or nested suite with the same display name cannot attest the hosted run', () => {
+  const report = fixture(['passed', 'passed', 'passed']);
+  assert.equal(
+    summarizeHostedNativeAdapter(report, { revision: 'main', pullRequestHead, exitCode: 0 }).status,
+    'FAIL',
+  );
+  report.testResults[0].assertionResults[9].ancestorTitles.unshift('Other suite');
+  assert.equal(summary(report).requiredCases[2].outcome, 'MISSING');
+});
