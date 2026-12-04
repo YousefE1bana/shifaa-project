@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "candidate": "SHIFAA-ADAS/1.1.0",
+  "baselineCommit": "fad5d08950296316044bc2b888693429c9980594",
+  "files": [
+    {
+      "path": "docs/governance/adas-v1/f012-foundation-codex-review-supplement.md",
+      "bytes": 4737,
+      "sha256": "a01f44da324d7a2db95d48c0834c10bae667c03e8b64d38001887adacf29fd47"
+    }
+  ]
+}
