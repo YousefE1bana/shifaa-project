@@ -81,7 +81,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     if (this.guardedScope.getStore()) {
       throw new Error('Native authority transaction scope cannot be reentered.');
     }
-    return this.repository.withRawTransaction(async (tx) => {
+    return this.repository.withExistingRawTransaction(async (tx) => {
       const scope: { tx: TransactionSql | undefined } = { tx };
       try {
         return await this.guardedScope.run(scope, () => work(tx));
@@ -107,18 +107,25 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
   ): Promise<void> {
     assertNativeAuthorityProfile(context, profile);
     this.assertActiveTransaction(tx);
-    await tx`
-      select platform.f012_retain_native_authority_v1(
-        ${context.deploymentId}::uuid, ${context.admissionEpoch}::uuid, ${context.instanceId}::uuid,
-        ${context.subjectId}::uuid, ${context.sessionId}::uuid, ${context.personId}::uuid,
-        ${context.aal}::integer, ${context.expiresAt}::bigint, ${context.totpAt}::bigint,
-        ${profile}::text, ${context.action}::text, ${context.facilityId}::uuid,
-        ${context.purpose}::text, ${context.caseId}::uuid
-      )`;
+    await this.repository.withExistingRawTransaction(async (active) => {
+      if (active !== tx) {
+        throw new Error('Native authority requires the active repository transaction.');
+      }
+      await tx`
+        select platform.f012_retain_native_authority_v1(
+          ${context.deploymentId}::uuid, ${context.admissionEpoch}::uuid, ${context.instanceId}::uuid,
+          ${context.subjectId}::uuid, ${context.sessionId}::uuid, ${context.personId}::uuid,
+          ${context.aal}::integer, ${context.expiresAt}::bigint, ${context.totpAt}::bigint,
+          ${profile}::text, ${context.action}::text, ${context.facilityId}::uuid,
+          ${context.purpose}::text, ${context.caseId}::uuid
+        )`;
+    });
     this.assertActiveTransaction(tx);
-    if (await this.readRestriction(tx, context.personId, context.sessionId)) {
-      throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
-    }
+    await this.repository.withExistingRawTransaction(async () => {
+      if (await this.readRestriction(tx, context.personId, context.sessionId)) {
+        throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
+      }
+    });
   }
 
   public async restrictionForSession(

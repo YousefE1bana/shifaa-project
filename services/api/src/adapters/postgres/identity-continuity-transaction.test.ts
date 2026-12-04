@@ -56,6 +56,55 @@ describe('F012 repository transaction lifecycle', () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  it('rejects guarded work without an open repository transaction', async () => {
+    const { service, query } = await setup();
+    const work = vi.fn(async () => undefined);
+
+    await expect(service.withNativeAuthorityTransaction(work)).rejects.toThrow(
+      'Native authority requires the active repository transaction.',
+    );
+    expect(begin).not.toHaveBeenCalled();
+    expect(work).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('rejects starting guarded work from an inherited closed repository scope', async () => {
+    const { repository, service, query } = await setup();
+    const release = Promise.withResolvers<void>();
+    const work = vi.fn(async () => undefined);
+    const deferred = await repository.withRawTransaction(async () => ({
+      result: release.promise.then(() => service.withNativeAuthorityTransaction(work)),
+    }));
+    const rejected = expect(deferred.result).rejects.toThrow(
+      'Native authority requires the active repository transaction.',
+    );
+
+    release.resolve();
+    await rejected;
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(work).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('rejects retention after the owning transaction settles even if its guard callback is pending', async () => {
+    const { repository, service, context, query } = await setup();
+    const release = Promise.withResolvers<void>();
+    const deferred = await repository.withRawTransaction(async () => ({
+      result: service.withNativeAuthorityTransaction(async (tx) => {
+        await release.promise;
+        await service.retain(tx, context, profile);
+      }),
+    }));
+    const rejected = expect(deferred.result).rejects.toThrow(
+      'Native authority requires the active repository transaction.',
+    );
+
+    release.resolve();
+    await rejected;
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it('runs both retention queries on the handle supplied by the active repository', async () => {
     const { repository, service, context, query } = await setup();
 
