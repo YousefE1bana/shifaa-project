@@ -57,14 +57,27 @@ test('validates and corrects an unsigned draft without sending a request', async
   await expect(medicine).toBeFocused();
   await replacement.check();
   await medicine.uncheck();
+  await substitution.selectOption('yes');
   await page.getByRole('button', { name: 'Redisplay example' }).click();
   await expect(replacement).toBeChecked();
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(draft).toContainText('SYNTHETIC_PRODUCT_0002');
   const history = draft.getByRole('region', { name: 'Draft version history' });
   await history.getByLabel('Displayed revision').selectOption('1');
-  await expect(history).toContainText('SYNTHETIC_PRODUCT_0001');
-  await expect(history).not.toContainText('SYNTHETIC_PRODUCT_0002');
+  const changes = history.getByRole('region', { name: 'Changes in the current revision' });
+  await expect(changes).toContainText(/Synthetic medications added\s*SYNTHETIC_PRODUCT_0002/);
+  await expect(changes).toContainText(/Synthetic medications removed\s*SYNTHETIC_PRODUCT_0001/);
+  await expect(changes).toContainText(/Substitution allowed in the displayed revision\s*No/);
+  await expect(changes).toContainText(/Substitution allowed in the current revision\s*Yes/);
+  await page.getByRole('button', { name: 'العربية' }).click();
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+  await expect(page.getByLabel('الإصدار المعروض')).toHaveValue('1');
+  await expect(page.getByRole('region', { name: 'مقارنة بالإصدار الحالي' })).toContainText(
+    /الأدوية الاصطناعية المضافة\s*SYNTHETIC_PRODUCT_0002/,
+  );
+  await page.getByRole('button', { name: 'English' }).click();
+  await history.getByLabel('Displayed revision').selectOption('2');
+  await expect(changes).toHaveCount(0);
   await correct.click();
   await medicine.check();
   await page.getByRole('button', { name: 'Cancel correction' }).click();
