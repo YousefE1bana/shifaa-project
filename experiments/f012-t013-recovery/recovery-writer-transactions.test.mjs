@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { retainSourceWriter } from '../../services/api/src/adapters/postgres/feature-012-source-fence.ts';
-import { RecoveryWriterTransactions } from './recovery-writer-transactions.ts';
+import { AuthorityWriterTransactions } from './authority-writer-transactions.ts';
 
 const admission = Object.freeze({
   deploymentId: '00000000-0000-4000-8000-000000000013',
@@ -38,7 +38,7 @@ function fixture({ lockError } = {}) {
       throw error;
     }
   };
-  const writes = new RecoveryWriterTransactions(beginFresh, (sql) =>
+  const writes = new AuthorityWriterTransactions(beginFresh, (sql) =>
     retainSourceWriter(sql, admission),
   );
   return { writes, trace, committed };
@@ -201,8 +201,45 @@ test('the proposed composition applies to the preserved adapter sources without 
       'core.longpaths=true',
       'apply',
       '--check',
-      'experiments/f012-t013-recovery/f007-recovery-composition.patch',
+      'experiments/f012-t013-recovery/core-api-writer-composition.patch',
     ],
     { cwd: directory },
   );
+});
+
+test('registration requires an existing exclusive fence before the unchanged identity writes', () => {
+  const previous = readFileSync(
+    new URL(
+      '../../supabase/migrations/20260811000100_identity_onboarding_baseline.sql',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const candidate = readFileSync(
+    new URL('./onboarding-participation.sql', import.meta.url),
+    'utf8',
+  );
+  const start = 'CREATE OR REPLACE FUNCTION platform.register_identity_onboarding(';
+  const block = (text) => text.slice(text.indexOf(start)).split('\n$$;')[0].replaceAll('\r', '');
+  const guard = '  PERFORM platform.f012_require_registration_admission_v1();\n';
+  assert.match(
+    block(candidate),
+    /BEGIN\n  PERFORM platform\.f012_require_registration_admission_v1\(\);\n  INSERT INTO identity\.people/,
+  );
+  assert.equal(block(candidate).replace(guard, ''), block(previous));
+  assert.match(candidate, /session_user <> 'shifaa_api'/);
+  assert.match(candidate, /f012_require_retained_admission_v1\(deployment, epoch, true\)/);
+  assert.doesNotMatch(candidate, /FOR UPDATE|f012_(?:read|advance)_generation_v1/);
+});
+
+test('prepared writer composition covers only recovery completion and registration', () => {
+  const patch = readFileSync(
+    new URL('./core-api-writer-composition.patch', import.meta.url),
+    'utf8',
+  );
+  const routes = patch.match(/^\+\s+'(\/v1\/[^']+)',?$/gm);
+  assert.deepEqual(routes, ["+  '/v1/auth/recovery/:caseId/complete',", "+  '/v1/auth/register',"]);
+  assert.match(patch, /scope\.method === 'POST' && GUARDED_PREPARED_ROUTES\.has\(scope\.route\)/);
+  assert.match(patch, /withAuthorityWriterTransaction\(commit\)/);
+  assert.match(patch, /this\.scope\.getStore\(\).*must start at rank zero/);
 });

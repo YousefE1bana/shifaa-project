@@ -1,4 +1,4 @@
-Isolated candidate wiring. Adoption also places the sibling recovery-writer-transactions.ts in services/api/src/adapters/postgres/ under protected integration.
+Isolated candidate wiring. Adoption also places the sibling authority-writer-transactions.ts in services/api/src/adapters/postgres/ under protected integration.
 
 diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/services/api/src/adapters/postgres/identity-repository.ts
 --- a/services/api/src/adapters/postgres/identity-repository.ts
@@ -8,7 +8,7 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
  } from '../../modules/identity-onboarding/ports.js';
 
 +import { retainSourceWriter } from './feature-012-source-fence.js';
-+import { RecoveryWriterTransactions } from './recovery-writer-transactions.js';
++import { AuthorityWriterTransactions } from './recovery-writer-transactions.js';
 +
  type TxState = { sql: TransactionSql; context?: RepositoryContext };
 
@@ -17,17 +17,17 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
    private readonly scope = new AsyncLocalStorage<TxState>();
 
 -  public constructor(databaseUrl: string) {
-+  private readonly recoveryWriters: RecoveryWriterTransactions<TransactionSql>;
++  private readonly authorityWriters: AuthorityWriterTransactions<TransactionSql>;
 +
 +  public constructor(
 +    databaseUrl: string,
-+    recoveryAdmission?: Parameters<typeof retainSourceWriter>[1],
++    writerAdmission?: Parameters<typeof retainSourceWriter>[1],
 +  ) {
-+    this.recoveryWriters = new RecoveryWriterTransactions<TransactionSql>(
-+      (work) => this.withFreshRecoveryTransaction(work),
++    this.authorityWriters = new AuthorityWriterTransactions<TransactionSql>(
++      (work) => this.withFreshAuthorityTransaction(work),
 +      (sql) => {
-+        if (!recoveryAdmission) throw new Error('F012 recovery admission is unavailable');
-+        return retainSourceWriter(sql, recoveryAdmission);
++        if (!writerAdmission) throw new Error('F012 writer admission is unavailable');
++        return retainSourceWriter(sql, writerAdmission);
 +      },
 +    );
      this.sql = postgres(databaseUrl, {
@@ -39,16 +39,16 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
      return this.sql.begin(async (tx) => this.scope.run({ sql: tx }, () => work(tx))) as Promise<T>;
 +  }
 +
-+  public withRecoveryWriterTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
-+    return this.recoveryWriters.run(work);
++  public withAuthorityWriterTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
++    return this.authorityWriters.run(work);
 +  }
 +
-+  public requireRecoveryWriterTransaction(sql: TransactionSql): void {
-+    this.recoveryWriters.requireRetained(sql);
++  public requireAuthorityWriterTransaction(sql: TransactionSql): void {
++    this.authorityWriters.requireRetained(sql);
 +  }
 +
-+  private withFreshRecoveryTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
-+    if (this.scope.getStore()) throw new Error('F012 recovery admission must start at rank zero');
++  private withFreshAuthorityTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
++    if (this.scope.getStore()) throw new Error('F012 writer admission must start at rank zero');
 +    return this.withRawTransaction(async (sql) => {
 +      await sql`select set_config('statement_timeout','10000',true),set_config('lock_timeout','5000',true)`;
 +      return work(sql);
@@ -63,7 +63,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
      occurredAt: string;
    }): Promise<void> {
      await this.repository.withRawTransaction(async (sql) => {
-+      this.repository.requireRecoveryWriterTransaction(sql);
++      this.repository.requireAuthorityWriterTransaction(sql);
        const [mapping] = await sql<{ person_id: string | null }[]>`
          select platform.resolve_person_id(${input.subjectId}::uuid)::text person_id`;
        if (!mapping?.person_id)
@@ -72,7 +72,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
      personId: string;
    }): Promise<void> {
 -    await this.repository.withRawTransaction(async (sql) => {
-+    await this.repository.withRecoveryWriterTransaction(async (sql) => {
++    await this.repository.withAuthorityWriterTransaction(async (sql) => {
        await sql`
          select set_config('shifaa.person_id',${input.personId},true),
                 set_config('shifaa.actor_role','PAT',true),
@@ -80,14 +80,14 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
      occurredAt: string;
    }): Promise<void> {
      await this.repository.withRawTransaction(async (sql) => {
-+      this.repository.requireRecoveryWriterTransaction(sql);
++      this.repository.requireAuthorityWriterTransaction(sql);
        await sql`
          select set_config('shifaa.person_id',${input.personId},true),
                 set_config('shifaa.actor_role','PAT',true),
 diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/api/src/adapters/postgres/idempotency-store.ts
 --- a/services/api/src/adapters/postgres/idempotency-store.ts
 +++ b/services/api/src/adapters/postgres/idempotency-store.ts
-@@ -8,7 +8,11 @@
+@@ -8,7 +8,14 @@
    type IdempotencyStore,
    type StoredHttpResult,
  } from '../../platform/idempotency.js';
@@ -95,11 +95,14 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
 +
  import { PostgresIdentityRepository } from './identity-repository.js';
 +
-+const RECOVERY_COMPLETION_ROUTE = '/v1/auth/recovery/:caseId/complete';
++const GUARDED_PREPARED_ROUTES: ReadonlySet<string> = new Set([
++  '/v1/auth/recovery/:caseId/complete',
++  '/v1/auth/register',
++]);
 
  interface ProtectedEnvelope {
    encoding: 'aes-256-gcm-v1';
-@@ -254,7 +258,7 @@
+@@ -254,7 +261,7 @@
      requestHash: string,
      prepared: P,
    ): Promise<StoredHttpResult<T>> {
@@ -108,7 +111,7 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
        await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
        const [record] = await sql<
          IdempotencyRow[]
-@@ -269,7 +273,12 @@
+@@ -269,7 +276,12 @@
          await sql`update platform.idempotency_records set state='completed',resource_type=null,response_status=${result.status},response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now() where id=${record.id}::uuid returning id`;
        if (completed.length !== 1) throw new Error('Prepared idempotency reservation was lost.');
        return result;
@@ -116,8 +119,8 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
 +    };
 +    // Native preparation and its sealed checkpoint have already finished.
 +    // The final receipt must be locked only after rank-zero admission.
-+    if (scope.method === 'POST' && scope.route === RECOVERY_COMPLETION_ROUTE)
-+      return this.repository.withRecoveryWriterTransaction(commit);
++    if (scope.method === 'POST' && GUARDED_PREPARED_ROUTES.has(scope.route))
++      return this.repository.withAuthorityWriterTransaction(commit);
 +    return this.repository.withRawTransaction(commit);
    }
 
