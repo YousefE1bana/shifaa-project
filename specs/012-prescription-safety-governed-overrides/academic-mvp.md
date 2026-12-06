@@ -23,14 +23,19 @@ Reloading or closing the page clears the local draft.
 ## Demonstrate
 
 - Choose one or more approved synthetic medications and an explicit
-  substitution value. Save an unsigned draft, add or remove items in a
-  correction, and inspect earlier revisions.
+  substitution value. Save an unsigned draft, then open a correction.
+  The preview shows the saved revision, saved and proposed substitution choices,
+  and added, removed and unchanged medications. Before editing, it reports
+  that the medications and substitution choice are the same. Clearing all items
+  shows the empty selection and the removals. Choose **Save correction** to save
+  a valid edit, then inspect earlier revisions.
 - Load a newer fixture revision during a correction. Compare the unsaved
   edit with the current saved draft, including empty selections. Try saving
   the stale edit. Discard it to view the current revision, or restart from that
-  revision with the earlier edit visible as a read-only reference. Reapply the
-  changes you want and save them explicitly. Use the producer failure control to
-  see creation and correction fail without adding history.
+  revision with the earlier edit visible as a read-only reference. The preview
+  resumes against the current saved revision. Reapply the changes you want and
+  save them explicitly. Use the producer failure control to see creation and
+  correction fail without adding history.
 - View unavailable, partial, stale, missing and verified-empty source examples
   and the separate check-result producer failure. The assessment remains
   `not_fully_checked`.

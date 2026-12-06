@@ -56,14 +56,39 @@ test('validates and corrects an unsigned draft without sending a request', async
   await expect(correct).toBeFocused();
   await correct.press('Enter');
   await expect(medicine).toBeFocused();
+  const preview = draft.getByRole('region', { name: 'Correction preview' });
+  const saveCorrection = draft.getByRole('button', { name: 'Save correction' });
+  const history = draft.getByRole('region', { name: 'Draft version history' });
+  await expect(preview).toContainText('The medications and substitution choice are the same.');
+  await expect(preview).toContainText(/Unchanged synthetic medications\s*SYNTHETIC_PRODUCT_0001/);
+  await expect(saveCorrection).toHaveAccessibleDescription('This correction is unsaved.');
+  await page.keyboard.press('Space');
+  await expect(medicine).toBeFocused();
+  await substitution.selectOption('');
+  await expect(preview).toContainText('No medications selected.');
+  await expect(preview).toContainText(
+    /Substitution allowed in the proposed correction\s*Not selected/,
+  );
+  await saveCorrection.click();
+  await expect(medicine).toBeFocused();
+  await expect(draft.getByRole('alert')).toHaveText('Choose at least one synthetic medication.');
+  await expect(history).toHaveCount(0);
   await replacement.check();
-  await medicine.uncheck();
   await substitution.selectOption('yes');
+  await expect(preview.getByRole('heading', { name: 'Current saved revision 1' })).toBeVisible();
+  await expect(preview.getByRole('heading', { name: 'Proposed correction' })).toBeVisible();
+  await expect(preview).toContainText(/Synthetic medications added\s*SYNTHETIC_PRODUCT_0002/);
+  await expect(preview).toContainText(/Synthetic medications removed\s*SYNTHETIC_PRODUCT_0001/);
+  await expect(preview).toContainText(/Substitution allowed before correction\s*No/);
+  await expect(preview).toContainText(/Substitution allowed in the proposed correction\s*Yes/);
+  await expect(preview).toContainText('Substitution choice changed.');
   await page.getByRole('button', { name: 'Redisplay example' }).click();
   await expect(replacement).toBeChecked();
-  await page.getByRole('button', { name: 'Save correction' }).click();
+  await expect(history).toHaveCount(0);
+  await saveCorrection.click();
+  await expect(preview).toHaveCount(0);
   await expect(draft).toContainText('SYNTHETIC_PRODUCT_0002');
-  const history = draft.getByRole('region', { name: 'Draft version history' });
+  await expect(history.getByLabel('Displayed revision')).toHaveValue('2');
   await history.getByLabel('Displayed revision').selectOption('1');
   const changes = history.getByRole('region', { name: 'Changes in the current revision' });
   await expect(changes).toContainText(/Synthetic medications added\s*SYNTHETIC_PRODUCT_0002/);
@@ -85,14 +110,25 @@ test('validates and corrects an unsigned draft without sending a request', async
   await expect(draft).toContainText('SYNTHETIC_PRODUCT_0002');
   await correct.click();
   await producer.check();
-  await draft.getByRole('button', { name: 'Save correction' }).click();
+  await medicine.check();
+  const revisionOptions = history.getByLabel('Displayed revision').locator('option');
+  await expect(revisionOptions).toHaveCount(2);
+  const revisionsBeforeFailure = await revisionOptions.allTextContents();
+  await saveCorrection.click();
   await expect(draft.getByRole('alert')).toContainText('Result producer failed on correction');
-  await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(2);
+  await expect(preview).toContainText('This correction is unsaved.');
+  await expect(preview).toContainText(/Synthetic medications added\s*SYNTHETIC_PRODUCT_0001/);
+  await expect(revisionOptions).toHaveText(revisionsBeforeFailure);
   await producer.uncheck();
+  await medicine.uncheck();
   await replacement.uncheck();
   await substitution.selectOption('');
   await draft.getByRole('button', { name: 'Load a newer fixture revision' }).click();
   await expect(draft.getByRole('alert')).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
+  await expect(saveCorrection).toHaveAccessibleDescription(
+    'This edit cannot be saved. Restart from the current revision to preview changes.',
+  );
   const stale = draft.getByRole('region', { name: 'Compare unsaved edit with current revision' });
   const unsaved = stale.getByRole('region', { name: 'Unsaved correction' });
   const latest = stale.getByRole('region', { name: 'Current saved draft' });
@@ -111,6 +147,9 @@ test('validates and corrects an unsigned draft without sending a request', async
   await expect(
     page.getByRole('region', { name: 'التعديل غير المحفوظ', exact: true }),
   ).toContainText('SYNTHETIC_PRODUCT_0001');
+  await expect(page.getByRole('button', { name: 'حفظ التصحيح' })).toHaveAccessibleDescription(
+    'لا يمكن حفظ هذا التعديل. ابدأ التصحيح من الإصدار الحالي لمعاينة التغييرات.',
+  );
   await page.getByRole('button', { name: 'English' }).click();
   await draft.getByRole('button', { name: 'Save correction' }).click();
   await expect(draft.getByRole('alert')).toContainText('Draft version conflict');
@@ -152,8 +191,15 @@ test('validates and corrects an unsigned draft without sending a request', async
   await expect(replacement).toBeChecked();
   await expect(substitution).toHaveValue('yes');
   await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(4);
+  await expect(preview.getByRole('heading', { name: 'Current saved revision 4' })).toBeVisible();
+  await expect(preview).toContainText('The medications and substitution choice are the same.');
+  await expect(preview).toContainText(/Substitution allowed before correction\s*Yes/);
 
   await medicine.check();
+  await expect(preview).toContainText(/Synthetic medications added\s*SYNTHETIC_PRODUCT_0001/);
+  await expect(preview).toContainText(/Unchanged synthetic medications\s*SYNTHETIC_PRODUCT_0002/);
+  await expect(preview).not.toContainText('The medications and substitution choice are the same.');
+  await expect(history.getByLabel('Displayed revision').locator('option')).toHaveCount(4);
   await expect(earlierEdit).not.toContainText('SYNTHETIC_PRODUCT_0002');
   await draft.getByRole('button', { name: 'Save correction' }).click();
   await expect(earlierEdit).toHaveCount(0);
@@ -239,17 +285,53 @@ for (const viewport of viewports) {
   }, testInfo) => {
     await page.setViewportSize(viewport);
     await page.goto('/');
-    for (const [locale, direction] of [
-      ['ar-EG', 'rtl'],
-      ['en-EG', 'ltr'],
-    ]) {
+    const first = page.getByRole('checkbox', { name: 'SYNTHETIC_PRODUCT_0001' });
+    const second = page.getByRole('checkbox', { name: 'SYNTHETIC_PRODUCT_0002' });
+    await first.check();
+    await page.getByLabel('السماح بالاستبدال في المسودة', { exact: true }).selectOption('no');
+    await page.getByRole('button', { name: 'حفظ المسودة محليًا' }).click();
+    await page.getByRole('button', { name: 'تصحيح المسودة' }).press('Enter');
+    await expect(first).toBeFocused();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Tab');
+    await expect(second).toBeFocused();
+    await page.keyboard.press('Space');
+    await page.getByLabel('السماح بالاستبدال في المسودة', { exact: true }).selectOption('yes');
+
+    for (const [locale, direction, title, saved, proposed, added, removed, unsaved] of [
+      [
+        'ar-EG',
+        'rtl',
+        'معاينة التصحيح',
+        /السماح بالاستبدال قبل التصحيح\s*لا/,
+        /السماح بالاستبدال بعد التصحيح المقترح\s*نعم/,
+        /الأدوية الاصطناعية المضافة\s*SYNTHETIC_PRODUCT_0002/,
+        /الأدوية الاصطناعية المحذوفة\s*SYNTHETIC_PRODUCT_0001/,
+        'هذا التصحيح غير محفوظ.',
+      ],
+      [
+        'en-EG',
+        'ltr',
+        'Correction preview',
+        /Substitution allowed before correction\s*No/,
+        /Substitution allowed in the proposed correction\s*Yes/,
+        /Synthetic medications added\s*SYNTHETIC_PRODUCT_0002/,
+        /Synthetic medications removed\s*SYNTHETIC_PRODUCT_0001/,
+        'This correction is unsaved.',
+      ],
+    ] as const) {
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
       await expect(page.getByRole('main')).toHaveAttribute('dir', direction);
-      await expect(page.getByRole('combobox').first()).toBeVisible();
+      const preview = page.getByRole('region', { name: title });
+      for (const detail of [saved, proposed, added, removed, unsaved]) {
+        await expect(preview).toContainText(detail);
+      }
+      await expect(preview.getByRole('button')).toHaveCount(0);
       expect(
         await page.locator('html').evaluate((element) => element.scrollWidth),
       ).toBeLessThanOrEqual(viewport.width);
       await page.screenshot({ path: testInfo.outputPath(locale + '.png'), fullPage: true });
+      await preview.screenshot({ path: testInfo.outputPath(locale + '-preview.png') });
       if (direction === 'rtl') await page.getByRole('button', { name: 'English' }).click();
     }
   });
