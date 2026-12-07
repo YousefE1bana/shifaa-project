@@ -4784,11 +4784,12 @@ function verifyWorkforceLiveDrain(
   };
   const drained = { idleInTransaction: phase.drainedIdleInTransaction };
   const afterLegacy = phase.legacyReceiptsAfterLegacy;
+  const correctedLicence = cloneWorkforceLicence(db, licence);
   const corrected = invoke('workforce-legacy-drain-api', {
     facility: drainFacility,
     owner,
-    invitee: owner,
-    licence: drainLicence,
+    invitee,
+    licence: correctedLicence,
   });
   report.membershipInvite.liveDrainCorrected = {
     invite: corrected.invite,
