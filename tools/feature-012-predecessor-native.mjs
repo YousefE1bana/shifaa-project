@@ -539,15 +539,9 @@ async function verifyWorkforceAuthorityOrder({
     });
   checkpoint =
     kind + (writerFirst ? ' writer before API operation' : ' API operation before writer');
-  // The HTTP operation must open its own retained transaction rather than
-  // joining the holder transaction's async scope.
-  const operationOutsideScope = async () => {
-    const scope = repository.scope;
-    return scope?.exit ? scope.exit(() => operation()) : operation();
-  };
   const order = await observeWorkforceTransactionOrder(
-    writerFirst ? changeAuthority : operationOutsideScope,
-    writerFirst ? operationOutsideScope : changeAuthority,
+    writerFirst ? changeAuthority : operation,
+    writerFirst ? operation : changeAuthority,
     observed,
   );
   let subjectReplay;
@@ -707,7 +701,11 @@ async function changeWorkforceFixture(tx, { kind, owner, facility, licence, invi
 async function observeWorkforceTransactionOrder(first, second, observed) {
   const held = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const holder = repository.withRawTransaction(async (tx) => {
+  const holderTransaction =
+    typeof repository.withAuthorityWriterTransaction === 'function'
+      ? repository.withAuthorityWriterTransaction.bind(repository)
+      : repository.withRawTransaction.bind(repository);
+  const holder = holderTransaction(async (tx) => {
     const [{ pid }] = await tx`select pg_backend_pid() as pid`;
     await tx`set local statement_timeout = '10s'`;
     const result = await first();
