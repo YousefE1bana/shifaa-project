@@ -4672,6 +4672,16 @@ function verifyWorkforceLiveDrain(
   // of the membership already activated by the main corrected cycle.
   const drainFacility = cloneWorkforceFacility(db, facility);
   const drainLicence = licence;
+  report.membershipInvite.liveDrainPreflight = read(`SELECT json_build_object(
+    'facilityStatus',(SELECT facility_status FROM identity.facilities WHERE id='${drainFacility}'),
+    'ownerMatch',(SELECT created_by_person_id='${owner}' FROM identity.facilities WHERE id='${drainFacility}'),
+    'licencePerson',(SELECT person_id='${invitee}' FROM identity.professional_licenses WHERE id='${drainLicence}'),
+    'licenceProfession',(SELECT profession FROM identity.professional_licenses WHERE id='${drainLicence}'),
+    'licenceStatus',(SELECT status FROM identity.professional_licenses WHERE id='${drainLicence}'),
+    'licenceExpires',(SELECT expires_on > current_date FROM identity.professional_licenses WHERE id='${drainLicence}'),
+    'evidenceRows',(SELECT count(*) FROM identity.private_evidence_objects e
+      JOIN identity.professional_licenses l ON l.evidence_object_id = e.id
+      WHERE l.id='${drainLicence}'));`);
   liveDrain.restage(liveDrain.predecessorBase);
   const legacy = invoke('membership-invite-api', {
     facility: drainFacility,
