@@ -4554,7 +4554,7 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       'noOwnedMembership', (SELECT count(*) = 0 FROM pg_auth_members m JOIN pg_roles r
         ON r.oid IN (m.member, m.roleid)
         WHERE r.rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')),
-      'protectedReceipts', (SELECT count(*) = 4 AND bool_and(
+      'protectedReceipts', (SELECT count(*) = ${liveDrain ? 6 : 4} AND bool_and(
         state = 'completed' AND request_hash ~ '^[0-9a-f]{64}$'
         AND response_body->>'encoding' = 'aes-256-gcm-v1'
         AND route_template IN ('/v1/facilities/:facilityId/memberships',
