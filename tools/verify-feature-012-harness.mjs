@@ -3729,7 +3729,15 @@ function readyRecoveryGateway(gateway, probe) {
 function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
   applyWriterBaseline(db, [auth, probe, gateway, mail]);
   const report = (receipt.predecessorNative = { inputs: [] });
-  if (mode === 'f003-workforce-correction-candidate') installWorkforceCorrection(db, report);
+  const workforceCandidate = mode === 'f003-workforce-correction-candidate';
+  if (workforceCandidate) {
+    // Deferred until after the live predecessor drain phase below: the
+    // corrected migration's policies are not visible to the predecessor
+    // adapter, so the transition order is drain -> install -> corrected.
+    report.correctionInstallDeferred = true;
+  } else if (mode === 'f003-workforce-correction-candidate') {
+    installWorkforceCorrection(db, report);
+  }
   preparePredecessorActors(db, report, fixtures, [2, 1, 8, 4]);
   const seedPath = 'infra/db/tests/feature-012-predecessor-encounter-setup.sql';
   const seed = git(root, ['show', receipt.base + ':' + seedPath]);
@@ -3799,6 +3807,11 @@ function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
     assert.equal(result.exit, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
+  if (workforceCandidate) {
+    verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read);
+    installWorkforceCorrection(db, report);
+    report.sourceArchiveSha256 = stageLinkedCoreApi(probe, entries, []);
+  }
   if (allergy) {
     exec(probe, [
       'node',
@@ -4644,6 +4657,62 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
   assert.equal(after.idempotency - before.idempotency, verifyReplay ? 4 : 2);
 }
 
+const workforceLegacyRoutes =
+  "route_template IN ('/v1/facilities/:facilityId/memberships'," +
+  "'/v1/facility-membership-invites/:token/accept')";
+
+function workforceLegacySnapshot(read) {
+  return read(`SELECT json_build_object(
+    'legacyCount',(SELECT count(*) FROM platform.idempotency_records
+      WHERE ${workforceLegacyRoutes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'),
+    'legacyHashes',(SELECT string_agg(request_hash, ',' ORDER BY request_hash)
+      FROM platform.idempotency_records
+      WHERE ${workforceLegacyRoutes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'));`);
+}
+
+function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read) {
+  // Runs BEFORE the corrected migration is installed: the predecessor
+  // revision (active on main before #642) completes an invite+accept cycle
+  // on cloned fixtures, creating legacy body-only receipts. Its step
+  // process then exits drained (no idle-in-transaction API backend).
+  const facility = 'f0110000-0000-4000-8200-000000000001';
+  const owner = 'f0110000-0000-4000-8000-000000000004';
+  const invitee = 'f0110000-0000-4000-8000-000000000003';
+  const licence = 'f0110000-0000-4000-8300-000000000003';
+  const predecessorBase = 'ed1b5707b3a71d207e369b2ff9f2e1bf5b08cdac';
+  const before = workforceLegacySnapshot(read);
+  const drainFacility = cloneWorkforceFacility(db, facility);
+  const drainLicence = cloneWorkforceLicence(db, licence);
+  stageLinkedCoreApi(probe, entries, [], predecessorBase);
+  const legacy = invoke('membership-invite-api', {
+    facility: drainFacility,
+    owner,
+    invitee,
+    licence: drainLicence,
+  });
+  report.legacyLivePhase = {
+    facility: drainFacility,
+    licence: drainLicence,
+    invite: legacy.invite,
+    accept: legacy.accept,
+    id: legacy.id,
+    legacyReceiptsBefore: before,
+  };
+  assert.equal(legacy.invite.status, 201, 'Predecessor invite did not complete');
+  assert.equal(legacy.accept.status, 200, 'Predecessor acceptance did not complete');
+  const drained = read(`SELECT json_build_object(
+    'idleInTransaction',(SELECT count(*) FROM pg_stat_activity
+      WHERE usename = 'shifaa_api' AND state = 'idle in transaction'));`);
+  assert.equal(drained.idleInTransaction, 0, 'Predecessor API transactions did not drain');
+  const afterLegacy = workforceLegacySnapshot(read);
+  assert.ok(
+    afterLegacy.legacyCount > before.legacyCount,
+    'Predecessor revision did not create legacy receipts',
+  );
+  report.legacyLivePhase.drainedIdleInTransaction = drained.idleInTransaction;
+  report.legacyLivePhase.legacyReceiptsAfterLegacy = afterLegacy;
+}
+
 function verifyWorkforceLiveDrain(
   report,
   db,
@@ -4652,62 +4721,23 @@ function verifyWorkforceLiveDrain(
   { facility, owner, invitee, licence },
   liveDrain,
 ) {
-  // Live mixed-version transition: the predecessor revision completes an
-  // invite+accept cycle (creating legacy body-only receipts), its step
-  // process exits with no idle-in-transaction API backend (drained), the
-  // corrected archive is restaged, and a corrected cycle completes exactly
-  // once without altering the legacy receipts.
+  // Corrected half of the live transition: the predecessor cycle already
+  // ran and drained before the corrected migration was installed (see
+  // verifyWorkforceLegacyLivePhase). A corrected cycle on the same cloned
+  // fixtures now completes exactly once without altering legacy receipts.
   assert.ok(liveDrain, 'Live-drain context is required for the workforce candidate');
-  const routes =
-    "route_template IN ('/v1/facilities/:facilityId/memberships'," +
-    "'/v1/facility-membership-invites/:token/accept')";
-  const legacySnapshot = `SELECT json_build_object(
-    'legacyCount',(SELECT count(*) FROM platform.idempotency_records
-      WHERE ${routes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'),
-    'legacyHashes',(SELECT string_agg(request_hash, ',' ORDER BY request_hash)
-      FROM platform.idempotency_records
-      WHERE ${routes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'));`;
-  const before = read(legacySnapshot);
-  // Isolated facility/licence clones keep the live transition independent
-  // of the membership already activated by the main corrected cycle.
-  const drainFacility = cloneWorkforceFacility(db, facility);
-  const drainLicence = licence;
-  report.membershipInvite.liveDrainPreflight = read(`SELECT json_build_object(
-    'facilityStatus',(SELECT facility_status FROM identity.facilities WHERE id='${drainFacility}'),
-    'ownerMatch',(SELECT created_by_person_id='${owner}' FROM identity.facilities WHERE id='${drainFacility}'),
-    'licencePerson',(SELECT person_id='${invitee}' FROM identity.professional_licenses WHERE id='${drainLicence}'),
-    'licenceProfession',(SELECT profession FROM identity.professional_licenses WHERE id='${drainLicence}'),
-    'licenceStatus',(SELECT status FROM identity.professional_licenses WHERE id='${drainLicence}'),
-    'licenceExpires',(SELECT expires_on > current_date FROM identity.professional_licenses WHERE id='${drainLicence}'),
-    'evidenceRows',(SELECT count(*) FROM identity.private_evidence_objects e
-      JOIN identity.professional_licenses l ON l.evidence_object_id = e.id
-      WHERE l.id='${drainLicence}'));`);
-  liveDrain.restage(liveDrain.predecessorBase);
-  const legacy = invoke('membership-invite-api', {
-    facility: drainFacility,
-    owner,
-    invitee,
-    licence: drainLicence,
-  });
-  report.membershipInvite.liveDrainLegacy = {
-    facility: drainFacility,
-    licence: drainLicence,
-    invite: legacy.invite,
-    accept: legacy.accept,
-    id: legacy.id,
+  const phase = report.legacyLivePhase;
+  assert.ok(phase, 'Legacy live phase did not run before the corrected cycle');
+  const drainFacility = phase.facility;
+  const drainLicence = phase.licence;
+  const before = workforceLegacySnapshot(read);
+  const legacy = {
+    invite: phase.invite,
+    accept: phase.accept,
+    id: phase.id,
   };
-  assert.equal(legacy.invite.status, 201, 'Predecessor invite did not complete');
-  assert.equal(legacy.accept.status, 200, 'Predecessor acceptance did not complete');
-  const drained = read(`SELECT json_build_object(
-    'idleInTransaction',(SELECT count(*) FROM pg_stat_activity
-      WHERE usename = 'shifaa_api' AND state = 'idle in transaction'));`);
-  assert.equal(drained.idleInTransaction, 0, 'Predecessor API transactions did not drain');
-  const afterLegacy = read(legacySnapshot);
-  assert.ok(
-    afterLegacy.legacyCount > before.legacyCount,
-    'Predecessor revision did not create legacy receipts',
-  );
-  liveDrain.restage(receipt.base);
+  const drained = { idleInTransaction: phase.drainedIdleInTransaction };
+  const afterLegacy = phase.legacyReceiptsAfterLegacy;
   const corrected = invoke('workforce-legacy-drain-api', {
     facility: drainFacility,
     owner,
