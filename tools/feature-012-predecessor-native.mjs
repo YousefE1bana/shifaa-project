@@ -539,9 +539,15 @@ async function verifyWorkforceAuthorityOrder({
     });
   checkpoint =
     kind + (writerFirst ? ' writer before API operation' : ' API operation before writer');
+  // The HTTP operation must open its own retained transaction rather than
+  // joining the holder transaction's async scope.
+  const operationOutsideScope = async () => {
+    const scope = repository.scope;
+    return scope?.exit ? scope.exit(() => operation()) : operation();
+  };
   const order = await observeWorkforceTransactionOrder(
-    writerFirst ? changeAuthority : operation,
-    writerFirst ? operation : changeAuthority,
+    writerFirst ? changeAuthority : operationOutsideScope,
+    writerFirst ? operationOutsideScope : changeAuthority,
     observed,
   );
   let subjectReplay;
