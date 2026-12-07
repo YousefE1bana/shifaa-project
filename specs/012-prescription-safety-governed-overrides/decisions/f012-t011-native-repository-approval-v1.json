@@ -1,0 +1,38 @@
+{
+  "approvalId": "SHIFAA-F012-T011-NATIVE-REPOSITORY-APPROVAL@1.0.0",
+  "version": "1.0.0",
+  "decision": "APPROVED_FOR_VERIFICATION_COMPATIBILITY",
+  "productOwner": "Yousef Osama",
+  "source": {
+    "title": "SHIFAA — F012 T011 native-repository successor exact approval (pending attributable Product Owner statement binding this record)",
+    "date": "2026-12-07"
+  },
+  "bindingId": "SHIFAA-F012-T011-NATIVE-REPOSITORY-SUCCESSOR@1.0.0",
+  "bindingVersion": "1.0.0",
+  "bindingSha256": "c50612e80fff34f1187d054dee79ea3192f63716ad0fb35541ca5328fc055baa",
+  "reviewedPackageCommit": "6448a28a012df227c8c100d47a927a5747c417d5",
+  "candidateRevision": "f3e640f3859a266fb610b8ddf632fc90370d3dc3",
+  "integrationBase": "f211392fc400d55e8dabecadf6ecd21c809ad9cd",
+  "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+  "owningIssues": [522],
+  "input": {
+    "path": "services/api/src/adapters/postgres/identity-repository.ts",
+    "historical": {
+      "blob": "b35c65349ac98eb6a8f8c1f80b3e7fdcb2a35b64",
+      "sha256": "5ccdc43ab2192748722d3348984eafc44297f2277f31dcf90bfe963dc1196cda"
+    },
+    "candidate": {
+      "blob": "8ce98ee88b1ad41ab562f48d8244434bd6306887",
+      "sha256": "23e8213f00f0ea6b6df811af689e7e4e8e7e3ff2605ce5018de90dc8d47b6378"
+    }
+  },
+  "scope": [
+    "Retain the live repository transaction handle and reject a missing, completed or foreign handle before any transaction is started or committed.",
+    "Candidate blob carries a Prettier line-wrap only relative to the f3e640f3 implementation blob; no semantic change.",
+    "No other sealed F011 input changes under this successor; the NAC-1 guard migration remains bound by its exact additive inventory digest."
+  ],
+  "migrationChanges": [],
+  "lifecycleAuthorization": false,
+  "clinicalAuthority": false,
+  "productionAuthority": false
+}

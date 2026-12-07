@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   compareDraftRevisions,
+  draftSelectionFrom,
   fieldsFrom,
   type FixtureOption,
   saveDraft,
@@ -66,12 +67,54 @@ test('revision comparison shows net additions, removals, and substitution change
   assert.deepEqual(compareDraftRevisions(previous, current), {
     added: [fixtures[1]],
     removed: [fixtures[0]],
+    unchanged: [],
     substitutionChanged: true,
   });
-  assert.deepEqual(compareDraftRevisions(current, { ...current, revision: 4 }), {
+  const sameSelection = { ...current, revision: 4 };
+  assert.deepEqual(compareDraftRevisions(current, sameSelection), {
     added: [],
     removed: [],
+    unchanged: [fixtures[1]],
     substitutionChanged: false,
+  });
+});
+
+test('comparing a proposed selection leaves the saved revision and editor fields intact', () => {
+  const saved = Object.freeze({
+    items: Object.freeze([fixtures[0]]),
+    substitutionAllowed: true,
+    revision: 3,
+  });
+  const fields = { caseIds: [fixtures[1].id, fixtures[0].id], substitution: 'no' };
+  const proposed = draftSelectionFrom(fields, fixtures);
+
+  assert.deepEqual(proposed, { items: fixtures, substitutionAllowed: false });
+  assert.deepEqual(compareDraftRevisions(saved, proposed), {
+    added: [fixtures[1]],
+    removed: [],
+    unchanged: [fixtures[0]],
+    substitutionChanged: true,
+  });
+  assert.equal(saved.revision, 3);
+  assert.deepEqual(fieldsFrom(saved), firstFields);
+  assert.deepEqual(fields, { caseIds: [fixtures[1].id, fixtures[0].id], substitution: 'no' });
+});
+
+test('an empty correction selection previews removals and an unset substitution', () => {
+  const saved = { items: fixtures, substitutionAllowed: false, revision: 2 };
+  const fields = { caseIds: [], substitution: '' };
+  const proposed = draftSelectionFrom(fields, fixtures);
+
+  assert.deepEqual(proposed, { items: [], substitutionAllowed: null });
+  assert.deepEqual(compareDraftRevisions(saved, proposed), {
+    added: [],
+    removed: fixtures,
+    unchanged: [],
+    substitutionChanged: true,
+  });
+  assert.deepEqual(saveDraft(fields, fixtures, saved, { ...initialAttempt, expectedRevision: 2 }), {
+    ok: false,
+    error: 'items',
   });
 });
 

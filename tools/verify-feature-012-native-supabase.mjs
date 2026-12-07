@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  addition,
+  additivePaths,
   readCandidateMigration,
   verifyExtendedChain,
 } from './verify-feature-012-migration-chain.mjs';
+import { summarizeHostedNativeAdapter } from './verify-feature-012-native-adapter-report.mjs';
 import { safeSource } from './verification/sandbox.mjs';
 
 assert.equal(process.platform, 'linux');
@@ -22,7 +24,6 @@ const root = resolve(import.meta.dirname, '..');
 assert.equal(root, realpathSync(process.env.GITHUB_WORKSPACE));
 const historical = realpathSync(join(process.env.RUNNER_TEMP, 'shifaa-f011'));
 const chain = await verifyExtendedChain(historical, root);
-const migration = readCandidateMigration(root);
 const versionOf = (path) => path.split('/').at(-1).split('_')[0];
 const versions = chain.extended.migrations.map(({ path }) => versionOf(path));
 
@@ -41,6 +42,8 @@ assert.equal(
   docker(['context', 'inspect', 'default', '--format', '{{.Endpoints.docker.Host}}']).trim(),
   'unix:///var/run/docker.sock',
 );
+
+let nativeStatus;
 
 async function resetAndExtend(runPnpm) {
   await resetFeature011NativeSupabase(runPnpm);
@@ -73,8 +76,14 @@ async function resetAndExtend(runPnpm) {
     sql('SELECT version FROM supabase_migrations.schema_migrations ORDER BY version;')
       .trim()
       .split('\n');
-  assert.deepEqual(applied(), versions.slice(0, -1), 'Unexpected native predecessor chain');
-  console.log(sql(migration).trim());
+  assert.deepEqual(
+    applied(),
+    versions.slice(0, -additivePaths.length),
+    'Unexpected native predecessor chain',
+  );
+  for (const path of additivePaths) {
+    console.log(sql(readCandidateMigration(root, path)).trim());
+  }
   runPnpm([
     'exec',
     'supabase',
@@ -85,17 +94,90 @@ async function resetAndExtend(runPnpm) {
     '--local',
     '--status',
     'applied',
-    versionOf(addition),
+    ...additivePaths.map(versionOf),
   ]);
   assert.deepEqual(applied(), versions, 'Unexpected native extended chain');
+  nativeStatus = JSON.parse(runPnpm(['supabase', 'status', '-o', 'json'], true));
+  assert.equal(nativeStatus.API_URL, 'http://127.0.0.1:54321');
+  const databaseUrl = new URL(nativeStatus.DB_URL);
+  assert.equal(databaseUrl.hostname, '127.0.0.1');
+  assert.equal(databaseUrl.port, '54322');
+  assert.equal(databaseUrl.pathname, '/postgres');
 
   const fixture = readFileSync(safeSource(root, 'infra/db/tests/feature-012-source-fence.sql'));
   console.log(sql(fixture).trim());
+  // Provision through the disposable migration-owner path after the
+  // source-fence fixture rolls back.
+  const deploymentId = randomUUID();
+  const admissionEpoch = randomUUID();
+  sql(`INSERT INTO platform.f012_source_admission (deployment_id, admission_epoch)
+       VALUES ('${deploymentId}', '${admissionEpoch}');`);
+  nativeStatus = { ...nativeStatus, deploymentId, admissionEpoch };
   console.log(
     JSON.stringify({ result: 'PASS_NATIVE_EXTENDED_CHAIN', database: database.Id, chain }, null, 2),
   );
 }
 
 // Run the original F011 suite against the same native Auth/Storage/DB stack
-// after its sealed reset and the F012 addition have both executed.
+// after its sealed reset and all bound F012 additions have executed.
 await runFeature011NativeSupabaseTests({ reset: resetAndExtend });
+
+// Use the same disposable native stack to exercise the candidate TypeScript
+// adapter after its protected predecessor suite has completed.
+const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+assert.match(revision, /^[a-f0-9]{40}$/);
+assert.equal(
+  revision,
+  process.env.GITHUB_SHA,
+  'Hosted adapter checkout does not match its CI revision',
+);
+let pullRequestHead = null;
+if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
+  pullRequestHead = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request
+    .head.sha;
+  assert.match(pullRequestHead, /^[a-f0-9]{40}$/);
+}
+assert.ok(nativeStatus, 'The native adapter requires the admitted fixture');
+execFileSync('pnpm', ['install', '--frozen-lockfile'], { cwd: root, stdio: 'inherit' });
+
+const reportDirectory = mkdtempSync(join(process.env.RUNNER_TEMP, 'f012-native-adapter-'));
+const outputFile = join(reportDirectory, 'vitest.json');
+try {
+  const run = spawnSync(
+    'pnpm',
+    [
+      '--filter',
+      '@shifaa/api',
+      'exec',
+      'vitest',
+      'run',
+      'test/feature-012-native-authority.integration.test.ts',
+      '--testTimeout=30000',
+      '--reporter=default',
+      '--reporter=github-actions',
+      '--reporter=json',
+      '--outputFile=' + outputFile,
+    ],
+    {
+      cwd: root,
+      stdio: 'inherit',
+      env: { ...process.env, SHIFAA_F012_NATIVE_PROOF: JSON.stringify(nativeStatus) },
+    },
+  );
+  let report;
+  try {
+    report = JSON.parse(readFileSync(outputFile, 'utf8'));
+  } catch {
+    // Missing or malformed reporter output cannot prove execution.
+  }
+  const result = summarizeHostedNativeAdapter(report, {
+    revision,
+    pullRequestHead,
+    exitCode: run.status,
+  });
+  console.log(JSON.stringify(result));
+  assert.equal(result.status, 'PASS', 'Hosted native adapter did not pass every required case');
+} finally {
+  // Raw Vitest diagnostics can include fixture details. Retain only the summary above.
+  rmSync(reportDirectory, { recursive: true, force: true });
+}

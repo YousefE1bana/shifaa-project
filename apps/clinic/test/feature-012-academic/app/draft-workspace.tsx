@@ -8,6 +8,7 @@ import {
   type FixtureOption,
   type SavedDraft,
   compareDraftRevisions,
+  draftSelectionFrom,
   fieldsFrom,
   saveDraft,
 } from './draft';
@@ -30,6 +31,11 @@ function MedicationCodes({ items }: { items: SavedDraft['items'] }) {
   );
 }
 
+function substitutionLabel(allowed: boolean | null, words: Copy) {
+  if (allowed === null) return words.substitutionNotSelected;
+  return allowed ? words.yes : words.no;
+}
+
 function DraftSummary({
   items,
   substitutionAllowed,
@@ -43,13 +49,6 @@ function DraftSummary({
   words: Copy;
   revisionLabel?: string;
 }) {
-  const substitutionLabel =
-    substitutionAllowed === null
-      ? words.substitutionNotSelected
-      : substitutionAllowed
-        ? words.yes
-        : words.no;
-
   return (
     <dl className={styles.summary}>
       <div>
@@ -66,7 +65,7 @@ function DraftSummary({
       </div>
       <div>
         <dt>{words.substitution}</dt>
-        <dd>{substitutionLabel}</dd>
+        <dd>{substitutionLabel(substitutionAllowed, words)}</dd>
       </div>
     </dl>
   );
@@ -78,17 +77,86 @@ function UnsavedCorrectionSummary({
   base,
   words,
 }: CorrectionSnapshot & { fixtures: FixtureOption[]; words: Copy }) {
-  const items = fixtures.filter(({ id }) => fields.caseIds.includes(id));
-  const substitutionAllowed = fields.substitution === '' ? null : fields.substitution === 'yes';
-
   return (
     <DraftSummary
-      items={items}
-      substitutionAllowed={substitutionAllowed}
+      {...draftSelectionFrom(fields, fixtures)}
       revision={base}
       words={words}
       revisionLabel={words.editingRevision}
     />
+  );
+}
+
+function CorrectionPreview({
+  fields,
+  fixtures,
+  current,
+  words,
+}: {
+  fields: DraftFields;
+  fixtures: readonly FixtureOption[];
+  current: SavedDraft;
+  words: Copy;
+}) {
+  const proposed = draftSelectionFrom(fields, fixtures);
+  const { added, removed, unchanged, substitutionChanged } = compareDraftRevisions(
+    current,
+    proposed,
+  );
+  const noChanges = added.length === 0 && removed.length === 0 && !substitutionChanged;
+  const medicationGroups = [
+    { label: words.addedMedications, items: added, marker: '+' },
+    { label: words.removedMedications, items: removed, marker: '−' },
+    { label: words.unchangedMedications, items: unchanged, marker: '=' },
+  ];
+
+  return (
+    <section
+      className={`${styles.stack} ${styles.example}`}
+      aria-labelledby="correction-preview-heading"
+    >
+      <h3 id="correction-preview-heading">{words.correctionPreview}</h3>
+      <p className={styles.status} id="correction-preview-status">
+        {words.unsavedPreview}
+      </p>
+      <div className={styles.stack} aria-live="polite">
+        <div className={styles.previewValues}>
+          <div>
+            <h4>
+              {words.savedRevision} <bdi>{current.revision}</bdi>
+            </h4>
+            <dl className={styles.summary}>
+              <dt>{words.savedSubstitution}</dt>
+              <dd>{substitutionLabel(current.substitutionAllowed, words)}</dd>
+            </dl>
+          </div>
+          <div>
+            <h4>{words.proposedCorrection}</h4>
+            <dl className={styles.summary}>
+              <dt>{words.proposedSubstitution}</dt>
+              <dd>{substitutionLabel(proposed.substitutionAllowed, words)}</dd>
+            </dl>
+            {proposed.items.length === 0 && <p>{words.noMedicationsSelected}</p>}
+          </div>
+        </div>
+        {noChanges && <p>{words.noRevisionChanges}</p>}
+        {substitutionChanged && <p>{words.changedSubstitution}</p>}
+        <dl className={styles.summary}>
+          {medicationGroups
+            .filter(({ items }) => items.length > 0)
+            .map(({ label, items, marker }) => (
+              <div key={marker}>
+                <dt>
+                  <span aria-hidden="true">{marker}</span> {label}
+                </dt>
+                <dd>
+                  <MedicationCodes items={items} />
+                </dd>
+              </div>
+            ))}
+        </dl>
+      </div>
+    </section>
   );
 }
 
@@ -352,8 +420,27 @@ export function DraftWorkspace({ fixtures, words }: { fixtures: FixtureOption[];
               alert
             />
           )}
+          {current && !isStale && (
+            <CorrectionPreview
+              fields={fields}
+              fixtures={fixtures}
+              current={current}
+              words={words}
+            />
+          )}
+          {isStale && (
+            <p className={styles.error} id="stale-preview-status">
+              {words.stalePreview}
+            </p>
+          )}
           <div className={styles.actions}>
-            <button type="submit" className={styles.primary}>
+            <button
+              type="submit"
+              className={styles.primary}
+              aria-describedby={
+                isStale ? 'stale-preview-status' : current ? 'correction-preview-status' : undefined
+              }
+            >
               {current ? words.saveCorrection : words.save}
             </button>
             {isStale && (
