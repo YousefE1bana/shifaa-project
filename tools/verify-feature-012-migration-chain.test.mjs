@@ -15,7 +15,9 @@ import {
   additivePaths,
   assertExactMigrationInventory,
   readApprovedFacilitySuccessor,
+  readApprovedFacilityCompositionSuccessor,
   readApprovedNativeRepositorySuccessor,
+  readApprovedT013NativeRepositorySuccessor,
   readApprovedWorkforceEligibilitySuccessor,
   readCandidateMigration,
 } from './verify-feature-012-migration-chain.mjs';
@@ -152,5 +154,48 @@ test('requires both exact F003 workforce-eligibility successor records', (t) => 
     writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
     assert.throws(() => readApprovedWorkforceEligibilitySuccessor(workspace), error);
     writeFileSync(path, original);
+  }
+});
+
+test('requires both exact T013 successor record pairs', (t) => {
+  const directory = 'specs/012-prescription-safety-governed-overrides/decisions';
+  const pairs = [
+    {
+      read: readApprovedFacilityCompositionSuccessor,
+      approval: 'f012-t013-facility-composition-approval-v1.json',
+      binding: 'f012-t013-facility-composition-successor-v1.json',
+      path: 'services/api/src/adapters/postgres/facility-service.ts',
+      activeBlob: '4b14b5bea6b4978d67d6199101d49ea21decf93f',
+    },
+    {
+      read: readApprovedT013NativeRepositorySuccessor,
+      approval: 'f012-t013-native-repository-approval-v1.json',
+      binding: 'f012-t013-native-repository-successor-v1.json',
+      path: 'services/api/src/adapters/postgres/identity-repository.ts',
+      activeBlob: '8ce98ee88b1ad41ab562f48d8244434bd6306887',
+    },
+  ];
+  for (const pair of pairs) {
+    const workspace = mkdtempSync(join(tmpdir(), 'shifaa-f012-t013-approval-test-'));
+    t.after(() => rmSync(workspace, { recursive: true }));
+    mkdirSync(join(workspace, directory), { recursive: true });
+    const records = [
+      [pair.approval, /exact Product Owner approval record/],
+      [pair.binding, /exact approved successor binding/],
+    ].map(([name, error]) => {
+      const path = join(workspace, directory, name);
+      const original = readFileSync(new URL(`../${directory}/${name}`, import.meta.url));
+      return { path, original, error };
+    });
+    for (const { path, original } of records) writeFileSync(path, original);
+    const approval = pair.read(workspace);
+    assert.equal(approval.owningIssues.join(','), '524');
+    assert.equal(approval.input.path, pair.path);
+    assert.equal(approval.input.active.blob, pair.activeBlob);
+    for (const { path, original, error } of records) {
+      writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
+      assert.throws(() => pair.read(workspace), error);
+      writeFileSync(path, original);
+    }
   }
 });
