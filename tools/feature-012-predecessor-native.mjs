@@ -62,9 +62,24 @@ const { app, repository } = await buildApp({
   feature011Allergies: allergyFixture?.service,
 });
 let serverError = '';
-app.addHook('onError', (_request, _reply, error) => {
-  serverError = String(error?.message ?? error).slice(0, 300);
-});
+if (repository && typeof repository === 'object') {
+  for (const name of [
+    'withAuthorityWriterTransaction',
+    'withRawTransaction',
+    'withExistingRawTransaction',
+  ]) {
+    const original = repository[name];
+    if (typeof original !== 'function') continue;
+    repository[name] = async (...args) => {
+      try {
+        return await original(...args);
+      } catch (error) {
+        serverError = String(error?.message ?? error).slice(0, 300);
+        throw error;
+      }
+    };
+  }
+}
 let checkpoint = 'database binding';
 let transport;
 try {
