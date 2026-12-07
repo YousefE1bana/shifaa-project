@@ -4662,12 +4662,21 @@ const workforceLegacyRoutes =
   "'/v1/facility-membership-invites/:token/accept')";
 
 function workforceLegacySnapshot(read) {
+  // Both revisions encrypt stored responses; legacy and corrected receipts
+  // are distinguished by route/request-hash identity, not encoding. The
+  // transition assertion is superset preservation of those identities.
   return read(`SELECT json_build_object(
-    'legacyCount',(SELECT count(*) FROM platform.idempotency_records
-      WHERE ${workforceLegacyRoutes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'),
-    'legacyHashes',(SELECT string_agg(request_hash, ',' ORDER BY request_hash)
+    'workforceCount',(SELECT count(*) FROM platform.idempotency_records
+      WHERE ${workforceLegacyRoutes}),
+    'workforceHashes',(SELECT string_agg(route_template || ':' || request_hash, ',' ORDER BY route_template, request_hash)
       FROM platform.idempotency_records
-      WHERE ${workforceLegacyRoutes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'));`);
+      WHERE ${workforceLegacyRoutes}));`);
+}
+
+function workforceHashesPreserved(before, after) {
+  const beforeHashes = new Set((before.workforceHashes ?? '').split(',').filter(Boolean));
+  const afterHashes = new Set((after.workforceHashes ?? '').split(',').filter(Boolean));
+  return [...beforeHashes].every((hash) => afterHashes.has(hash));
 }
 
 function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read) {
@@ -4740,10 +4749,12 @@ function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read
       WHERE usename = 'shifaa_api' AND state = 'idle in transaction'));`);
   assert.equal(drained.idleInTransaction, 0, 'Predecessor API transactions did not drain');
   const afterLegacy = workforceLegacySnapshot(read);
-  assert.ok(
-    afterLegacy.legacyCount > before.legacyCount,
-    'Predecessor revision did not create legacy receipts',
+  assert.equal(
+    afterLegacy.workforceCount,
+    before.workforceCount + 2,
+    'Predecessor revision did not create its two legacy receipts',
   );
+  assert.ok(workforceHashesPreserved(before, afterLegacy));
   report.legacyLivePhase.drainedIdleInTransaction = drained.idleInTransaction;
   report.legacyLivePhase.legacyReceiptsAfterLegacy = afterLegacy;
 }
@@ -4789,9 +4800,12 @@ function verifyWorkforceLiveDrain(
   assert.equal(corrected.accept.status, 200, 'Corrected acceptance after drain did not complete');
   assert.equal(corrected.replay.status, 200, 'Corrected replay after drain did not complete');
   assert.deepEqual(corrected.replay.body, corrected.accept.body);
-  const afterCorrected = read(legacySnapshot);
-  assert.equal(afterCorrected.legacyCount, afterLegacy.legacyCount);
-  assert.equal(afterCorrected.legacyHashes, afterLegacy.legacyHashes);
+  const afterCorrected = workforceLegacySnapshot(read);
+  assert.equal(afterCorrected.workforceCount, afterLegacy.workforceCount + 2);
+  assert.ok(
+    workforceHashesPreserved(afterLegacy, afterCorrected),
+    'Corrected cycle altered predecessor receipt identities',
+  );
   return {
     predecessorBase: liveDrain.predecessorBase,
     correctedBase: receipt.base,
