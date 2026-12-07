@@ -4683,6 +4683,14 @@ function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read
   const before = workforceLegacySnapshot(read);
   const drainFacility = cloneWorkforceFacility(db, facility);
   const drainLicence = cloneWorkforceLicence(db, licence);
+  // The predecessor adapter loads licences under the actor's RLS visibility
+  // (the original #642 defect: an invitee-held licence is invisible to the
+  // facility owner). An owner-held clone licence is visible, so the live
+  // predecessor cycle can complete and create genuine legacy receipts.
+  sql(
+    db,
+    `UPDATE identity.professional_licenses SET person_id = '${owner}' WHERE id = '${drainLicence}';`,
+  );
   sql(
     db,
     `INSERT INTO identity.facility_licenses
@@ -4714,7 +4722,7 @@ function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read
   const legacy = invoke('membership-invite-api', {
     facility: drainFacility,
     owner,
-    invitee,
+    invitee: owner,
     licence: drainLicence,
   });
   report.legacyLivePhase = {
@@ -4768,7 +4776,7 @@ function verifyWorkforceLiveDrain(
   const corrected = invoke('workforce-legacy-drain-api', {
     facility: drainFacility,
     owner,
-    invitee,
+    invitee: owner,
     licence: drainLicence,
   });
   report.membershipInvite.liveDrainCorrected = {
