@@ -74,9 +74,7 @@ function docker(args, { input, display = args, expected = 0 } = {}) {
     ...(outcome.status !== expected ? { stderrTail: stderrText.slice(-900) } : {}),
   });
   const detail =
-    stderrText
-      .split(/\r?\n/)
-      .find((line) => /Error|Cannot|ERR_|error:/.test(line)) ?? '';
+    stderrText.split(/\r?\n/).find((line) => /Error|Cannot|ERR_|error:/.test(line)) ?? '';
   assert.equal(
     outcome.status,
     expected,
@@ -4623,6 +4621,7 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       true,
     );
     report.membershipInvite.liveDrain = verifyWorkforceLiveDrain(
+      report,
       db,
       invoke,
       read,
@@ -4646,6 +4645,7 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
 }
 
 function verifyWorkforceLiveDrain(
+  report,
   db,
   invoke,
   read,
@@ -4668,8 +4668,24 @@ function verifyWorkforceLiveDrain(
       FROM platform.idempotency_records
       WHERE ${routes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'));`;
   const before = read(legacySnapshot);
+  // Isolated facility/licence clones keep the live transition independent
+  // of the membership already activated by the main corrected cycle.
+  const drainFacility = cloneWorkforceFacility(db, facility);
+  const drainLicence = cloneWorkforceLicence(db, licence);
   liveDrain.restage(liveDrain.predecessorBase);
-  const legacy = invoke('membership-invite-api', { facility, owner, invitee, licence });
+  const legacy = invoke('membership-invite-api', {
+    facility: drainFacility,
+    owner,
+    invitee,
+    licence: drainLicence,
+  });
+  report.membershipInvite.liveDrainLegacy = {
+    facility: drainFacility,
+    licence: drainLicence,
+    invite: legacy.invite,
+    accept: legacy.accept,
+    id: legacy.id,
+  };
   assert.equal(legacy.invite.status, 201, 'Predecessor invite did not complete');
   assert.equal(legacy.accept.status, 200, 'Predecessor acceptance did not complete');
   const drained = read(`SELECT json_build_object(
@@ -4682,7 +4698,18 @@ function verifyWorkforceLiveDrain(
     'Predecessor revision did not create legacy receipts',
   );
   liveDrain.restage(receipt.base);
-  const corrected = invoke('workforce-legacy-drain-api', { facility, owner, invitee, licence });
+  const corrected = invoke('workforce-legacy-drain-api', {
+    facility: drainFacility,
+    owner,
+    invitee,
+    licence: drainLicence,
+  });
+  report.membershipInvite.liveDrainCorrected = {
+    invite: corrected.invite,
+    accept: corrected.accept,
+    replay: corrected.replay,
+    id: corrected.id,
+  };
   assert.equal(corrected.invite.status, 201, 'Corrected invite after drain did not complete');
   assert.equal(corrected.accept.status, 200, 'Corrected acceptance after drain did not complete');
   assert.equal(corrected.replay.status, 200, 'Corrected replay after drain did not complete');
