@@ -10,6 +10,11 @@ The [January 15 graduation scope decision](decisions/graduation-demo-scope-2026-
 identifies this workspace as the F012 graduation deliverable. Its synthetic
 walkthrough is independent of the protected T010–T013 checkpoints.
 
+The [F012 graduation scope restoration](decisions/f012-graduation-scope-restoration-2026-12-07.md)
+supersedes that delivery-scope disposition: F012 live development is restored
+to active graduation scope, and this workspace remains integrated without
+being the sole deliverable or the redirected development target.
+
 ## Run locally
 
 Use Node 24.22.1 and pnpm 11.13.1, with workspace dependencies installed from
