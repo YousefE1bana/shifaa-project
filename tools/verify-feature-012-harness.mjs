@@ -3661,6 +3661,14 @@ function stageLinkedCoreApi(resource, entries, extraWorkspaces = [], base) {
     ['tools/feature-012-probe-workspaces.mjs', ...entries],
     base,
   );
+  // Restaging (mixed-version drain) replaces sources in the same target
+  // tree; clear prior workspace links so either revision's linker can
+  // recreate them without EEXIST.
+  exec(resource, [
+    'rm',
+    '-rf',
+    ...workspaces.map((workspace) => `${target}/${workspace}/node_modules`),
+  ]);
   exec(resource, [
     'node',
     '--input-type=module',
