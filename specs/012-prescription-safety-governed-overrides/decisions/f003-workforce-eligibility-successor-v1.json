@@ -4,7 +4,7 @@
   "disposition": "PREPARED_FOR_EXACT_APPROVAL",
   "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
   "integrationBase": "ed1b5707b3a71d207e369b2ff9f2e1bf5b08cdac",
-  "candidateRevision": "c91e4a99a50d172fb9fd9e28167f2d900217d57e",
+  "candidateRevision": "e026361ac631d98dfc515e482b6d438c4beac30f",
   "input": {
     "path": "services/api/src/adapters/postgres/facility-service.ts",
     "historical": {
@@ -27,12 +27,12 @@
   },
   "owningIssues": [642],
   "installedProof": {
-    "harnessRevision": "c91e4a99a50d172fb9fd9e28167f2d900217d57e",
-    "run": "85fc9bde-3cc8-403f-b84f-020167b55126",
+    "harnessRevision": "e026361ac631d98dfc515e482b6d438c4beac30f",
+    "run": "544e4424-9c69-4836-a9bd-fc39479a926b",
     "result": "PASS_F003_WORKFORCE_CANDIDATE_POSITIVE_AND_REPLAY",
-    "receiptSha256": "6635699f51cb3e5c866ce9bed33f0d0c83069f76366ebb845175bd94119d8c53",
+    "receiptSha256": "16154eb4c3400da6cbd06cb83a6d1097db0785983f0e5610dab92f70465e2462",
     "legacyReceiptsFailClosed": "Unexpired body-only legacy invite/acceptance receipts returned 409 idempotency-key-reused with slots unchanged at the integration revision.",
-    "liveMixedVersionDrain": "Not exercised with two live API revisions; transition prerequisite remains drain-old-writers before admitting corrected writers."
+    "liveMixedVersionDrain": "Exercised at the integration revision: predecessor revision ed1b570 completed a live invite (201) and acceptance (200) creating two legacy receipts, its step drained with zero idle-in-transaction API backends, the corrected migration/archive was then admitted, and a corrected cycle completed 201/200 with exact replay while every predecessor receipt identity remained unchanged."
   },
   "migrationChanges": ["supabase/migrations/20261112001209_f003_workforce_eligibility.sql"],
   "clinicalAuthority": false,

@@ -9,9 +9,9 @@
   },
   "bindingId": "SHIFAA-F012-F003-WORKFORCE-ELIGIBILITY-SUCCESSOR@1.0.0",
   "bindingVersion": "1.0.0",
-  "bindingSha256": "bb4033877f293669265ca90fc7c8bce2eb1dda86315f6f52cb479d716ee41d45",
-  "reviewedPackageCommit": "c91e4a99a50d172fb9fd9e28167f2d900217d57e",
-  "candidateRevision": "c91e4a99a50d172fb9fd9e28167f2d900217d57e",
+  "bindingSha256": "b480a82811b60144566b713a4ddb2dc9700b43dc90a88e9b6f09854bc39edae5",
+  "reviewedPackageCommit": "e026361ac631d98dfc515e482b6d438c4beac30f",
+  "candidateRevision": "e026361ac631d98dfc515e482b6d438c4beac30f",
   "integrationBase": "ed1b5707b3a71d207e369b2ff9f2e1bf5b08cdac",
   "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
   "owningIssues": [642],
@@ -33,7 +33,7 @@
   "scope": [
     "Exact-target workforce invitation/acceptance replay binding with concealed foreign-target denials; acceptance token commitment stored instead of the raw token.",
     "Private licence eligibility enforced inside the corrected adapter; licence numbers are never selected into workforce responses or replay authorisation.",
-    "Unexpired legacy body-only receipts fail closed (409) in corrected handlers; live mixed-version drain remains a transition prerequisite, not exercised by the single-revision installed proof."
+    "Unexpired legacy body-only receipts fail closed (409) in corrected handlers; live predecessor drain exercised at the integration revision (predecessor cycle drained with zero idle transactions before corrected admission)."
   ],
   "migrationChanges": ["supabase/migrations/20261112001209_f003_workforce_eligibility.sql"],
   "lifecycleAuthorization": false,

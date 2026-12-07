@@ -134,7 +134,7 @@ export function readApprovedWorkforceEligibilitySuccessor(candidateRoot) {
   return readApprovedSuccessor(
     candidateRoot,
     'f003-workforce-eligibility-approval-v1.json',
-    'c7510581b5dbba9dfe522f171be7029cde6ef574849c788e33fb8b2c7ed19aa1',
+    '9778f5926153e258bbbfca7761c9dacd89159952853b6e979a5e73b51a72d00a',
     'f003-workforce-eligibility-successor-v1.json',
   );
 }
