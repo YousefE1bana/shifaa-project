@@ -6,6 +6,10 @@ outside its application routes. The unsigned draft exists only in browser
 memory. The workspace has no authenticated sessions, API calls, database
 writes, real medication values, evaluator, review actions or signing.
 
+The [January 15 graduation scope decision](decisions/graduation-demo-scope-2026-12-07.md)
+identifies this workspace as the F012 graduation deliverable. Its synthetic
+walkthrough is independent of the protected T010–T013 checkpoints.
+
 ## Run locally
 
 Use Node 24.22.1 and pnpm 11.13.1, with workspace dependencies installed from
