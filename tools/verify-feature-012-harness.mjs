@@ -4671,7 +4671,7 @@ function verifyWorkforceLiveDrain(
   // Isolated facility/licence clones keep the live transition independent
   // of the membership already activated by the main corrected cycle.
   const drainFacility = cloneWorkforceFacility(db, facility);
-  const drainLicence = cloneWorkforceLicence(db, licence);
+  const drainLicence = licence;
   liveDrain.restage(liveDrain.predecessorBase);
   const legacy = invoke('membership-invite-api', {
     facility: drainFacility,
