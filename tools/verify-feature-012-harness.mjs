@@ -3759,6 +3759,8 @@ function readyRecoveryGateway(gateway, probe) {
 
 function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
   applyWriterBaseline(db, [auth, probe, gateway, mail]);
+  if (existsSync(resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs')))
+    seedWriterAdmission(db);
   const report = (receipt.predecessorNative = { inputs: [] });
   const workforceCandidate = mode === 'f003-workforce-correction-candidate';
   if (workforceCandidate) {
