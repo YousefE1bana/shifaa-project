@@ -4802,9 +4802,9 @@ function verifyWorkforceLiveDrain(
   assert.equal(corrected.replay.status, 200, 'Corrected replay after drain did not complete');
   assert.deepEqual(corrected.replay.body, corrected.accept.body);
   const afterCorrected = workforceLegacySnapshot(read);
-  assert.equal(afterCorrected.workforceCount, afterLegacy.workforceCount + 2);
+  assert.equal(afterCorrected.workforceCount, before.workforceCount + 2);
   assert.ok(
-    workforceHashesPreserved(afterLegacy, afterCorrected),
+    workforceHashesPreserved(before, afterCorrected),
     'Corrected cycle altered predecessor receipt identities',
   );
   return {
