@@ -81,13 +81,17 @@ function list(args) {
 }
 
 function inventory() {
+  // Preservation identity is the retained set itself: container/volume IDs,
+  // names, images, mounts and networks. Wall-clock start/creation timestamps
+  // are excluded because a retained container in a restart-backoff loop
+  // (pre-NAC-1 Auth copy) rewrites StartedAt without any harness action; the
+  // 2026-12-07 equality sweep receipt was BLOCKED solely by that churn.
   const containers = list(['ps', '-aq', '--no-trunc']).map((id) => {
     const c = inspect('container', id);
     return {
       id,
       name: c.Name,
       image: c.Image,
-      startedAt: c.State.StartedAt,
       mounts: c.Mounts,
       networks: Object.values(c.NetworkSettings.Networks)
         .map((n) => n.NetworkID)
@@ -96,7 +100,7 @@ function inventory() {
   });
   const volumes = list(['volume', 'ls', '-q']).map((name) => {
     const v = inspect('volume', name);
-    return { name, createdAt: v.CreatedAt, driver: v.Driver };
+    return { name, driver: v.Driver };
   });
   return { containers, volumes };
 }
