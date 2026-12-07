@@ -3,6 +3,14 @@
 > **Feature:** `012-prescription-safety-governed-overrides` · **Plan status:** `PLAN_APPROVED` · **Task inventory:** `TASKED / GENERATED_FOR_REVIEW`, 2026-11-12.
 > **Authorization:** Yousef Osama, Product Owner, direct “Authorize Tasks Phase Only” instruction, followed by “Authorize Tasks Analyze and Review Only” on 2026-11-12. This document includes the expressly authorized post-generation Tasks corrections; **all 86 implementation/verification tasks below remain unstarted, and publication, implementation and release remain separately gated**. A checked box requires actual acceptance evidence; none is checked here.
 
+## Graduation delivery scope
+
+The [January 15 graduation scope decision](decisions/graduation-demo-scope-2026-12-07.md)
+retains the isolated academic demo and removes the live F012 implementation
+from the graduation delivery plan. T010–T013 are **CANCELLED FROM GRADUATION
+SCOPE**. The protected task definitions and checkbox history remain as the
+engineering record. Read downstream dependencies through the scope decision.
+
 ## Effective input and execution boundary
 
 Read the [exact Plan approval](readiness/plan-approval-2026-11-12.md) (SHA-256 `d95797de61827aa474d5eb7bd52836c2e583f44d01d64f1b4a34f0d73a741ef1`) with its [post-merge authority reconciliation](readiness/post-merge-plan-approval-2026-11-12.md) (SHA-256 `d7b53e97de147a1e3cc1ee04f777d1b9a799f18b620cc1a7c6e73fcfb14c6825`). Canonical integration is `d62ec5d15d831552065da256ab7041e7f227964f`; local `codex/f012-specify-20261023` HEAD `aaa9a1afa6bb2d23c61548785649e8e434728563` has the identical tree `4b88327f46c46dc757d8fb8683d4efc40c5e8290`. This is not an unperformed merge or synchronization claim.
