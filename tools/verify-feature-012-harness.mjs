@@ -4689,7 +4689,9 @@ function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read
        (facility_id,license_type,number_ciphertext,number_hash,issuer,expires_on,licensed_activities,status,evidence_object_id)
      SELECT '${drainFacility}',license_type,number_ciphertext,
        sha256(convert_to('${drainFacility}','UTF8')),issuer,expires_on,licensed_activities,status,evidence_object_id
-       FROM identity.facility_licenses WHERE facility_id='${facility}';`,
+       FROM identity.facility_licenses WHERE facility_id='${facility}';
+     UPDATE identity.facilities SET created_by_person_id = '${owner}'
+       WHERE id = '${drainFacility}';`,
   );
   report.legacyLivePhaseArchiveSha256 = stageLinkedCoreApi(
     probe,
