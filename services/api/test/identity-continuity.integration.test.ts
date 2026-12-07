@@ -79,8 +79,11 @@ class RouteService implements IdentityContinuityServicePort {
       expiresAt: '2026-08-26T00:10:00.000Z',
     });
   }
-  public verifyMfaEnrollment() {
-    return this.invoked({
+  public async verifyMfaEnrollment() {
+    return this.commitMfaEnrollment(undefined, undefined, await this.prepareMfaEnrollment());
+  }
+  public async prepareMfaEnrollment() {
+    const result = await this.invoked({
       factor: {
         id: ids.factor,
         type: 'totp' as const,
@@ -98,7 +101,27 @@ class RouteService implements IdentityContinuityServicePort {
         restriction: null,
       },
     });
+    return {
+      enrollmentId: ids.factor,
+      requestBinding: 'synthetic-request-binding',
+      subjectId: ids.person,
+      sessionId: ids.session,
+      personId: ids.person,
+      restriction: null,
+      markerExpiresAtMs: Date.parse('2026-08-26T00:10:00.000Z'),
+      tokenExpiresAt: Date.parse('2026-08-26T00:15:00.000Z') / 1_000,
+      result,
+    };
   }
+
+  public async commitMfaEnrollment(
+    _context: unknown,
+    _body: unknown,
+    prepared: Awaited<ReturnType<RouteService['prepareMfaEnrollment']>>,
+  ) {
+    return prepared.result;
+  }
+
   public removeMfaFactor() {
     return this.invoked({
       removedFactorId: ids.factor,

@@ -25,7 +25,7 @@ import type {
 import type { Feature010EncounterActor } from '../../modules/feature-010/encounters.js';
 import type { PostgresIdentityRepository } from './identity-repository.js';
 
-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
+type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
 type ReferralRole = 'PAT' | 'GUA' | 'DEL' | 'CLN';
 
 interface ReferralCursor {
@@ -168,7 +168,7 @@ export class PostgresFeature010ReferralRepository implements Feature010ReferralR
     sourceEncounterId: Feature010Uuid,
     input: CreateReferralRequest,
   ): Promise<PendingSourceReferralProjection> {
-    return this.repository.withRawTransaction(async (sql) => {
+    return this.repository.withAuthorityWriterTransaction(async (sql) => {
       await this.setActor(sql, context.actor, 'createReferral', 'CLN');
       await sql`
         select set_config('shifaa.idempotency_key',${context.idempotencyKey},true),
@@ -254,7 +254,7 @@ export class PostgresFeature010ReferralRepository implements Feature010ReferralR
     expectedVersion: number,
     input: AcceptReferralRequest,
   ): Promise<ReferralAcceptanceResult> {
-    return this.repository.withRawTransaction(async (sql) => {
+    return this.repository.withAuthorityWriterTransaction(async (sql) => {
       await this.setActor(sql, context.actor, 'acceptReferral', 'PAT');
       await sql`
         select set_config('shifaa.idempotency_key',${context.idempotencyKey},true),

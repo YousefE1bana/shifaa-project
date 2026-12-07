@@ -15,6 +15,7 @@ import type {
   FactorRemovalMarker,
   RefreshRotationMarker,
   RecoveryResumeMarker,
+  PendingEnrollmentMarker,
 } from './types.js';
 
 const subjectId = '71000000-0000-4000-8000-000000000001';
@@ -57,6 +58,9 @@ class FakeAuth implements ContinuityAuthPort {
     };
   }
   public verifyAccessToken(token: string): Promise<VerifiedContinuitySession | undefined> {
+    if (token === 'synthetic-elevated-access-token') {
+      return Promise.resolve({ ...this.claims(), aal: 2 });
+    }
     return Promise.resolve(token === accessToken ? this.claims() : undefined);
   }
   public refresh(token: string): Promise<NativeSessionProjection> {
@@ -229,7 +233,7 @@ class FakeRepository implements ContinuityRepository {
   }> = [];
   public markers = new Map<
     string,
-    { enrollmentId: string; expiresAtMs: number; savedAt: number }
+    PendingEnrollmentMarker & { savedAt: number }
   >();
   public failAuditOnce = false;
   public failFactorEvidenceOnce = false;
@@ -244,6 +248,10 @@ class FakeRepository implements ContinuityRepository {
     return Promise.resolve(this.restriction);
   }
   public withSerializedFactorState<T>(_subjectId: string, work: () => Promise<T>): Promise<T> {
+    return work();
+  }
+
+  public withGuardedEnrollmentCompletion<T>(_subjectId: string, work: () => Promise<T>): Promise<T> {
     return work();
   }
 
@@ -335,12 +343,13 @@ class FakeRepository implements ContinuityRepository {
   public async findPendingEnrollmentMarker(input: {
     markerKey: string;
     liveOnly: boolean;
-  }): Promise<{ enrollmentId: string; expiresAtMs: number } | undefined> {
+  }): Promise<PendingEnrollmentMarker | undefined> {
     const rows = [...this.markers.entries()].sort((a, b) => b[1].savedAt - a[1].savedAt);
     for (const [key, marker] of rows) {
       if (key !== input.markerKey) continue;
       if (input.liveOnly && marker.expiresAtMs <= now.getTime()) continue;
-      return { enrollmentId: marker.enrollmentId, expiresAtMs: marker.expiresAtMs };
+      const { enrollmentId, expiresAtMs, prepared } = marker;
+      return { enrollmentId, expiresAtMs, ...(prepared === undefined ? {} : { prepared }) };
     }
     return undefined;
   }
@@ -348,10 +357,12 @@ class FakeRepository implements ContinuityRepository {
     markerKey: string;
     enrollmentId: string;
     expiresAt: string;
+    prepared?: NonNullable<PendingEnrollmentMarker['prepared']>;
   }): Promise<void> {
     this.markers.set(input.markerKey, {
       enrollmentId: input.enrollmentId,
       expiresAtMs: Date.parse(input.expiresAt),
+      ...(input.prepared === undefined ? {} : { prepared: input.prepared }),
       savedAt: now.getTime(),
     });
   }

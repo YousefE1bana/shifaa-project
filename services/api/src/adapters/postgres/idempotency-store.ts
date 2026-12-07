@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import type { TransactionSql } from 'postgres';
 
 import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
 import {
@@ -10,6 +11,12 @@ import {
   type StoredHttpResult,
 } from '../../platform/idempotency.js';
 import { PostgresIdentityRepository } from './identity-repository.js';
+
+const GUARDED_PREPARED_ROUTES: ReadonlySet<string> = new Set([
+  '/v1/auth/recovery/:caseId/complete',
+  '/v1/auth/register',
+  '/v1/auth/mfa/enroll/verify',
+]);
 
 interface ProtectedEnvelope {
   encoding: 'aes-256-gcm-v1';
@@ -126,6 +133,8 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
       this.now().getTime() + (input.retentionMs ?? 24 * 60 * 60_000),
     ).toISOString();
     if (input.prepare) {
+      if (input.guardAuthority)
+        throw new Error('Prepared authority routes require a named guarded completion');
       const reservation = await this.reserve<T, P>(input, scope, requestHash, expiresAt);
       if (reservation.kind === 'result') return reservation.result;
       let prepared: P;
@@ -141,7 +150,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
       }
       return this.complete(input, scope, requestHash, prepared);
     }
-    return this.repository.withRawTransaction(async (sql) => {
+    const commit = async (sql: TransactionSql): Promise<StoredHttpResult<T>> => {
       await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true),set_config('statement_timeout','10000',true),set_config('lock_timeout','5000',true)`;
       await sql`delete from platform.idempotency_records where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash} and expires_at<=${this.now().toISOString()}::timestamptz`;
       await sql`
@@ -171,7 +180,10 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
           response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now()
         where id=${record.id}::uuid`;
       return result;
-    });
+    };
+    return input.guardAuthority
+      ? this.repository.withAuthorityWriterTransaction(commit)
+      : this.repository.withRawTransaction(commit);
   }
 
   private async reserve<T, P>(
@@ -254,7 +266,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     requestHash: string,
     prepared: P,
   ): Promise<StoredHttpResult<T>> {
-    return this.repository.withRawTransaction(async (sql) => {
+    const commit = async (sql: TransactionSql): Promise<StoredHttpResult<T>> => {
       await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
       const [record] = await sql<
         IdempotencyRow[]
@@ -269,7 +281,12 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
         await sql`update platform.idempotency_records set state='completed',resource_type=null,response_status=${result.status},response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now() where id=${record.id}::uuid returning id`;
       if (completed.length !== 1) throw new Error('Prepared idempotency reservation was lost.');
       return result;
-    });
+    };
+    // Native preparation and its sealed checkpoint have already finished.
+    // The final receipt must be locked only after rank-zero admission.
+    if (scope.method === 'POST' && GUARDED_PREPARED_ROUTES.has(scope.routeTemplate))
+      return this.repository.withAuthorityWriterTransaction(commit);
+    return this.repository.withRawTransaction(commit);
   }
 
   private async removeReservation(scope: PersistedIdempotencyScope): Promise<void> {

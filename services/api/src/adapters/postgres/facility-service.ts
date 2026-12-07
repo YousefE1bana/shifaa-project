@@ -115,7 +115,18 @@ export class PostgresFacilityOnboardingService {
     actor: FacilityActor,
     ...args: unknown[]
   ): Promise<T> {
-    return this.repository.withRawTransaction(async (sql) => {
+    const readOnly = new Set<MethodName>([
+      'getFacility',
+      'listFacilityCases',
+      'getProfessionalLicense',
+      'listProfessionalCases',
+      'listMemberships',
+      'listGrants',
+    ]).has(method);
+    const transaction = readOnly
+      ? this.repository.withRawTransaction.bind(this.repository)
+      : this.repository.withAuthorityWriterEffect.bind(this.repository);
+    return transaction(async (sql) => {
       await this.setActorContext(sql, actor);
       const delegate = new FacilityOnboardingService(this.now);
       await this.hydrate(sql, delegate);
@@ -159,14 +170,6 @@ export class PostgresFacilityOnboardingService {
           body,
         });
       }
-      const readOnly = new Set<MethodName>([
-        'getFacility',
-        'listFacilityCases',
-        'getProfessionalLicense',
-        'listProfessionalCases',
-        'listMemberships',
-        'listGrants',
-      ]).has(method);
       if (!readOnly)
         await this.persist(
           sql,
@@ -454,7 +457,7 @@ export class PostgresFacilityOnboardingService {
     return this.invoke('listMemberships', a, id, q);
   }
   inviteMember(actor: FacilityActor, facilityId: string, body: MembershipInviteInput) {
-    return this.repository.withRawTransaction(async (sql) => {
+    return this.repository.withAuthorityWriterEffect(async (sql) => {
       await this.setActorContext(sql, actor);
       const [facility] = await sql<WorkforceFacility[]>`
         select created_by_person_id, facility_status
@@ -495,7 +498,7 @@ export class PostgresFacilityOnboardingService {
   }
 
   acceptMembership(actor: FacilityActor, token: string) {
-    return this.repository.withRawTransaction(async (sql) => {
+    return this.repository.withAuthorityWriterEffect(async (sql) => {
       await this.setActorContext(sql, actor);
       const digest = createHash('sha256').update(token, 'utf8').digest();
       // Resolve the subject's bound token before assigning its lifecycle error.

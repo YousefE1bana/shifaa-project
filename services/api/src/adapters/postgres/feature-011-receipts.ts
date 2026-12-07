@@ -7,6 +7,9 @@ import type {
   ReceiptRecord,
   ReceiptStore,
 } from '../../modules/feature-011/mutation-receipts.js';
+import { retainSourceWriter } from './feature-012-source-fence.js';
+export type F011WriterAdmission = Parameters<typeof retainSourceWriter>[1];
+
 const operations = {
   createAllergy: {
     fn: 'clinical.create_allergy_api_v1',
@@ -55,7 +58,10 @@ function probeInput(scope: MutationScope): Readonly<Record<string, unknown>> {
 }
 /** Fresh root pool only. It never inherits a transaction holding caller locks. */
 export class PostgresFeature011Receipts implements ReceiptStore {
-  constructor(private readonly pool: Sql) {
+  constructor(
+    private readonly pool: Sql,
+    private readonly writerAdmission?: F011WriterAdmission,
+  ) {
     if (typeof pool.begin !== 'function') deny();
   }
   private async context(tx: Tx, scope: MutationScope): Promise<void> {
@@ -184,6 +190,9 @@ export class PostgresFeature011Receipts implements ReceiptStore {
     work: (meta: ReceiptRecord, projection: unknown) => { envelope: Envelope; http: HttpReceipt },
   ): Promise<{ value: HttpReceipt } | { replay: ReceiptRecord }> {
     return this.pool.begin(async (tx) => {
+      if (!this.writerAdmission) throw Error('F012 writer admission is unavailable');
+      await tx`SELECT set_config('lock_timeout','5000',true),set_config('statement_timeout','10000',true)`;
+      await retainSourceWriter(tx, this.writerAdmission);
       await this.context(tx, scope);
       const domain = await this.call(tx, scope, input),
         record = await this.record(tx, scope, domain);

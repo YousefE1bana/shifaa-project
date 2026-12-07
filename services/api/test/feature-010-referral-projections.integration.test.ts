@@ -113,8 +113,13 @@ function serviceFor(
   calls: ListCall[],
 ): Feature010ReferralService {
   const sql = sqlFor(data, calls);
-  const transactionRepository: Pick<PostgresIdentityRepository, 'withRawTransaction'> = {
+  const transactionRepository: Pick<
+    PostgresIdentityRepository,
+    'withRawTransaction' | 'withAuthorityWriterTransaction'
+  > = {
     withRawTransaction: async <T>(work: (transaction: TransactionSql) => Promise<T>) => work(sql),
+    withAuthorityWriterTransaction: async <T>(work: (transaction: TransactionSql) => Promise<T>) =>
+      work(sql),
   };
   const repository = new PostgresFeature010ReferralRepository(
     transactionRepository,

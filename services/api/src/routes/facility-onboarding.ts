@@ -167,6 +167,7 @@ async function mutate(
     route: binding?.route ?? request.routeOptions.url ?? request.url,
     key: key(request),
     body: binding ? binding.body : request.body,
+    guardAuthority: true,
     ...(binding && { authorizeReplay: (body) => binding.authorizeReplay(actor, body) }),
     work: async () => ({ status, headers: noStore, body: await operation(actor) }),
   });

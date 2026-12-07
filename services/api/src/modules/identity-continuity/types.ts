@@ -18,6 +18,7 @@ import type {
   VerifyEnrollmentRequest,
   EnrollmentSecretResult,
 } from '@shifaa/contracts/identity-continuity';
+import type { EnrollmentMarker, PreparedEnrollment } from './bound-enrollment.js';
 import type { NativeSessionProjection } from '@shifaa/auth';
 
 export type NativeAuthorityProfile = 'workforce_sensitive' | 'subject_projection_read';
@@ -34,6 +35,8 @@ export interface NativeAuthorityBinding {
 }
 
 export type ContinuityRestriction = 'mfa_enrollment_only' | 'recovery_expired' | null;
+export type PreparedMfaEnrollment = PreparedEnrollment<FactorResult>;
+
 
 export const guardianshipReviewPurpose = 'guardianship_review' as const;
 
@@ -137,15 +140,13 @@ export interface FactorRemovalMarker {
   expiresAt: string;
 }
 
-export interface PendingEnrollmentMarker {
-  enrollmentId: string;
-  expiresAtMs: number;
-}
+export type PendingEnrollmentMarker = EnrollmentMarker<FactorResult>;
 
 export interface ContinuityRepository {
   isNativeSessionCurrent(sessionId: string, subjectId: string, claimedAal: 1 | 2): Promise<boolean>;
   restrictionForSession(sessionId: string, subjectId: string): Promise<ContinuityRestriction>;
   withSerializedFactorState<T>(subjectId: string, work: () => Promise<T>): Promise<T>;
+  withGuardedEnrollmentCompletion<T>(subjectId: string, work: () => Promise<T>): Promise<T>;
   withDurableSerializedFactorState<T>(subjectId: string, work: () => Promise<T>): Promise<T>;
   appendAudit(input: ContinuityAuditInput): Promise<void>;
   appendFactorChangedEvidence(input: FactorChangedEvidence): Promise<void>;
@@ -179,6 +180,7 @@ export interface ContinuityRepository {
     markerKey: string;
     enrollmentId: string;
     expiresAt: string;
+    prepared?: PreparedMfaEnrollment;
   }): Promise<void>;
   consumePendingEnrollmentMarker(input: { markerKey: string }): Promise<void>;
   completeRestrictedEnrollmentCase(input: {
@@ -258,6 +260,15 @@ export interface IdentityContinuityServicePort {
   verifyMfaEnrollment(
     context: ContinuityRequestContext,
     body: VerifyEnrollmentRequest,
+  ): Promise<FactorResult>;
+  prepareMfaEnrollment(
+    context: ContinuityRequestContext,
+    body: VerifyEnrollmentRequest,
+  ): Promise<PreparedMfaEnrollment>;
+  commitMfaEnrollment(
+    context: ContinuityRequestContext,
+    body: VerifyEnrollmentRequest,
+    prepared: PreparedMfaEnrollment,
   ): Promise<FactorResult>;
   removeMfaFactor(
     context: ContinuityRequestContext,

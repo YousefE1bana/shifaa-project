@@ -153,6 +153,7 @@ async function executeMutation<T>(
   principal: string,
   status: number,
   work: () => Promise<T>,
+  guardAuthority?: true,
 ) {
   const result = await deps.idempotency.execute({
     principal,
@@ -160,6 +161,7 @@ async function executeMutation<T>(
     route: request.routeOptions.url ?? request.url,
     key: idempotencyKey(request),
     body: request.body,
+    ...(guardAuthority ? { guardAuthority } : {}),
     work: async () => ({ status, headers: noStoreHeaders, body: await work() }),
   });
   return reply.status(result.status).headers(result.headers).send(result.body);
@@ -403,8 +405,9 @@ export async function registerIdentityOnboardingRoutes(
     { schema: { body: requestSchemas.recordConsent } },
     async (request, reply) => {
       const actor = await actorFor(request, deps.service);
-      return executeMutation(request, reply, deps, actor.principal, 201, () =>
-        deps.service.recordConsent(actor, request.body as ConsentInput, request.id),
+      return executeMutation(
+        request, reply, deps, actor.principal, 201,
+        () => deps.service.recordConsent(actor, request.body as ConsentInput, request.id), true,
       );
     },
   );
@@ -412,8 +415,9 @@ export async function registerIdentityOnboardingRoutes(
   app.post('/v1/privacy/consents/:consentId/withdraw', async (request, reply) => {
     const actor = await actorFor(request, deps.service);
     const { consentId } = request.params as { consentId: string };
-    return executeMutation(request, reply, deps, actor.principal, 200, () =>
-      deps.service.withdrawConsent(actor, consentId, parseIfMatch(request), request.id),
+    return executeMutation(
+      request, reply, deps, actor.principal, 200,
+      () => deps.service.withdrawConsent(actor, consentId, parseIfMatch(request), request.id), true,
     );
   });
 

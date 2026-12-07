@@ -49,7 +49,7 @@ import type {
 } from '../../modules/clinic-scheduling/index.js';
 import type { PostgresIdentityRepository } from './identity-repository.js';
 
-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
+type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
 
 type ClinicSchedulingMutationResponseByOperation = {
   createSchedule: Schedule;
@@ -699,7 +699,13 @@ export class PostgresClinicSchedulingService
     if (requireIdempotency && (!request.idempotencyKey || !request.requestHash)) {
       throw new Error('An idempotency key and request hash are required for mutations.');
     }
-    return this.repository.withRawTransaction(async (sql) => {
+    const useAdmission =
+      requireIdempotency &&
+      (action === 'appointment.manage' || action === 'queue.manage' || action === 'absence.manage');
+    const localTransaction = useAdmission
+      ? this.repository.withAuthorityWriterTransaction.bind(this.repository)
+      : this.repository.withRawTransaction.bind(this.repository);
+    return localTransaction(async (sql) => {
       await sql`
         select set_config('shifaa.person_id',${actor.personId},true),
           set_config('shifaa.principal',${actor.principal},true),

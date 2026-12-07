@@ -8,6 +8,7 @@ import type {
   ContinuityRepository,
   ContinuityRestriction,
   PendingEnrollmentMarker,
+  PreparedMfaEnrollment,
   FactorRemovalMarker,
   RefreshRotationMarker,
   RecoveryResumeMarker,
@@ -185,6 +186,16 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     });
   }
 
+  public async withGuardedEnrollmentCompletion<T>(
+    subjectId: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    return this.repository.withRawTransaction(async (sql) => {
+      this.repository.requireAuthorityWriterTransaction(sql);
+      return this.withSerializedFactorState(subjectId, work);
+    });
+  }
+
   public async withDurableSerializedFactorState<T>(
     subjectId: string,
     work: () => Promise<T>,
@@ -323,9 +334,13 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
               expiresAt: String(row.response_body.expiresAt ?? ''),
             },
             new Date(0),
-          ) as { enrollmentId?: unknown };
+          ) as { enrollmentId?: unknown; prepared?: PreparedMfaEnrollment };
           if (typeof envelope.enrollmentId !== 'string') return undefined;
-          return { enrollmentId: envelope.enrollmentId, expiresAtMs: Date.parse(row.expires_at) };
+          return {
+            enrollmentId: envelope.enrollmentId,
+            expiresAtMs: Date.parse(row.expires_at),
+            ...(envelope.prepared === undefined ? {} : { prepared: envelope.prepared }),
+          };
         } catch {
           return undefined;
         }
@@ -339,6 +354,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     markerKey: string;
     enrollmentId: string;
     expiresAt: string;
+    prepared?: PreparedMfaEnrollment;
   }): Promise<void> {
     await this.repository.withRawTransaction(async (sql) => {
       const scope = persistedIdempotencyScope(input.markerKey, input.enrollmentId);
@@ -351,7 +367,10 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
           where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash}
             and route_template=${PENDING_MARKER_ROUTE}`;
         const sealed = this.cipher.seal(
-          { enrollmentId: input.enrollmentId },
+          {
+            enrollmentId: input.enrollmentId,
+            ...(input.prepared === undefined ? {} : { prepared: input.prepared }),
+          },
           new Date(input.expiresAt),
         );
         const sealedJson = sealed as unknown as Record<string, string>;
@@ -439,6 +458,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     occurredAt: string;
   }): Promise<void> {
     await this.repository.withRawTransaction(async (sql) => {
+      this.repository.requireAuthorityWriterTransaction(sql);
       const [mapping] = await sql<{ person_id: string | null }[]>`
         select platform.resolve_person_id(${input.subjectId}::uuid)::text person_id`;
       if (!mapping?.person_id)
@@ -528,7 +548,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     handleDigest: Uint8Array;
     caseTokenDigest: Uint8Array;
   }): Promise<{ personId: string }> {
-    return this.repository.withRawTransaction(async (sql) => {
+    return this.repository.withAuthorityWriterTransaction(async (sql) => {
       await sql`
         select set_config('shifaa.action','completeRecovery',true),
                set_config('shifaa.case_id',${input.caseId},true)`;
@@ -705,7 +725,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     grantDigest: Uint8Array;
     expiresAt: string;
   }): Promise<void> {
-    await this.repository.withRawTransaction(async (sql) => {
+    await this.repository.withAuthorityWriterTransaction(async (sql) => {
       await sql`select set_config('shifaa.person_id',${input.personId},true),
                        set_config('shifaa.actor_role','PAT',true),
                        set_config('shifaa.aal','1',true),
@@ -811,7 +831,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     caseId: string;
     personId: string;
   }): Promise<void> {
-    await this.repository.withRawTransaction(async (sql) => {
+    await this.repository.withAuthorityWriterTransaction(async (sql) => {
       await sql`
         select set_config('shifaa.person_id',${input.personId},true),
                set_config('shifaa.actor_role','PAT',true),
@@ -843,6 +863,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     occurredAt: string;
   }): Promise<void> {
     await this.repository.withRawTransaction(async (sql) => {
+      this.repository.requireAuthorityWriterTransaction(sql);
       await sql`
         select set_config('shifaa.person_id',${input.personId},true),
                set_config('shifaa.actor_role','PAT',true),
@@ -925,7 +946,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     action: 'submit_proof' | 'decide',
   ): Promise<TransitionResult> {
     try {
-      return await this.repository.withRawTransaction(async (sql) => {
+      return await this.repository.withAuthorityWriterEffect(async (sql) => {
         const role = action === 'decide' ? 'ADM-SUPPORT' : 'PAT';
         const requestHash = createHash('sha256')
           .update(
