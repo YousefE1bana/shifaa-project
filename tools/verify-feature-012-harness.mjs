@@ -1992,7 +1992,7 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
   const deniedSubject = '74120000-0000-4000-8000-000000000003';
   const admission = `SELECT platform.f012_lock_admission_v1('${deployment}', '${epoch}', true);`;
   const onboard = (subject) =>
-    `SELECT 'onboarded', count(*) FROM platform.register_identity_onboarding(
+    `${focusedWriters ? admission + '\n' : ''}SELECT 'onboarded', count(*) FROM platform.register_identity_onboarding(
       '${subject}', '${subject}@t012.invalid', 'en-EG');`;
   const identity = (subject) =>
     observedSql(
@@ -2029,7 +2029,7 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
   }
 
   const t013Builder = resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs');
-  if (existsSync(t013Builder)) {
+  if (focusedWriters && existsSync(t013Builder)) {
     const { buildOnlineWriterSql } = await import(pathToFileURL(t013Builder).href);
     const onboardingSql = readFileSync(
       safeSource(root, 'experiments/f012-t013-recovery/onboarding-participation.sql'),
@@ -2237,11 +2237,12 @@ async function runContextWriterOrder(
   const context = (person) => `SET LOCAL shifaa.person_id = '${person}';
     SET LOCAL shifaa.actor_role = 'PAT'; SET LOCAL shifaa.aal = '1';
     SET LOCAL shifaa.purposes = 'family_support';`;
+  const contendWriter = (statement, role) => contend(admission + '\n' + statement, role);
   let cases;
   if (focusedWriters === 'allergy') {
     cases = [allergyInsertWriter(patient)];
   } else if (focusedWriters === 'familyGrant') {
-    cases = [familyGrantWriter(db, contend, context, { patientPerson, patient, delegate })];
+    cases = [familyGrantWriter(db, contendWriter, context, { patientPerson, patient, delegate })];
   } else if (focusedWriters === 'workforceTermination') {
     cases = [workforceTerminationWriter(db, { owner: patientPerson, clinician: delegate })];
   } else if (focusedWriters === 'appointmentCancellation') {
@@ -2251,7 +2252,7 @@ async function runContextWriterOrder(
     const fixture = seedEncounterWriter(db, { patientPerson, clinician: delegate, unrelated });
     const call = queueCallWriter(db, fixture);
     if (focusedWriters === 'encounterCreate') {
-      const called = contend(context(delegate) + call.write);
+      const called = contendWriter(context(delegate) + call.write);
       receipt.participatingWriters.encounterCreateCalledQueue = called;
       assert.equal(called.exit, 0, called.stderr);
       assert.match(called.stdout, call.written);
@@ -2264,7 +2265,7 @@ async function runContextWriterOrder(
   } else if (focusedWriters === 'allergyVerification') {
     const fixture = seedEncounterWriter(db, { patientPerson, clinician: delegate, unrelated });
     const first = allergyInsertWriter(patient);
-    const seeded = contend(context(patientPerson) + first.write);
+    const seeded = contendWriter(context(patientPerson) + first.write);
     results.allergyVerificationSeed = seeded;
     assert.equal(seeded.exit, 0, seeded.stderr);
     assert.match(seeded.stdout, first.written);
@@ -2280,7 +2281,12 @@ async function runContextWriterOrder(
         : encounterParticipantWriter(fixture),
     ];
   } else {
-    cases = familyAndConsentWriters(contend, context, { patientPerson, patient, delegate, prefix });
+    cases = familyAndConsentWriters(contendWriter, context, {
+      patientPerson,
+      patient,
+      delegate,
+      prefix,
+    });
   }
   const admissionControl = await hold(admission, (holder) => ({
     holder,
@@ -2294,11 +2300,11 @@ async function runContextWriterOrder(
   receipt.participatingWriters.focusedAdmissionControl = admissionControl;
   for (const test of cases) {
     const state = () => observedSql(db, test.state);
-    const write = context(test.actor ?? patientPerson) + test.write;
+    const write = admission + '\n' + context(test.actor ?? patientPerson) + test.write;
     const initial = state();
     assert.equal(initial.exit, 0, initial.stderr);
     assert.equal(initial.stdout, test.before);
-    const unrelatedWriter = contend(context(unrelated) + test.write);
+    const unrelatedWriter = contendWriter(context(unrelated) + test.write);
     assert.equal(unrelatedWriter.exit, test.deniedExit, unrelatedWriter.stderr);
     assert.match(unrelatedWriter.stdout + unrelatedWriter.stderr, test.denied);
     assert.deepEqual(state(), initial);
