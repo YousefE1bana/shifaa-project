@@ -4,6 +4,11 @@ Snapshot of remote `main` at `c9cf83a26fb29c7d20f8a4f45675fd082aa8744c`,
 2026-11-28. The owning task ledger and GitHub carry the current acceptance and
 integration status.
 
+The [December 7 F012 graduation scope decision](../../specs/012-prescription-safety-governed-overrides/decisions/graduation-demo-scope-2026-12-07.md)
+records the January 15 demo and the cancelled live graduation scope, including
+downstream dependencies. The snapshot below continues to record the protected
+product track and its checkpoint history.
+
 | Area                      | State and next action                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Delivery governance       | Constitution 4.0.0 and the Autonomous Engineering Delivery Policy were ratified and integrated in [PR #609](https://github.com/YousefE1bana/shifaa-project/pull/609).                                                                                                                                                                                                                                                      |
