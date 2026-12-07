@@ -4691,7 +4691,24 @@ function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read
        sha256(convert_to('${drainFacility}','UTF8')),issuer,expires_on,licensed_activities,status,evidence_object_id
        FROM identity.facility_licenses WHERE facility_id='${facility}';`,
   );
-  stageLinkedCoreApi(probe, entries, [], predecessorBase);
+  report.legacyLivePhaseArchiveSha256 = stageLinkedCoreApi(
+    probe,
+    entries,
+    [],
+    predecessorBase,
+  );
+  const visibilityOut = sql(
+    db,
+    `BEGIN;
+     SET LOCAL shifaa.person_id = '${owner}';
+     SET SESSION AUTHORIZATION shifaa_api;
+     SELECT count(*) FROM identity.facilities WHERE id = '${drainFacility}';
+     ROLLBACK;`,
+  );
+  report.legacyLivePhaseVisibility = visibilityOut
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^\d+$/.test(line));
   const legacy = invoke('membership-invite-api', {
     facility: drainFacility,
     owner,
