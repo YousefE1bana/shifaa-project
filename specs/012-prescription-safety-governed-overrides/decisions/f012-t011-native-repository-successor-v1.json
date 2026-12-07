@@ -1,0 +1,25 @@
+{
+  "bindingId": "SHIFAA-F012-T011-NATIVE-REPOSITORY-SUCCESSOR@1.0.0",
+  "version": "1.0.0",
+  "disposition": "PREPARED_FOR_EXACT_APPROVAL",
+  "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+  "integrationBase": "f211392fc400d55e8dabecadf6ecd21c809ad9cd",
+  "candidateRevision": "f3e640f3859a266fb610b8ddf632fc90370d3dc3",
+  "input": {
+    "path": "services/api/src/adapters/postgres/identity-repository.ts",
+    "historical": {
+      "blob": "b35c65349ac98eb6a8f8c1f80b3e7fdcb2a35b64",
+      "sha256": "5ccdc43ab2192748722d3348984eafc44297f2277f31dcf90bfe963dc1196cda"
+    },
+    "candidate": {
+      "blob": "8ce98ee88b1ad41ab562f48d8244434bd6306887",
+      "sha256": "23e8213f00f0ea6b6df811af689e7e4e8e7e3ff2605ce5018de90dc8d47b6378"
+    }
+  },
+  "owningIssues": [522],
+  "formattingNote": "Candidate blob is the f3e640f3 implementation blob b453caa6d43743074247080bebb0739807ecc839 after a Prettier line-wrap only; no semantic change.",
+  "authorization": null,
+  "migrationChanges": [],
+  "clinicalAuthority": false,
+  "lifecycleAuthorization": false
+}
