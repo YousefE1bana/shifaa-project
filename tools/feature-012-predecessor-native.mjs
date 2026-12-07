@@ -70,9 +70,10 @@ if (repository && typeof repository === 'object') {
   ]) {
     const original = repository[name];
     if (typeof original !== 'function') continue;
+    const bound = original.bind(repository);
     repository[name] = async (...args) => {
       try {
-        return await original(...args);
+        return await bound(...args);
       } catch (error) {
         serverError = String(error?.message ?? error).slice(0, 300);
         throw error;
