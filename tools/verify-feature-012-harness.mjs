@@ -4683,6 +4683,14 @@ function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read
   const before = workforceLegacySnapshot(read);
   const drainFacility = cloneWorkforceFacility(db, facility);
   const drainLicence = cloneWorkforceLicence(db, licence);
+  sql(
+    db,
+    `INSERT INTO identity.facility_licenses
+       (facility_id,license_type,number_ciphertext,number_hash,issuer,expires_on,licensed_activities,status,evidence_object_id)
+     SELECT '${drainFacility}',license_type,number_ciphertext,
+       sha256(convert_to('${drainFacility}','UTF8')),issuer,expires_on,licensed_activities,status,evidence_object_id
+       FROM identity.facility_licenses WHERE facility_id='${facility}';`,
+  );
   stageLinkedCoreApi(probe, entries, [], predecessorBase);
   const legacy = invoke('membership-invite-api', {
     facility: drainFacility,
