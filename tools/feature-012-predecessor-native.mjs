@@ -75,7 +75,7 @@ if (repository && typeof repository === 'object') {
       try {
         return await bound(...args);
       } catch (error) {
-        serverError = String(error?.message ?? error).slice(0, 300);
+        if (!serverError) serverError = String(error?.message ?? error).slice(0, 300);
         throw error;
       }
     };
