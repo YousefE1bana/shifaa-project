@@ -1,16 +1,123 @@
+diff --git a/services/api/src/adapters/postgres/authority-writer-transactions.ts b/services/api/src/adapters/postgres/authority-writer-transactions.ts
+new file mode 100644
+index 0000000..7326238
+--- /dev/null
++++ b/services/api/src/adapters/postgres/authority-writer-transactions.ts
+@@ -0,0 +1,32 @@
++// The adapter supplies an outermost transaction and the existing T009 lock.
++export class AuthorityWriterTransactions<Tx extends object> {
++  private readonly retained = new WeakSet<Tx>();
++  private readonly beginFresh: <Result>(work: (sql: Tx) => Promise<Result>) => Promise<Result>;
++  private readonly retainExclusive: (sql: Tx) => Promise<unknown>;
++
++  constructor(
++    beginFresh: <Result>(work: (sql: Tx) => Promise<Result>) => Promise<Result>,
++    retainExclusive: (sql: Tx) => Promise<unknown>,
++  ) {
++    this.beginFresh = beginFresh;
++    this.retainExclusive = retainExclusive;
++  }
++
++  run<Result>(work: (sql: Tx) => Promise<Result>): Promise<Result> {
++    return this.beginFresh(async (sql) => {
++      await this.retainExclusive(sql);
++      this.retained.add(sql);
++      try {
++        return await work(sql);
++      } finally {
++        this.retained.delete(sql);
++      }
++    });
++  }
++
++  requireRetained(sql: Tx): void {
++    if (!this.retained.has(sql)) {
++      throw new Error('F012 authority writer requires the retained outer transaction');
++    }
++  }
++}
+diff --git a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
+index 2f69f34..ca24593 100644
+--- a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
++++ b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
+@@ -23,7 +23,7 @@ const filter = {
+ function fakeRepository(response: unknown) {
+   const calls: unknown[][] = [];
+   const statements: string[] = [];
+-  let transactionCount = 0;
++  const transactions: Array<'ordinary' | 'authority'> = [];
+   const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+     calls.push(values);
+     statements.push(strings.join(''));
+@@ -33,12 +33,16 @@ function fakeRepository(response: unknown) {
+   return {
+     calls,
+     statements,
+-    get transactionCount() {
+-      return transactionCount;
+-    },
++    transactions,
+     repository: {
+-      withRawTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
+-        transactionCount += 1;
++      withRawTransaction: <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
++        transactions.push('ordinary');
++        return work(sql);
++      },
++      withAuthorityWriterTransaction: <T>(
++        work: (sql: TransactionSql) => Promise<T>,
++      ): Promise<T> => {
++        transactions.push('authority');
+         return work(sql);
+       },
+     },
+@@ -122,6 +126,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+       ),
+     ).rejects.toThrow('invalid response DTO');
+ 
++    expect(fake.transactions).toEqual(['authority']);
+     expect(fake.statements.at(-1)).toContain('clinical.reschedule_appointment_v1');
+     expect(fake.statements.at(-1)).not.toContain(reason);
+     expect(fake.calls.at(-1)?.at(-1)).toBe(reason);
+@@ -141,7 +146,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+         adapter.getQueue(actor, filter, { cursor: 'not-a-cursor', limit: 1 }),
+       ),
+     ).rejects.toThrow('Invalid queue cursor');
+-    expect(fake.transactionCount).toBe(0);
++    expect(fake.transactions).toEqual([]);
+   });
+ 
+   it('binds the complete discovery key and queue tuple when following cursors', async () => {
+@@ -194,6 +199,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+     const first = await adapter.searchDoctors(null, { near: '30,31' }, { limit: 1 });
+     expect(first.nextCursor).toEqual(expect.any(String));
+     await adapter.searchDoctors(null, { near: '30,31' }, { cursor: first.nextCursor!, limit: 1 });
++    expect(fake.transactions).toEqual(['ordinary', 'ordinary']);
+     const searchCall = fake.calls.at(-1)!;
+     expect(searchCall.slice(6, 9)).toEqual([10, filter.doctorId, filter.facilityId]);
+ 
+@@ -232,6 +238,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+     const firstQueue = await queueAdapter.getQueue(actor, filter, { limit: 1 });
+     expect(firstQueue.nextCursor).toEqual(expect.any(String));
+     await queueAdapter.getQueue(actor, filter, { cursor: firstQueue.nextCursor!, limit: 1 });
++    expect(queueFake.transactions).toEqual(['ordinary', 'ordinary']);
+     const queueCall = queueFake.calls.at(-1)!;
+     expect(queueCall.slice(3, 9)).toEqual([0, 1, 1, queue.entries[0]!.id, 3, 2]);
+   });
 diff --git a/services/api/src/adapters/postgres/clinic-scheduling-service.ts b/services/api/src/adapters/postgres/clinic-scheduling-service.ts
+index 4d3654f..5c43e2a 100644
 --- a/services/api/src/adapters/postgres/clinic-scheduling-service.ts
 +++ b/services/api/src/adapters/postgres/clinic-scheduling-service.ts
-@@ -49,7 +49,7 @@
+@@ -49,7 +49,7 @@ import type {
  } from '../../modules/clinic-scheduling/index.js';
  import type { PostgresIdentityRepository } from './identity-repository.js';
-
+ 
 -type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
 +type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
-
+ 
  type ClinicSchedulingMutationResponseByOperation = {
    createSchedule: Schedule;
-@@ -699,7 +699,13 @@
+@@ -699,7 +699,13 @@ export class PostgresClinicSchedulingService
      if (requireIdempotency && (!request.idempotencyKey || !request.requestHash)) {
        throw new Error('An idempotency key and request hash are required for mutations.');
      }
@@ -26,9 +133,10 @@ diff --git a/services/api/src/adapters/postgres/clinic-scheduling-service.ts b/s
          select set_config('shifaa.person_id',${actor.personId},true),
            set_config('shifaa.principal',${actor.principal},true),
 diff --git a/services/api/src/adapters/postgres/facility-service.ts b/services/api/src/adapters/postgres/facility-service.ts
+index 15997a1..3d4811e 100644
 --- a/services/api/src/adapters/postgres/facility-service.ts
 +++ b/services/api/src/adapters/postgres/facility-service.ts
-@@ -91,7 +91,18 @@
+@@ -91,7 +91,18 @@ export class PostgresFacilityOnboardingService {
      actor: FacilityActor,
      ...args: unknown[]
    ): Promise<T> {
@@ -48,7 +156,7 @@ diff --git a/services/api/src/adapters/postgres/facility-service.ts b/services/a
        await sql`select set_config('shifaa.person_id',${actor.personId},true),set_config('shifaa.actor_role',${roleCode(actor)},true),set_config('shifaa.aal',${String(actor.aal)},true),set_config('shifaa.purposes',${actor.purpose ?? ''},true)`;
        const delegate = new FacilityOnboardingService(this.now);
        await this.hydrate(sql, delegate, method, args);
-@@ -135,14 +146,6 @@
+@@ -135,14 +146,6 @@ export class PostgresFacilityOnboardingService {
            body,
          });
        }
@@ -64,11 +172,12 @@ diff --git a/services/api/src/adapters/postgres/facility-service.ts b/services/a
          await this.persist(
            sql,
 diff --git a/services/api/src/adapters/postgres/family-service.ts b/services/api/src/adapters/postgres/family-service.ts
+index 6942bb7..047f54b 100644
 --- a/services/api/src/adapters/postgres/family-service.ts
 +++ b/services/api/src/adapters/postgres/family-service.ts
-@@ -50,7 +50,14 @@
+@@ -50,7 +50,14 @@ export class PostgresFamilyCareService {
    }
-
+ 
    private async invoke<T>(method: MethodName, actor: FamilyActor, ...args: unknown[]): Promise<T> {
 -    return this.repository.withRawTransaction(async (sql) => {
 +    const readOnly =
@@ -82,7 +191,7 @@ diff --git a/services/api/src/adapters/postgres/family-service.ts b/services/api
        await this.context(sql, actor);
        const delegate = new FamilyCareService(this.now, this.invitationHmacKey);
        await this.hydrate(sql, delegate, method, args);
-@@ -71,10 +78,6 @@
+@@ -71,10 +78,6 @@ export class PostgresFamilyCareService {
        )) as T;
        if (method === 'listRelationships')
          await this.recordAuthorizationUse(sql, delegate, actor, String(args[0]));
@@ -93,7 +202,7 @@ diff --git a/services/api/src/adapters/postgres/family-service.ts b/services/api
        if (!readOnly)
          await this.persist(
            sql,
-@@ -352,7 +355,7 @@
+@@ -352,7 +355,7 @@ export class PostgresFamilyCareService {
      requestId: string,
    ) {
      const digest = createHmac('sha256', this.invitationHmacKey).update(token, 'utf8').digest();
@@ -103,18 +212,19 @@ diff --git a/services/api/src/adapters/postgres/family-service.ts b/services/api
          const [row] = await sql<
            any[]
 diff --git a/services/api/src/adapters/postgres/feature-010-encounters.ts b/services/api/src/adapters/postgres/feature-010-encounters.ts
+index 3fd663f..b07e0f5 100644
 --- a/services/api/src/adapters/postgres/feature-010-encounters.ts
 +++ b/services/api/src/adapters/postgres/feature-010-encounters.ts
-@@ -23,7 +23,7 @@
+@@ -23,7 +23,7 @@ import type {
  import type { PostgresIdentityRepository } from './identity-repository.js';
  import type { PostgresFeature010NotesRepository } from './feature-010-notes.js';
-
+ 
 -type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
 +type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
-
+ 
  function parseProjection(raw: unknown): EncounterProjection {
    let value = raw;
-@@ -178,7 +178,7 @@
+@@ -178,7 +178,7 @@ export class PostgresFeature010EncounterRepository implements Feature010Encounte
      role: 'CLN',
      work: (sql: TransactionSql) => Promise<T>,
    ): Promise<T> {
@@ -124,18 +234,19 @@ diff --git a/services/api/src/adapters/postgres/feature-010-encounters.ts b/serv
        await sql`
          select set_config('statement_timeout','5000',true),
 diff --git a/services/api/src/adapters/postgres/feature-010-referrals.ts b/services/api/src/adapters/postgres/feature-010-referrals.ts
+index 7d5c08f..2761b8d 100644
 --- a/services/api/src/adapters/postgres/feature-010-referrals.ts
 +++ b/services/api/src/adapters/postgres/feature-010-referrals.ts
-@@ -25,7 +25,7 @@
+@@ -25,7 +25,7 @@ import type {
  import type { Feature010EncounterActor } from '../../modules/feature-010/encounters.js';
  import type { PostgresIdentityRepository } from './identity-repository.js';
-
+ 
 -type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
 +type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
  type ReferralRole = 'PAT' | 'GUA' | 'DEL' | 'CLN';
-
+ 
  interface ReferralCursor {
-@@ -168,7 +168,7 @@
+@@ -168,7 +168,7 @@ export class PostgresFeature010ReferralRepository implements Feature010ReferralR
      sourceEncounterId: Feature010Uuid,
      input: CreateReferralRequest,
    ): Promise<PendingSourceReferralProjection> {
@@ -144,7 +255,7 @@ diff --git a/services/api/src/adapters/postgres/feature-010-referrals.ts b/servi
        await this.setActor(sql, context.actor, 'createReferral', 'CLN');
        await sql`
          select set_config('shifaa.idempotency_key',${context.idempotencyKey},true),
-@@ -254,7 +254,7 @@
+@@ -254,7 +254,7 @@ export class PostgresFeature010ReferralRepository implements Feature010ReferralR
      expectedVersion: number,
      input: AcceptReferralRequest,
    ): Promise<ReferralAcceptanceResult> {
@@ -154,9 +265,10 @@ diff --git a/services/api/src/adapters/postgres/feature-010-referrals.ts b/servi
        await sql`
          select set_config('shifaa.idempotency_key',${context.idempotencyKey},true),
 diff --git a/services/api/src/adapters/postgres/feature-011-allergies.ts b/services/api/src/adapters/postgres/feature-011-allergies.ts
+index 3bed7c4..97580d6 100644
 --- a/services/api/src/adapters/postgres/feature-011-allergies.ts
 +++ b/services/api/src/adapters/postgres/feature-011-allergies.ts
-@@ -8,7 +8,7 @@
+@@ -8,7 +8,7 @@ import type {
    AllergyScope,
  } from '../../modules/feature-011/allergies.js';
  import { canonicalBytes, uuid } from '../../modules/feature-011/protection.js';
@@ -165,7 +277,7 @@ diff --git a/services/api/src/adapters/postgres/feature-011-allergies.ts b/servi
  /** Existing Feature010 current-care context, resolved by the trusted server;
   * client role/AAL/context values never establish current SQL authority. */
  export type Feature011CareContext = (
-@@ -22,9 +22,10 @@
+@@ -22,9 +22,10 @@ export class PostgresFeature011Allergies implements AllergyRepository {
      private readonly pool: Sql,
      private readonly cursorKey: Buffer,
      private readonly currentCare?: Feature011CareContext,
@@ -178,6 +290,7 @@ diff --git a/services/api/src/adapters/postgres/feature-011-allergies.ts b/servi
    private async context(tx: TransactionSql, scope: AllergyScope): Promise<void> {
      const [role] = await tx`SELECT session_user AS session,current_user AS current`;
 diff --git a/services/api/src/adapters/postgres/feature-011-content.ts b/services/api/src/adapters/postgres/feature-011-content.ts
+index 07317a1..b3705d8 100644
 --- a/services/api/src/adapters/postgres/feature-011-content.ts
 +++ b/services/api/src/adapters/postgres/feature-011-content.ts
 @@ -1,13 +1,13 @@
@@ -198,9 +311,10 @@ diff --git a/services/api/src/adapters/postgres/feature-011-content.ts b/service
    async read(
      actor: ContentActor,
 diff --git a/services/api/src/adapters/postgres/feature-011-receipts.ts b/services/api/src/adapters/postgres/feature-011-receipts.ts
+index 8a7f489..eacd216 100644
 --- a/services/api/src/adapters/postgres/feature-011-receipts.ts
 +++ b/services/api/src/adapters/postgres/feature-011-receipts.ts
-@@ -7,6 +7,9 @@
+@@ -7,6 +7,9 @@ import type {
    ReceiptRecord,
    ReceiptStore,
  } from '../../modules/feature-011/mutation-receipts.js';
@@ -210,7 +324,7 @@ diff --git a/services/api/src/adapters/postgres/feature-011-receipts.ts b/servic
  const operations = {
    createAllergy: {
      fn: 'clinical.create_allergy_api_v1',
-@@ -55,7 +58,10 @@
+@@ -55,7 +58,10 @@ function probeInput(scope: MutationScope): Readonly<Record<string, unknown>> {
  }
  /** Fresh root pool only. It never inherits a transaction holding caller locks. */
  export class PostgresFeature011Receipts implements ReceiptStore {
@@ -222,7 +336,7 @@ diff --git a/services/api/src/adapters/postgres/feature-011-receipts.ts b/servic
      if (typeof pool.begin !== 'function') deny();
    }
    private async context(tx: Tx, scope: MutationScope): Promise<void> {
-@@ -184,6 +190,9 @@
+@@ -184,6 +190,9 @@ export class PostgresFeature011Receipts implements ReceiptStore {
      work: (meta: ReceiptRecord, projection: unknown) => { envelope: Envelope; http: HttpReceipt },
    ): Promise<{ value: HttpReceipt } | { replay: ReceiptRecord }> {
      return this.pool.begin(async (tx) => {
@@ -233,25 +347,27 @@ diff --git a/services/api/src/adapters/postgres/feature-011-receipts.ts b/servic
        const domain = await this.call(tx, scope, input),
          record = await this.record(tx, scope, domain);
 diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/api/src/adapters/postgres/idempotency-store.ts
+index e3a80b0..57354f0 100644
 --- a/services/api/src/adapters/postgres/idempotency-store.ts
 +++ b/services/api/src/adapters/postgres/idempotency-store.ts
-@@ -8,7 +8,15 @@
+@@ -8,8 +8,16 @@ import {
    type IdempotencyStore,
    type StoredHttpResult,
  } from '../../platform/idempotency.js';
 +import type { TransactionSql } from 'postgres';
 +
  import { PostgresIdentityRepository } from './identity-repository.js';
-+
+ 
 +const GUARDED_PREPARED_ROUTES: ReadonlySet<string> = new Set([
 +  '/v1/auth/recovery/:caseId/complete',
 +  '/v1/auth/register',
 +  '/v1/auth/mfa/enroll/verify',
 +]);
-
++
  interface ProtectedEnvelope {
    encoding: 'aes-256-gcm-v1';
-@@ -114,6 +122,7 @@
+   nonce: string;
+@@ -114,6 +122,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
      key: string;
      body: unknown;
      retentionMs?: number;
@@ -259,7 +375,7 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
      prepare?: () => Promise<P>;
      work: (prepared: P) => Promise<StoredHttpResult<T>>;
    }): Promise<StoredHttpResult<T>> {
-@@ -130,6 +139,7 @@
+@@ -130,6 +139,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
        this.now().getTime() + (input.retentionMs ?? 24 * 60 * 60_000),
      ).toISOString();
      if (input.prepare) {
@@ -267,7 +383,7 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
        const reservation = await this.reserve<T, P>(input, scope, requestHash, expiresAt);
        if (reservation.kind === 'result') return reservation.result;
        let prepared: P;
-@@ -145,7 +155,7 @@
+@@ -145,7 +155,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
        }
        return this.complete(input, scope, requestHash, prepared);
      }
@@ -276,7 +392,7 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
        await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true),set_config('statement_timeout','10000',true),set_config('lock_timeout','5000',true)`;
        await sql`delete from platform.idempotency_records where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash} and expires_at<=${this.now().toISOString()}::timestamptz`;
        await sql`
-@@ -171,7 +181,10 @@
+@@ -171,7 +181,10 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
            response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now()
          where id=${record.id}::uuid`;
        return result;
@@ -286,9 +402,9 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
 +      ? this.repository.withAuthorityWriterTransaction(commit)
 +      : this.repository.withRawTransaction(commit);
    }
-
+ 
    private async reserve<T, P>(
-@@ -254,7 +267,7 @@
+@@ -254,7 +267,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
      requestHash: string,
      prepared: P,
    ): Promise<StoredHttpResult<T>> {
@@ -297,7 +413,7 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
        await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
        const [record] = await sql<
          IdempotencyRow[]
-@@ -269,7 +282,12 @@
+@@ -269,7 +282,12 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
          await sql`update platform.idempotency_records set state='completed',resource_type=null,response_status=${result.status},response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now() where id=${record.id}::uuid returning id`;
        if (completed.length !== 1) throw new Error('Prepared idempotency reservation was lost.');
        return result;
@@ -309,12 +425,13 @@ diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/
 +      return this.repository.withAuthorityWriterTransaction(commit);
 +    return this.repository.withRawTransaction(commit);
    }
-
+ 
    private async removeReservation(scope: PersistedIdempotencyScope): Promise<void> {
 diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b/services/api/src/adapters/postgres/identity-continuity-service.ts
+index 2cb75d9..7926017 100644
 --- a/services/api/src/adapters/postgres/identity-continuity-service.ts
 +++ b/services/api/src/adapters/postgres/identity-continuity-service.ts
-@@ -7,6 +7,7 @@
+@@ -8,6 +8,7 @@ import type {
    ContinuityRepository,
    ContinuityRestriction,
    PendingEnrollmentMarker,
@@ -322,13 +439,10 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
    FactorRemovalMarker,
    RefreshRotationMarker,
    RecoveryResumeMarker,
-@@ -113,6 +114,16 @@
-     return this.repository.withRawTransaction(async (sql) => {
-       await sql`select pg_advisory_xact_lock(hashtextextended(${'identity-factor:' + subjectId},0))`;
-       return work();
-+    });
-+  }
-+
+@@ -185,6 +186,16 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     });
+   }
+ 
 +  public async withGuardedEnrollmentCompletion<T>(
 +    subjectId: string,
 +    work: () => Promise<T>,
@@ -336,10 +450,13 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
 +    return this.repository.withRawTransaction(async (sql) => {
 +      this.repository.requireAuthorityWriterTransaction(sql);
 +      return this.withSerializedFactorState(subjectId, work);
-     });
-   }
-
-@@ -254,9 +265,13 @@
++    });
++  }
++
+   public async withDurableSerializedFactorState<T>(
+     subjectId: string,
+     work: () => Promise<T>,
+@@ -323,9 +334,13 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
                expiresAt: String(row.response_body.expiresAt ?? ''),
              },
              new Date(0),
@@ -355,7 +472,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
          } catch {
            return undefined;
          }
-@@ -270,6 +285,7 @@
+@@ -339,6 +354,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
      markerKey: string;
      enrollmentId: string;
      expiresAt: string;
@@ -363,7 +480,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
    }): Promise<void> {
      await this.repository.withRawTransaction(async (sql) => {
        const scope = persistedIdempotencyScope(input.markerKey, input.enrollmentId);
-@@ -282,7 +298,10 @@
+@@ -351,7 +367,10 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
            where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash}
              and route_template=${PENDING_MARKER_ROUTE}`;
          const sealed = this.cipher.seal(
@@ -375,7 +492,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
            new Date(input.expiresAt),
          );
          const sealedJson = sealed as unknown as Record<string, string>;
-@@ -370,6 +389,7 @@
+@@ -439,6 +458,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
      occurredAt: string;
    }): Promise<void> {
      await this.repository.withRawTransaction(async (sql) => {
@@ -383,7 +500,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        const [mapping] = await sql<{ person_id: string | null }[]>`
          select platform.resolve_person_id(${input.subjectId}::uuid)::text person_id`;
        if (!mapping?.person_id)
-@@ -459,7 +479,7 @@
+@@ -528,7 +548,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
      handleDigest: Uint8Array;
      caseTokenDigest: Uint8Array;
    }): Promise<{ personId: string }> {
@@ -392,7 +509,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        await sql`
          select set_config('shifaa.action','completeRecovery',true),
                 set_config('shifaa.case_id',${input.caseId},true)`;
-@@ -636,7 +656,7 @@
+@@ -705,7 +725,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
      grantDigest: Uint8Array;
      expiresAt: string;
    }): Promise<void> {
@@ -401,7 +518,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        await sql`select set_config('shifaa.person_id',${input.personId},true),
                         set_config('shifaa.actor_role','PAT',true),
                         set_config('shifaa.aal','1',true),
-@@ -742,7 +762,7 @@
+@@ -811,7 +831,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
      caseId: string;
      personId: string;
    }): Promise<void> {
@@ -410,7 +527,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        await sql`
          select set_config('shifaa.person_id',${input.personId},true),
                 set_config('shifaa.actor_role','PAT',true),
-@@ -774,6 +794,7 @@
+@@ -843,6 +863,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
      occurredAt: string;
    }): Promise<void> {
      await this.repository.withRawTransaction(async (sql) => {
@@ -418,7 +535,7 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
        await sql`
          select set_config('shifaa.person_id',${input.personId},true),
                 set_config('shifaa.actor_role','PAT',true),
-@@ -856,7 +877,7 @@
+@@ -925,7 +946,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
      action: 'submit_proof' | 'decide',
    ): Promise<TransitionResult> {
      try {
@@ -428,19 +545,22 @@ diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b
          const requestHash = createHash('sha256')
            .update(
 diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/services/api/src/adapters/postgres/identity-repository.ts
+index 8ce98ee..bc49906 100644
 --- a/services/api/src/adapters/postgres/identity-repository.ts
 +++ b/services/api/src/adapters/postgres/identity-repository.ts
-@@ -7,3 +7,5 @@
+@@ -5,6 +5,8 @@ import type { ConsentRecord, Locale, PersonAggregate } from '@shifaa/core';
+ import postgres, { type Sql, type TransactionSql } from 'postgres';
+ 
  import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
 +import { retainSourceWriter } from './feature-012-source-fence.js';
 +import { AuthorityWriterTransactions } from './authority-writer-transactions.js';
  import type {
    AuditOutcome,
-@@ -20,8 +22,20 @@
- export class PostgresIdentityRepository implements IdentityRepository {
+   IdentityRepository,
+@@ -21,7 +23,19 @@ export class PostgresIdentityRepository implements IdentityRepository {
    private readonly sql: Sql;
    private readonly scope = new AsyncLocalStorage<TxState>();
-
+ 
 -  public constructor(databaseUrl: string) {
 +  private readonly authorityWriters: AuthorityWriterTransactions<TransactionSql>;
 +
@@ -458,9 +578,10 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
      this.sql = postgres(databaseUrl, {
        max: 20,
        idle_timeout: 20,
-@@ -65,3 +79,26 @@
+@@ -89,6 +103,29 @@ export class PostgresIdentityRepository implements IdentityRepository {
+     }
    }
-
+ 
 +  public withAuthorityWriterTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
 +    return this.authorityWriters.run(work);
 +  }
@@ -485,7 +606,9 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
 +  }
 +
    public async withSessionAdvisoryLock<T>(lockKey: string, work: () => Promise<T>): Promise<T> {
-@@ -266,7 +303,9 @@
+     const sql = await this.sql.reserve();
+     try {
+@@ -291,7 +328,9 @@ export class PostgresIdentityRepository implements IdentityRepository {
      return rows.map((r: any) => this.consentRecord(r));
    }
    public async appendConsent(record: ConsentRecord): Promise<void> {
@@ -496,18 +619,119 @@ diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/service
    }
    public async consent(consentId: string): Promise<ConsentRecord | undefined> {
      const [row] = await this.current()<
+diff --git a/services/api/src/modules/identity-continuity/bound-enrollment.ts b/services/api/src/modules/identity-continuity/bound-enrollment.ts
+new file mode 100644
+index 0000000..5a0c8d4
+--- /dev/null
++++ b/services/api/src/modules/identity-continuity/bound-enrollment.ts
+@@ -0,0 +1,94 @@
++export interface PreparedEnrollment<Result> {
++  enrollmentId: string;
++  requestBinding: string;
++  subjectId: string;
++  sessionId: string;
++  personId: string;
++  restriction: 'mfa_enrollment_only' | null;
++  markerExpiresAtMs: number;
++  tokenExpiresAt: number;
++  result: Result;
++}
++
++export interface EnrollmentMarker<Result> {
++  enrollmentId: string;
++  expiresAtMs: number;
++  prepared?: PreparedEnrollment<Result>;
++}
++
++type EnrollmentFailure = 'unavailable' | 'expired' | 'changed' | 'session';
++type MarkerPort<Result> = {
++  load(): Promise<EnrollmentMarker<Result> | undefined>;
++  now(): number;
++  deny(failure: EnrollmentFailure): never;
++};
++
++function requireLive<Result>(
++  port: MarkerPort<Result>,
++  marker: EnrollmentMarker<Result> | undefined,
++  enrollmentId: string,
++): EnrollmentMarker<Result> {
++  if (!marker || marker.enrollmentId !== enrollmentId) return port.deny('unavailable');
++  if (!Number.isFinite(marker.expiresAtMs) || port.now() >= marker.expiresAtMs)
++    return port.deny('expired');
++  return marker;
++}
++
++// Call while holding the predecessor factor serialization lock. The sealed
++// marker is the durable handoff if recording the original receipt is interrupted.
++export async function prepareEnrollment<Result>(
++  port: MarkerPort<Result> & {
++    save(marker: EnrollmentMarker<Result>): Promise<void>;
++    verify(): Promise<
++      Omit<PreparedEnrollment<Result>, 'enrollmentId' | 'requestBinding' | 'markerExpiresAtMs'>
++    >;
++  },
++  enrollmentId: string,
++  requestBinding: string,
++): Promise<PreparedEnrollment<Result>> {
++  const marker = requireLive(port, await port.load(), enrollmentId);
++  if (marker.prepared) {
++    if (marker.prepared.requestBinding !== requestBinding) return port.deny('changed');
++    return marker.prepared;
++  }
++  const result = await port.verify();
++  const prepared = {
++    ...result,
++    enrollmentId,
++    requestBinding,
++    markerExpiresAtMs: marker.expiresAtMs,
++  };
++  await port.save({ ...marker, prepared });
++  return prepared;
++}
++
++// Caller owns admission, the original receipt and factor serialization on
++// the same guarded local transaction. Every port operation here is local.
++export async function commitEnrollment<Result>(
++  port: MarkerPort<Result> & {
++    current(prepared: PreparedEnrollment<Result>): Promise<boolean>;
++    apply(prepared: PreparedEnrollment<Result>): Promise<void>;
++  },
++  prepared: PreparedEnrollment<Result>,
++  requestBinding: string,
++): Promise<Result> {
++  if (prepared.requestBinding !== requestBinding) return port.deny('changed');
++  const marker = requireLive(port, await port.load(), prepared.enrollmentId);
++  if (
++    marker.expiresAtMs !== prepared.markerExpiresAtMs ||
++    marker.prepared?.requestBinding !== requestBinding ||
++    marker.prepared?.sessionId !== prepared.sessionId ||
++    marker.prepared?.subjectId !== prepared.subjectId
++  )
++    return port.deny('changed');
++  // The marker and prepared receipt are separately sealed. The matching
++  // marker supplies the canonical prepared data for effects and response.
++  const bound = marker.prepared;
++  if (!(await port.current(bound))) return port.deny('session');
++  const now = port.now();
++  if (now >= marker.expiresAtMs) return port.deny('expired');
++  if (!Number.isFinite(bound.tokenExpiresAt) || now >= bound.tokenExpiresAt * 1_000)
++    return port.deny('session');
++  await port.apply(bound);
++  return bound.result;
++}
 diff --git a/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts b/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts
+index 818a4d2..6351551 100644
 --- a/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts
 +++ b/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,7 @@ import type {
    FactorRemovalMarker,
    RefreshRotationMarker,
    RecoveryResumeMarker,
 +  PendingEnrollmentMarker,
  } from './types.js';
-
+ 
  const subjectId = '71000000-0000-4000-8000-000000000001';
-@@ -57,6 +58,9 @@
+@@ -57,6 +58,9 @@ class FakeAuth implements ContinuityAuthPort {
      };
    }
    public verifyAccessToken(token: string): Promise<VerifiedContinuitySession | undefined> {
@@ -517,7 +741,7 @@ diff --git a/services/api/src/modules/identity-continuity/identity-continuity.un
      return Promise.resolve(token === accessToken ? this.claims() : undefined);
    }
    public refresh(token: string): Promise<NativeSessionProjection> {
-@@ -229,7 +233,7 @@
+@@ -229,7 +233,7 @@ class FakeRepository implements ContinuityRepository {
    }> = [];
    public markers = new Map<
      string,
@@ -526,10 +750,10 @@ diff --git a/services/api/src/modules/identity-continuity/identity-continuity.un
    >();
    public failAuditOnce = false;
    public failFactorEvidenceOnce = false;
-@@ -247,6 +251,10 @@
+@@ -247,6 +251,10 @@ class FakeRepository implements ContinuityRepository {
      return work();
    }
-
+ 
 +  public withGuardedEnrollmentCompletion<T>(_subjectId: string, work: () => Promise<T>): Promise<T> {
 +    return work();
 +  }
@@ -537,7 +761,7 @@ diff --git a/services/api/src/modules/identity-continuity/identity-continuity.un
    public withDurableSerializedFactorState<T>(
      _subjectId: string,
      work: () => Promise<T>,
-@@ -335,12 +343,13 @@
+@@ -335,12 +343,13 @@ class FakeRepository implements ContinuityRepository {
    public async findPendingEnrollmentMarker(input: {
      markerKey: string;
      liveOnly: boolean;
@@ -553,7 +777,7 @@ diff --git a/services/api/src/modules/identity-continuity/identity-continuity.un
      }
      return undefined;
    }
-@@ -348,10 +357,12 @@
+@@ -348,10 +357,12 @@ class FakeRepository implements ContinuityRepository {
      markerKey: string;
      enrollmentId: string;
      expiresAt: string;
@@ -567,9 +791,10 @@ diff --git a/services/api/src/modules/identity-continuity/identity-continuity.un
      });
    }
 diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/api/src/modules/identity-continuity/service.ts
+index 5faaa46..ed91df3 100644
 --- a/services/api/src/modules/identity-continuity/service.ts
 +++ b/services/api/src/modules/identity-continuity/service.ts
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,7 @@ import type {
    RefreshRequest,
    RemoveFactorRequest,
    CompleteRecoveryResult,
@@ -577,8 +802,8 @@ diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/
    StartRecoveryRequest,
    TransitionRequest,
    VerifyEnrollmentRequest,
-@@ -20,12 +21,14 @@
-
+@@ -20,12 +21,14 @@ import { evaluateFactorRemoval, evaluateMfaEnrollment, hasFreshQualifyingMfa } f
+ 
  import { ApiPolicyError } from '../identity-onboarding/errors.js';
  import { constantTimeMatch, hmacDigest, HmacRateLimiter, scopedPrincipal } from './security.js';
 +import { prepareEnrollment, commitEnrollment } from './bound-enrollment.js';
@@ -592,30 +817,26 @@ diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/
    PreparedLogout,
    FactorRemovalMarker,
    RefreshRotationMarker,
-@@ -68,6 +71,12 @@
+@@ -70,6 +73,12 @@ export class FailClosedIdentityContinuityService implements IdentityContinuitySe
+   public async verifyMfaEnrollment(): Promise<never> {
      return this.unavailable();
    }
-   public async verifyMfaEnrollment(): Promise<never> {
-+    return this.unavailable();
-+  }
 +  public async prepareMfaEnrollment(): Promise<never> {
 +    return this.unavailable();
 +  }
 +  public async commitMfaEnrollment(): Promise<never> {
++    return this.unavailable();
++  }
+   public async removeMfaFactor(): Promise<never> {
      return this.unavailable();
    }
-   public async removeMfaFactor(): Promise<never> {
-@@ -292,62 +301,129 @@
+@@ -292,62 +301,129 @@ export class IdentityContinuityService implements IdentityContinuityServicePort
      context: ContinuityRequestContext,
      body: VerifyEnrollmentRequest,
    ) {
 -    const { accessToken, claims } = await this.currentActor(context, 'verifyMfaEnrollment');
 -    return this.dependencies.repository.withSerializedFactorState(claims.subjectId, () =>
 -      this.verifyMfaEnrollmentSerialized(context, body, accessToken, claims),
--    );
--  }
--
--  private async verifyMfaEnrollmentSerialized(
 +    const prepared = await this.prepareMfaEnrollment(context, body);
 +    return this.commitMfaEnrollment(context, body, prepared);
 +  }
@@ -627,24 +848,12 @@ diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/
 +      'mfa-enrollment-preparation',
 +      JSON.stringify([context.accessToken, context.idempotencyKey, body.enrollmentId, body.code]),
 +      this.dependencies.hmacKey,
-+    );
-+  }
-+
-+  private enrollmentDenied(reason: 'unavailable' | 'expired' | 'changed' | 'session'): never {
-+    if (reason === 'expired')
-+      throw new ApiPolicyError(
-+        'factor-enrollment-pending', 410, 'The setup window expired. Start a new setup.',
-+      );
-+    if (reason === 'session')
-+      throw new ApiPolicyError('session-revoked', 401, 'The session is not current.');
-+    if (reason === 'changed')
-+      throw new ApiPolicyError('idempotency-conflict', 409, 'Use the original enrollment request.');
-+    throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
-+  }
-+
-+  public async prepareMfaEnrollment(
-     context: ContinuityRequestContext,
-     body: VerifyEnrollmentRequest,
+     );
+   }
+ 
+-  private async verifyMfaEnrollmentSerialized(
+-    context: ContinuityRequestContext,
+-    body: VerifyEnrollmentRequest,
 -    accessToken: string,
 -    claims: VerifiedContinuitySession,
 -  ) {
@@ -655,43 +864,28 @@ diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/
 -    if (!marker || marker.enrollmentId !== body.enrollmentId)
 -      throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
 -    if (this.dependencies.now().getTime() >= marker.expiresAtMs)
--      throw new ApiPolicyError(
++  private enrollmentDenied(reason: 'unavailable' | 'expired' | 'changed' | 'session'): never {
++    if (reason === 'expired')
+       throw new ApiPolicyError(
 -        'factor-enrollment-pending',
 -        410,
 -        'The setup window expired. Start a new setup.',
--      );
++        'factor-enrollment-pending', 410, 'The setup window expired. Start a new setup.',
+       );
 -    const verification = await this.dependencies.auth.verifyTotp(
 -      accessToken,
 -      body.enrollmentId,
 -      body.code,
--    );
--    await this.dependencies.repository.consumePendingEnrollmentMarker({
--      markerKey: this.pendingMarkerKey(claims.subjectId),
--    });
--    await this.completeRestrictedEnrollmentWhenBound(context, claims);
--    const recipientPersonId = await this.requirePersonForActor(claims);
--    const occurredAt = this.dependencies.now().toISOString();
--    await this.dependencies.repository.appendFactorChangedEvidence({
--      event: {
--        aggregateId: verification.factor.id,
--        aggregateVersion: 1,
--        eventType: 'identity.factor.changed',
--        payload: { recipientPersonId, support_action: 'verified', action_time: occurredAt },
--      },
--      audit: {
--        actorPersonId: recipientPersonId,
--        requestId: context.requestId,
--        action: 'identity.factor.verified',
--        outcome: 'succeeded',
--        occurredAt,
--        metadata: { aal: 'aal2' },
--      },
--    });
--    return {
--      factor: verification.factor,
--      assurance: 'aal2' as const,
--      session: { ...verification.session, restriction: null },
--    };
++    if (reason === 'session')
++      throw new ApiPolicyError('session-revoked', 401, 'The session is not current.');
++    if (reason === 'changed')
++      throw new ApiPolicyError('idempotency-conflict', 409, 'Use the original enrollment request.');
++    throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
++  }
++
++  public async prepareMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
 +  ): Promise<PreparedMfaEnrollment> {
 +    const requestBinding = this.enrollmentBinding(context, body);
 +    const accessToken = context.accessToken!;
@@ -785,14 +979,41 @@ diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/
 +          });
 +        },
 +      }, prepared, requestBinding),
-+    );
+     );
+-    await this.dependencies.repository.consumePendingEnrollmentMarker({
+-      markerKey: this.pendingMarkerKey(claims.subjectId),
+-    });
+-    await this.completeRestrictedEnrollmentWhenBound(context, claims);
+-    const recipientPersonId = await this.requirePersonForActor(claims);
+-    const occurredAt = this.dependencies.now().toISOString();
+-    await this.dependencies.repository.appendFactorChangedEvidence({
+-      event: {
+-        aggregateId: verification.factor.id,
+-        aggregateVersion: 1,
+-        eventType: 'identity.factor.changed',
+-        payload: { recipientPersonId, support_action: 'verified', action_time: occurredAt },
+-      },
+-      audit: {
+-        actorPersonId: recipientPersonId,
+-        requestId: context.requestId,
+-        action: 'identity.factor.verified',
+-        outcome: 'succeeded',
+-        occurredAt,
+-        metadata: { aal: 'aal2' },
+-      },
+-    });
+-    return {
+-      factor: verification.factor,
+-      assurance: 'aal2' as const,
+-      session: { ...verification.session, restriction: null },
+-    };
    }
-
+ 
    public async removeMfaFactor(
-@@ -856,23 +932,6 @@
+@@ -856,23 +932,6 @@ export class IdentityContinuityService implements IdentityContinuityServicePort
      }
    }
-
+ 
 -  private async completeRestrictedEnrollmentWhenBound(
 -    context: ContinuityRequestContext,
 -    claims: VerifiedContinuitySession,
@@ -814,30 +1035,36 @@ diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/
      const personId = await this.dependencies.repository.resolveSubjectPerson(claims.subjectId);
      if (!personId)
 diff --git a/services/api/src/modules/identity-continuity/types.ts b/services/api/src/modules/identity-continuity/types.ts
+index d9d1a80..9506b42 100644
 --- a/services/api/src/modules/identity-continuity/types.ts
 +++ b/services/api/src/modules/identity-continuity/types.ts
-@@ -19,4 +19,5 @@
+@@ -18,6 +18,7 @@ import type {
+   VerifyEnrollmentRequest,
    EnrollmentSecretResult,
  } from '@shifaa/contracts/identity-continuity';
 +import type { EnrollmentMarker, PreparedEnrollment } from './bound-enrollment.js';
  import type { NativeSessionProjection } from '@shifaa/auth';
-
-@@ -23,3 +24,5 @@
+ 
+ export type NativeAuthorityProfile = 'workforce_sensitive' | 'subject_projection_read';
+@@ -34,6 +35,8 @@ export interface NativeAuthorityBinding {
+ }
+ 
  export type ContinuityRestriction = 'mfa_enrollment_only' | 'recovery_expired' | null;
 +export type PreparedMfaEnrollment = PreparedEnrollment<FactorResult>;
 +
-
+ 
  export const guardianshipReviewPurpose = 'guardianship_review' as const;
-@@ -124,15 +127,13 @@
+ 
+@@ -137,15 +140,13 @@ export interface FactorRemovalMarker {
    expiresAt: string;
  }
-
+ 
 -export interface PendingEnrollmentMarker {
 -  enrollmentId: string;
 -  expiresAtMs: number;
 -}
 +export type PendingEnrollmentMarker = EnrollmentMarker<FactorResult>;
-
+ 
  export interface ContinuityRepository {
    isNativeSessionCurrent(sessionId: string, subjectId: string, claimedAal: 1 | 2): Promise<boolean>;
    restrictionForSession(sessionId: string, subjectId: string): Promise<ContinuityRestriction>;
@@ -846,7 +1073,7 @@ diff --git a/services/api/src/modules/identity-continuity/types.ts b/services/ap
    withDurableSerializedFactorState<T>(subjectId: string, work: () => Promise<T>): Promise<T>;
    appendAudit(input: ContinuityAuditInput): Promise<void>;
    appendFactorChangedEvidence(input: FactorChangedEvidence): Promise<void>;
-@@ -166,6 +167,7 @@
+@@ -179,6 +180,7 @@ export interface ContinuityRepository {
      markerKey: string;
      enrollmentId: string;
      expiresAt: string;
@@ -854,7 +1081,7 @@ diff --git a/services/api/src/modules/identity-continuity/types.ts b/services/ap
    }): Promise<void>;
    consumePendingEnrollmentMarker(input: { markerKey: string }): Promise<void>;
    completeRestrictedEnrollmentCase(input: {
-@@ -246,6 +248,15 @@
+@@ -259,6 +261,15 @@ export interface IdentityContinuityServicePort {
      context: ContinuityRequestContext,
      body: VerifyEnrollmentRequest,
    ): Promise<FactorResult>;
@@ -871,9 +1098,10 @@ diff --git a/services/api/src/modules/identity-continuity/types.ts b/services/ap
      context: ContinuityRequestContext,
      factorId: string,
 diff --git a/services/api/src/platform/idempotency.ts b/services/api/src/platform/idempotency.ts
+index 76cfe54..afca1c4 100644
 --- a/services/api/src/platform/idempotency.ts
 +++ b/services/api/src/platform/idempotency.ts
-@@ -50,6 +50,7 @@
+@@ -50,6 +50,7 @@ export interface IdempotencyStore {
      key: string;
      body: unknown;
      retentionMs?: number;
@@ -881,7 +1109,7 @@ diff --git a/services/api/src/platform/idempotency.ts b/services/api/src/platfor
      prepare?: () => Promise<P>;
      work: (prepared: P) => Promise<StoredHttpResult<T>>;
    }): Promise<StoredHttpResult<T>>;
-@@ -67,6 +68,7 @@
+@@ -67,6 +68,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
      key: string;
      body: unknown;
      retentionMs?: number;
@@ -890,9 +1118,10 @@ diff --git a/services/api/src/platform/idempotency.ts b/services/api/src/platfor
      work: (prepared: P) => Promise<StoredHttpResult<T>>;
    }): Promise<StoredHttpResult<T>> {
 diff --git a/services/api/src/routes/facility-onboarding.ts b/services/api/src/routes/facility-onboarding.ts
+index 9673c2c..8cfa0f3 100644
 --- a/services/api/src/routes/facility-onboarding.ts
 +++ b/services/api/src/routes/facility-onboarding.ts
-@@ -144,6 +144,7 @@
+@@ -144,6 +144,7 @@ async function mutate(
      route: request.routeOptions.url ?? request.url,
      key: key(request),
      body: request.body,
@@ -901,9 +1130,10 @@ diff --git a/services/api/src/routes/facility-onboarding.ts b/services/api/src/r
    });
    return reply.status(stored.status).headers(stored.headers).send(stored.body);
 diff --git a/services/api/src/routes/family-care.ts b/services/api/src/routes/family-care.ts
+index 28ed60d..8717852 100644
 --- a/services/api/src/routes/family-care.ts
 +++ b/services/api/src/routes/family-care.ts
-@@ -122,6 +122,7 @@
+@@ -122,6 +122,7 @@ async function mutate(
      route: request.routeOptions.url ?? redactFamilyRequestPath(request.url),
      key: key(request),
      body: request.body,
@@ -911,7 +1141,7 @@ diff --git a/services/api/src/routes/family-care.ts b/services/api/src/routes/fa
      work: async () => ({ status, headers: noStore, body: await work(actor) }),
    });
    return reply.status(stored.status).headers(stored.headers).send(stored.body);
-@@ -321,6 +322,7 @@
+@@ -321,6 +322,7 @@ export async function registerFamilyCareRoutes(
          route: '/v1/emergency-contact-invites/response',
          key: key(r),
          body: { decision: body.decision, token_digest_principal: principal },
@@ -920,9 +1150,10 @@ diff --git a/services/api/src/routes/family-care.ts b/services/api/src/routes/fa
            status: 200,
            headers: noStore,
 diff --git a/services/api/src/routes/identity-continuity.ts b/services/api/src/routes/identity-continuity.ts
+index 1c39d50..5d864f6 100644
 --- a/services/api/src/routes/identity-continuity.ts
 +++ b/services/api/src/routes/identity-continuity.ts
-@@ -314,10 +314,11 @@
+@@ -314,10 +314,11 @@ export async function registerIdentityContinuityRoutes(
          route: request.routeOptions.url ?? request.url,
          key: idempotencyKey(request),
          body: request.body,
@@ -937,9 +1168,10 @@ diff --git a/services/api/src/routes/identity-continuity.ts b/services/api/src/r
        });
        const response = { ...stored.body, session: { ...stored.body.session } };
 diff --git a/services/api/src/routes/identity-onboarding.ts b/services/api/src/routes/identity-onboarding.ts
+index 0580ff3..bb1e2d0 100644
 --- a/services/api/src/routes/identity-onboarding.ts
 +++ b/services/api/src/routes/identity-onboarding.ts
-@@ -153,6 +153,7 @@
+@@ -153,6 +153,7 @@ async function executeMutation<T>(
    principal: string,
    status: number,
    work: () => Promise<T>,
@@ -947,7 +1179,7 @@ diff --git a/services/api/src/routes/identity-onboarding.ts b/services/api/src/r
  ) {
    const result = await deps.idempotency.execute({
      principal,
-@@ -160,6 +161,7 @@
+@@ -160,6 +161,7 @@ async function executeMutation<T>(
      route: request.routeOptions.url ?? request.url,
      key: idempotencyKey(request),
      body: request.body,
@@ -955,7 +1187,7 @@ diff --git a/services/api/src/routes/identity-onboarding.ts b/services/api/src/r
      work: async () => ({ status, headers: noStoreHeaders, body: await work() }),
    });
    return reply.status(result.status).headers(result.headers).send(result.body);
-@@ -403,8 +405,9 @@
+@@ -403,8 +405,9 @@ export async function registerIdentityOnboardingRoutes(
      { schema: { body: requestSchemas.recordConsent } },
      async (request, reply) => {
        const actor = await actorFor(request, deps.service);
@@ -967,7 +1199,7 @@ diff --git a/services/api/src/routes/identity-onboarding.ts b/services/api/src/r
        );
      },
    );
-@@ -412,7 +415,8 @@
+@@ -412,8 +415,9 @@ export async function registerIdentityOnboardingRoutes(
    app.post('/v1/privacy/consents/:consentId/withdraw', async (request, reply) => {
      const actor = await actorFor(request, deps.service);
      const { consentId } = request.params as { consentId: string };
@@ -978,10 +1210,66 @@ diff --git a/services/api/src/routes/identity-onboarding.ts b/services/api/src/r
 +      () => deps.service.withdrawConsent(actor, consentId, parseIfMatch(request), request.id), true,
      );
    });
+ 
+diff --git a/services/api/test/clinic-scheduling-postgres.integration.test.ts b/services/api/test/clinic-scheduling-postgres.integration.test.ts
+index 77d9ab6..b3f2633 100644
+--- a/services/api/test/clinic-scheduling-postgres.integration.test.ts
++++ b/services/api/test/clinic-scheduling-postgres.integration.test.ts
+@@ -259,6 +259,13 @@ describe.skipIf(!database)('Feature 009 PostgreSQL races and fault boundaries',
+             }
+             return work(tx);
+           }),
++        withAuthorityWriterTransaction: <T>(work: (tx: TransactionSql) => Promise<T>) =>
++          identity.withAuthorityWriterTransaction(async (tx) => {
++            if (testFailureOperation !== undefined) {
++              await tx`select set_config('shifaa.test_fail_operation',${testFailureOperation},true)`;
++            }
++            return work(tx);
++          }),
+       },
+       'local',
+     );
+diff --git a/services/api/test/feature-010-completion-adapter.test.ts b/services/api/test/feature-010-completion-adapter.test.ts
+index ffac083..b34cdb8 100644
+--- a/services/api/test/feature-010-completion-adapter.test.ts
++++ b/services/api/test/feature-010-completion-adapter.test.ts
+@@ -49,9 +49,11 @@ const response: EncounterCompleteResult = {
+ 
+ function transactionRepository(
+   fakeSql: TransactionSql,
+-): Pick<PostgresIdentityRepository, 'withRawTransaction'> {
++): Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'> {
+   return {
+     withRawTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>) => work(fakeSql),
++    withAuthorityWriterTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>) =>
++      work(fakeSql),
+   };
+ }
+ 
+diff --git a/services/api/test/feature-010-referral-projections.integration.test.ts b/services/api/test/feature-010-referral-projections.integration.test.ts
+index 667fb38..012dedf 100644
+--- a/services/api/test/feature-010-referral-projections.integration.test.ts
++++ b/services/api/test/feature-010-referral-projections.integration.test.ts
+@@ -113,8 +113,13 @@ function serviceFor(
+   calls: ListCall[],
+ ): Feature010ReferralService {
+   const sql = sqlFor(data, calls);
+-  const transactionRepository: Pick<PostgresIdentityRepository, 'withRawTransaction'> = {
++  const transactionRepository: Pick<
++    PostgresIdentityRepository,
++    'withRawTransaction' | 'withAuthorityWriterTransaction'
++  > = {
+     withRawTransaction: async <T>(work: (transaction: TransactionSql) => Promise<T>) => work(sql),
++    withAuthorityWriterTransaction: async <T>(work: (transaction: TransactionSql) => Promise<T>) =>
++      work(sql),
+   };
+   const repository = new PostgresFeature010ReferralRepository(
+     transactionRepository,
 diff --git a/services/api/test/identity-continuity.integration.test.ts b/services/api/test/identity-continuity.integration.test.ts
+index fd36da7..fa89e0e 100644
 --- a/services/api/test/identity-continuity.integration.test.ts
 +++ b/services/api/test/identity-continuity.integration.test.ts
-@@ -79,8 +79,11 @@
+@@ -79,8 +79,11 @@ class RouteService implements IdentityContinuityServicePort {
        expiresAt: '2026-08-26T00:10:00.000Z',
      });
    }
@@ -995,11 +1283,10 @@ diff --git a/services/api/test/identity-continuity.integration.test.ts b/service
        factor: {
          id: ids.factor,
          type: 'totp' as const,
-@@ -98,7 +101,27 @@
+@@ -98,7 +101,27 @@ class RouteService implements IdentityContinuityServicePort {
          restriction: null,
        },
      });
--  }
 +    return {
 +      enrollmentId: ids.factor,
 +      requestBinding: 'synthetic-request-binding',
@@ -1011,7 +1298,7 @@ diff --git a/services/api/test/identity-continuity.integration.test.ts b/service
 +      tokenExpiresAt: Date.parse('2026-08-26T00:15:00.000Z') / 1_000,
 +      result,
 +    };
-+  }
+   }
 +
 +  public async commitMfaEnrollment(
 +    _context: unknown,
@@ -1024,70 +1311,3 @@ diff --git a/services/api/test/identity-continuity.integration.test.ts b/service
    public removeMfaFactor() {
      return this.invoked({
        removedFactorId: ids.factor,
-diff --git a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
---- a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
-+++ b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
-@@ -23,7 +23,7 @@
- function fakeRepository(response: unknown) {
-   const calls: unknown[][] = [];
-   const statements: string[] = [];
--  let transactionCount = 0;
-+  const transactions: Array<'ordinary' | 'authority'> = [];
-   const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
-     calls.push(values);
-     statements.push(strings.join(''));
-@@ -33,12 +33,16 @@
-   return {
-     calls,
-     statements,
--    get transactionCount() {
--      return transactionCount;
--    },
-+    transactions,
-     repository: {
--      withRawTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
--        transactionCount += 1;
-+      withRawTransaction: <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
-+        transactions.push('ordinary');
-+        return work(sql);
-+      },
-+      withAuthorityWriterTransaction: <T>(
-+        work: (sql: TransactionSql) => Promise<T>,
-+      ): Promise<T> => {
-+        transactions.push('authority');
-         return work(sql);
-       },
-     },
-@@ -122,6 +126,7 @@
-       ),
-     ).rejects.toThrow('invalid response DTO');
-
-+    expect(fake.transactions).toEqual(['authority']);
-     expect(fake.statements.at(-1)).toContain('clinical.reschedule_appointment_v1');
-     expect(fake.statements.at(-1)).not.toContain(reason);
-     expect(fake.calls.at(-1)?.at(-1)).toBe(reason);
-@@ -141,7 +146,7 @@
-         adapter.getQueue(actor, filter, { cursor: 'not-a-cursor', limit: 1 }),
-       ),
-     ).rejects.toThrow('Invalid queue cursor');
--    expect(fake.transactionCount).toBe(0);
-+    expect(fake.transactions).toEqual([]);
-   });
-
-   it('binds the complete discovery key and queue tuple when following cursors', async () => {
-@@ -194,6 +199,7 @@
-     const first = await adapter.searchDoctors(null, { near: '30,31' }, { limit: 1 });
-     expect(first.nextCursor).toEqual(expect.any(String));
-     await adapter.searchDoctors(null, { near: '30,31' }, { cursor: first.nextCursor!, limit: 1 });
-+    expect(fake.transactions).toEqual(['ordinary', 'ordinary']);
-     const searchCall = fake.calls.at(-1)!;
-     expect(searchCall.slice(6, 9)).toEqual([10, filter.doctorId, filter.facilityId]);
-
-@@ -232,6 +238,7 @@
-     const firstQueue = await queueAdapter.getQueue(actor, filter, { limit: 1 });
-     expect(firstQueue.nextCursor).toEqual(expect.any(String));
-     await queueAdapter.getQueue(actor, filter, { cursor: firstQueue.nextCursor!, limit: 1 });
-+    expect(queueFake.transactions).toEqual(['ordinary', 'ordinary']);
-     const queueCall = queueFake.calls.at(-1)!;
-     expect(queueCall.slice(3, 9)).toEqual([0, 1, 1, queue.entries[0]!.id, 3, 2]);
-   });
