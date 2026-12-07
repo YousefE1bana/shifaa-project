@@ -12,9 +12,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import {
-  addition,
+  additivePaths,
   assertExactMigrationInventory,
   readApprovedFacilitySuccessor,
+  readApprovedNativeRepositorySuccessor,
   readCandidateMigration,
 } from './verify-feature-012-migration-chain.mjs';
 
@@ -22,9 +23,9 @@ const sealed = Array.from(
   { length: 38 },
   (_, i) => `supabase/migrations/2026100100${String(i).padStart(4, '0')}_sealed.sql`,
 );
-const expected = [...sealed, addition];
+const expected = [...sealed, ...additivePaths];
 
-test('permits the exact ordered predecessor chain and one candidate migration', () => {
+test('permits the exact ordered predecessor chain and additive migrations', () => {
   assert.doesNotThrow(() => assertExactMigrationInventory(expected, sealed));
 });
 
@@ -45,6 +46,12 @@ test('denies an unexpected addition beyond the candidate', () => {
   );
 });
 
+test('denies missing or reordered additive migrations', () => {
+  for (const changes of [expected.slice(0, -1), [...sealed, ...additivePaths.toReversed()]]) {
+    assert.throws(() => assertExactMigrationInventory(changes, sealed), /unexpected changes/);
+  }
+});
+
 test('denies an invalid sealed filename or a repeated or unordered version', () => {
   for (const badSeals of [
     ['supabase/migrations/20261001000000_INVALID.sql', ...sealed.slice(1)],
@@ -52,7 +59,7 @@ test('denies an invalid sealed filename or a repeated or unordered version', () 
     [sealed[1], sealed[0], ...sealed.slice(2)],
   ]) {
     assert.throws(
-      () => assertExactMigrationInventory([...badSeals, addition], badSeals),
+      () => assertExactMigrationInventory([...badSeals, ...additivePaths], badSeals),
       /Invalid migration path|unique and increasing/,
     );
   }
@@ -60,17 +67,19 @@ test('denies an invalid sealed filename or a repeated or unordered version', () 
 
 test('denies a missing or altered candidate SQL file even with the canonical filename', (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'shifaa-f012-chain-test-'));
-  const sql = join(workspace, addition);
-  mkdirSync(dirname(sql), { recursive: true });
+  const files = additivePaths.map((path) => join(workspace, path));
+  mkdirSync(dirname(files[0]), { recursive: true });
   t.after(() => {
-    unlinkSync(sql);
-    rmdirSync(dirname(sql));
+    for (const file of files) unlinkSync(file);
+    rmdirSync(dirname(files[0]));
     rmdirSync(join(workspace, 'supabase'));
     rmdirSync(workspace);
   });
-  assert.throws(() => readCandidateMigration(workspace), { code: 'ENOENT' });
-  writeFileSync(sql, 'SELECT 1;\n', { flag: 'wx' });
-  assert.throws(() => readCandidateMigration(workspace), /F012 migration bytes differ/);
+  for (const [index, path] of additivePaths.entries()) {
+    assert.throws(() => readCandidateMigration(workspace, path), { code: 'ENOENT' });
+    writeFileSync(files[index], 'SELECT 1;\n', { flag: 'wx' });
+    assert.throws(() => readCandidateMigration(workspace, path), /F012 migration bytes differ/);
+  }
 });
 
 test('requires both exact F003 successor records', (t) => {
@@ -92,6 +101,30 @@ test('requires both exact F003 successor records', (t) => {
   for (const { path, original, error } of records) {
     writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
     assert.throws(() => readApprovedFacilitySuccessor(workspace), error);
+    writeFileSync(path, original);
+  }
+});
+
+test('requires both exact T011 native-repository successor records', (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'shifaa-f012-t011-approval-test-'));
+  t.after(() => rmSync(workspace, { recursive: true }));
+  const directory = 'specs/012-prescription-safety-governed-overrides/decisions';
+  mkdirSync(join(workspace, directory), { recursive: true });
+  const records = [
+    ['f012-t011-native-repository-approval-v1.json', /exact Product Owner approval record/],
+    ['f012-t011-native-repository-successor-v1.json', /exact approved successor binding/],
+  ].map(([name, error]) => {
+    const path = join(workspace, directory, name);
+    const original = readFileSync(new URL(`../${directory}/${name}`, import.meta.url));
+    return { path, original, error };
+  });
+  for (const { path, original } of records) writeFileSync(path, original);
+  const approval = readApprovedNativeRepositorySuccessor(workspace);
+  assert.equal(approval.owningIssues.join(','), '522');
+  assert.equal(approval.input.path, 'services/api/src/adapters/postgres/identity-repository.ts');
+  for (const { path, original, error } of records) {
+    writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
+    assert.throws(() => readApprovedNativeRepositorySuccessor(workspace), error);
     writeFileSync(path, original);
   }
 });

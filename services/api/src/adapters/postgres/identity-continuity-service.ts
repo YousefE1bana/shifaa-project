@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import type {
@@ -13,6 +14,11 @@ import type {
   TransitionMutationInput,
 } from '../../modules/identity-continuity/index.js';
 import type { TransitionResult } from '@shifaa/contracts/identity-continuity';
+import {
+  assertNativeAuthorityProfile,
+  type ServerVerifiedNativeContext,
+} from '../../modules/feature-012/native-authority.js';
+import type { NativeAuthorityProfile } from '../../modules/identity-continuity/types.js';
 import { TransientReplayCipher } from '../../modules/identity-continuity/security.js';
 import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
 import type { AuthSession, SessionAuthority } from '../../modules/identity-onboarding/ports.js';
@@ -37,6 +43,7 @@ type StoredSealedMarker = {
 
 export class PostgresIdentityContinuityService implements ContinuityRepository, SessionAuthority {
   private readonly cipher: TransientReplayCipher;
+  private readonly guardedScope = new AsyncLocalStorage<{ tx: TransactionSql | undefined }>();
 
   public constructor(
     private readonly repository: PostgresIdentityRepository,
@@ -67,6 +74,60 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
     }
   }
 
+  // Wrap the caller's guarded work inside its existing repository transaction.
+  public async withNativeAuthorityTransaction<T>(
+    work: (tx: TransactionSql) => Promise<T>,
+  ): Promise<T> {
+    if (this.guardedScope.getStore()) {
+      throw new Error('Native authority transaction scope cannot be reentered.');
+    }
+    return this.repository.withExistingRawTransaction(async (tx) => {
+      const scope: { tx: TransactionSql | undefined } = { tx };
+      try {
+        return await this.guardedScope.run(scope, () => work(tx));
+      } finally {
+        // Async continuations may inherit the scope after its work settles.
+        scope.tx = undefined;
+      }
+    });
+  }
+
+  private assertActiveTransaction(tx: TransactionSql): void {
+    if (this.guardedScope.getStore()?.tx !== tx) {
+      throw new Error('Native authority requires the active repository transaction.');
+    }
+  }
+
+  // The caller already holds admission and the required idempotency scope.
+  // Reuse this method before the effect/finalization for a fresh clock check.
+  public async retain(
+    tx: TransactionSql,
+    context: ServerVerifiedNativeContext,
+    profile: NativeAuthorityProfile,
+  ): Promise<void> {
+    assertNativeAuthorityProfile(context, profile);
+    this.assertActiveTransaction(tx);
+    await this.repository.withExistingRawTransaction(async (active) => {
+      if (active !== tx) {
+        throw new Error('Native authority requires the active repository transaction.');
+      }
+      await tx`
+        select platform.f012_retain_native_authority_v1(
+          ${context.deploymentId}::uuid, ${context.admissionEpoch}::uuid, ${context.instanceId}::uuid,
+          ${context.subjectId}::uuid, ${context.sessionId}::uuid, ${context.personId}::uuid,
+          ${context.aal}::integer, ${context.expiresAt}::bigint, ${context.totpAt}::bigint,
+          ${profile}::text, ${context.action}::text, ${context.facilityId}::uuid,
+          ${context.purpose}::text, ${context.caseId}::uuid
+        )`;
+    });
+    this.assertActiveTransaction(tx);
+    await this.repository.withExistingRawTransaction(async () => {
+      if (await this.readRestriction(tx, context.personId, context.sessionId)) {
+        throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
+      }
+    });
+  }
+
   public async restrictionForSession(
     sessionId: string,
     subjectId: string,
@@ -82,19 +143,27 @@ export class PostgresIdentityContinuityService implements ContinuityRepository, 
                set_config('shifaa.purposes','',true),
                set_config('shifaa.session_id',${sessionId},true),
                set_config('shifaa.action','refreshSession',true)`;
-      const [row] = await sql<{ restriction: ContinuityRestriction }[]>`
-        select case when status='expired' then 'recovery_expired' else restriction_scope end restriction
-        from identity.continuity_cases
-        where subject_person_id=${mapping.person_id}::uuid
-          and restriction_scope='mfa_enrollment_only'
-          and (
-            (status='proof_required' and bound_native_session_id is null)
-            or (status='restricted_enrollment' and bound_native_session_id=${sessionId}::uuid)
-            or (status='expired' and bound_native_session_id=${sessionId}::uuid)
-          )
-        limit 1`;
-      return row?.restriction ?? null;
+      return this.readRestriction(sql, mapping.person_id, sessionId);
     });
+  }
+
+  private async readRestriction(
+    tx: TransactionSql,
+    personId: string,
+    sessionId: string,
+  ): Promise<ContinuityRestriction> {
+    const [row] = await tx<{ restriction: ContinuityRestriction }[]>`
+      select case when status='expired' then 'recovery_expired' else restriction_scope end restriction
+      from identity.continuity_cases
+      where subject_person_id=${personId}::uuid
+        and restriction_scope='mfa_enrollment_only'
+        and (
+          (status='proof_required' and bound_native_session_id is null)
+          or (status='restricted_enrollment' and bound_native_session_id=${sessionId}::uuid)
+          or (status='expired' and bound_native_session_id=${sessionId}::uuid)
+        )
+      limit 1`;
+    return row?.restriction ?? null;
   }
 
   public async authorize(session: AuthSession): Promise<'allowed' | 'revoked' | 'restricted'> {
