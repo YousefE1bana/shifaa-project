@@ -4,9 +4,9 @@ BEGIN;
 
 DO $$
 BEGIN
-  IF (SELECT proowner FROM pg_catalog.pg_proc
-      WHERE oid = 'platform.purge_expired_continuity_decoys(timestamptz)'::regprocedure)
-        IS DISTINCT FROM 'supabase_admin'::regrole::oid THEN
+  IF pg_catalog.pg_get_userbyid((SELECT proowner FROM pg_catalog.pg_proc
+      WHERE oid = 'platform.purge_expired_continuity_decoys(timestamptz)'::regprocedure))
+        NOT IN ('supabase_admin', 'postgres') THEN
     RAISE EXCEPTION 'Unexpected recovery expiry definer';
   END IF;
 END

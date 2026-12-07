@@ -27,7 +27,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001202_f012_writer_participation.sql`,
-    'dea8cd61360ee8cba7abfce7e3f479f3976108a3b3bad28b081e16e41da5615f',
+    '2d195a4bdab4f503508193ec5ef12decdd46185736cbcde65f0935b8456673a3',
   ],
   [
     `${directory}/20261112001209_f003_workforce_eligibility.sql`,

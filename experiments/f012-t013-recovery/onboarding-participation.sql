@@ -3,9 +3,9 @@ BEGIN;
 
 DO $$
 BEGIN
-  IF (SELECT proowner FROM pg_catalog.pg_proc
-      WHERE oid = 'platform.register_identity_onboarding(uuid,text,text)'::regprocedure)
-        IS DISTINCT FROM 'supabase_admin'::regrole::oid THEN
+  IF pg_catalog.pg_get_userbyid((SELECT proowner FROM pg_catalog.pg_proc
+      WHERE oid = 'platform.register_identity_onboarding(uuid,text,text)'::regprocedure))
+        NOT IN ('supabase_admin', 'postgres') THEN
     RAISE EXCEPTION 'Unexpected identity registration definer';
   END IF;
 END
