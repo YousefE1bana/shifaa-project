@@ -11,6 +11,12 @@ from the graduation delivery plan. T010–T013 are **CANCELLED FROM GRADUATION
 SCOPE**. The protected task definitions and checkbox history remain as the
 engineering record. Read downstream dependencies through the scope decision.
 
+The [F012 graduation scope restoration](decisions/f012-graduation-scope-restoration-2026-12-07.md)
+supersedes that delivery-scope disposition for graduation planning: F012 live
+implementation and T010–T013 are restored to active graduation development
+scope. The protected task definitions and checkbox history remain unchanged,
+and no checkbox is checked by the restoration.
+
 ## Effective input and execution boundary
 
 Read the [exact Plan approval](readiness/plan-approval-2026-11-12.md) (SHA-256 `d95797de61827aa474d5eb7bd52836c2e583f44d01d64f1b4a34f0d73a741ef1`) with its [post-merge authority reconciliation](readiness/post-merge-plan-approval-2026-11-12.md) (SHA-256 `d7b53e97de147a1e3cc1ee04f777d1b9a799f18b620cc1a7c6e73fcfb14c6825`). Canonical integration is `d62ec5d15d831552065da256ab7041e7f227964f`; local `codex/f012-specify-20261023` HEAD `aaa9a1afa6bb2d23c61548785649e8e434728563` has the identical tree `4b88327f46c46dc757d8fb8683d4efc40c5e8290`. This is not an unperformed merge or synchronization claim.
