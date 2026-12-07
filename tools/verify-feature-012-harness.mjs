@@ -4710,12 +4710,7 @@ function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read
      UPDATE identity.facilities SET created_by_person_id = '${owner}'
        WHERE id = '${drainFacility}';`,
   );
-  report.legacyLivePhaseArchiveSha256 = stageLinkedCoreApi(
-    probe,
-    entries,
-    [],
-    predecessorBase,
-  );
+  report.legacyLivePhaseArchiveSha256 = stageLinkedCoreApi(probe, entries, [], predecessorBase);
   const visibilityOut = sql(
     db,
     `BEGIN;
