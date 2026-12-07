@@ -67,8 +67,16 @@ function docker(args, { input, display = args, expected = 0 } = {}) {
       maxBuffer: 4 * 1024 * 1024,
     },
   );
-  receipt.commands.push({ args: [...settings.prefix, ...display], exit: outcome.status });
-  const detail = (outcome.stderr ?? '').toString().trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+  const stderrText = (outcome.stderr ?? '').toString();
+  receipt.commands.push({
+    args: [...settings.prefix, ...display],
+    exit: outcome.status,
+    ...(outcome.status !== expected ? { stderrTail: stderrText.slice(-900) } : {}),
+  });
+  const detail =
+    stderrText
+      .split(/\r?\n/)
+      .find((line) => /Error|Cannot|ERR_|error:/.test(line)) ?? '';
   assert.equal(
     outcome.status,
     expected,
