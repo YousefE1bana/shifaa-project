@@ -3507,7 +3507,7 @@ function stageCoreApi(probe, workspaces, sources, base = receipt.base) {
   const archive = git(root, ['archive', '--format=tar', base, '--', ...paths]);
   assert.ok(archive.length < 16 * 1024 * 1024, 'Core API source exceeds disposable budget');
   const target = '/tmp/f012-core-api';
-  exec(probe, ['mkdir', target]);
+  exec(probe, ['mkdir', '-p', target]);
   exec(probe, ['tar', '-xf', '-', '-C', target], { input: archive });
   return createHash('sha256').update(archive).digest('hex');
 }
