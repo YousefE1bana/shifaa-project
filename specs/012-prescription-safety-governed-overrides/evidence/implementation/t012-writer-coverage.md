@@ -873,3 +873,32 @@ proof.
 | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `2026-11-28-t012-allergy-api-9a2431b/allergy-api.json`             | `9a2431ba9847eab878685af9742188a27dcb6464` / `4dcd1212-802d-4a27-a78d-a66e4615a81c` | Exit 0. Seven HTTP assertions and independent readback passed. | `57b9fa22097ef1148fde151e10685056541937942d90245d6397c33848cea960` |
 | `2026-11-28-t012-allergy-clinician-2c68b48/allergy-clinician.json` | `2c68b482ab14ec7c4c740912616e06a42e6b07b4` / `dd71d070-0d04-423a-b1d1-b08c5a453f64` | Exit 0. Four HTTP assertions and independent readback passed.  | `ecfe56e50d91b83195419f5a359e8b8f483bc9c769fe40062223b1f29d1ec7b3` |
+
+## 2026-12-07 current-revision observations
+
+These runs executed at integration revision
+`ece39c44a44e2a8f6e987d17dfc9a95145c3f1b1` (current main `ed1b570` plus the
+F003 #642 candidate tree; F011/F007 writer bytes are unchanged by that
+candidate). Private receipts are retained under
+`LOCALAPPDATA/SHIFAA-Recovery/2026-12-07`.
+
+| Row | Execution | Actual result | Receipt SHA-256 |
+| --- | --- | --- | --- |
+| F011 current content | `--predecessor-publication-api`, run `3f952f19-ffd4-46c0-9a27-a52741c7ca26` | `PASS_T012_PREDECESSOR_PUBLICATION_API`, preservation 18/9 matched. Draft/sign/publish, successor draft leaving the initial release current, publish selecting the successor, loss of successor admission removing eligibility without ancestor fallback, and reviewer-designation advance invalidating the older approval were all observed over authenticated Core API routes as `shifaa_api`. The bound offline provisioner was exercised inside the disposable topology with provisioning audit rows; no external or hosted approval principal is claimed. | `E33C6D35A49110D8302089545F424C7C464F2315715247CDD53C864C1BE98462` |
+| F007 continuity | `--predecessor-native-recovery-api`, run `5cf664d1-7516-49f3-bee3-f6eb02d80d35` | `PASS_T012_PREDECESSOR_NATIVE_RECOVERY_API`, preservation 18/9 matched, at the current revision. The scheduler-absence exclusion in the deployment disposition is unchanged: no scheduler container, `pg_cron` extension or job catalog exists in the disposable topology, and no scheduled invocation is claimed. | `6EFA5B4A8101B54BA63459DD9FB585945E82AE8174F454E84FF6BD53DAAD0740` |
+| Workforce/licence (F003 #642) | `--f003-workforce-correction-candidate`, run `85fc9bde-3cc8-403f-b84f-020167b55126` at `c91e4a99a50d172fb9fd9e28167f2d900217d57e` | `PASS_F003_WORKFORCE_CANDIDATE_POSITIVE_AND_REPLAY`, preservation 18/9 matched. Exact-target invite/accept replay, concealed unknown/wrong-subject/consumed denials, licence eligibility denials, eight policy transaction orders, and legacy body-only receipts failing closed (409, slots unchanged) were observed. Integration remains gated by the successor approvals and live-drain prerequisite recorded on #642/PR #673; this row stays open until #642 integrates. | `6635699F51CB3E5C866CE9BED33F0D0C83069F76366EBB845175BD94119D8C53` |
+
+An earlier publication run at `ed1b570` (run `20d1cd52-ac3a-497c-91be-41509c045288`,
+receipt SHA-256 `EA9593081E33E8D9EC40AA481BA709911EE7C4469AF69D0CD8CF0A13C98A7776`)
+completed the same lifecycle steps but ended harness-`BLOCKED` solely at the
+teardown inventory timestamp comparison; the passing run above uses the
+identity-based preservation comparison. No functional assertion differed.
+
+Row dispositions after this section: F011 content and F007 rows have
+current-revision executed evidence plus the recorded exclusions above; the
+F010 called-queue evidence integrated through PR #667 and the
+family/purpose/consent catalog exclusions are reused unchanged (their writer
+bytes were not altered by the intervening integrations). The workforce row
+remains open solely on #642 integration. T012 protected acceptance still
+requires the ledger's remaining distinct cases to be read row-by-row against
+these records; T013 owns both-order GREEN proof.
