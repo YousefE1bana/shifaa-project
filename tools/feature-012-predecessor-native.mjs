@@ -61,6 +61,10 @@ const { app, repository } = await buildApp({
   config,
   feature011Allergies: allergyFixture?.service,
 });
+let serverError = '';
+app.addHook('onError', (_request, _reply, error) => {
+  serverError = String(error?.message ?? error).slice(0, 300);
+});
 let checkpoint = 'database binding';
 let transport;
 try {
@@ -120,6 +124,8 @@ try {
         ...(typeof error.code === 'string' && /^[A-Z0-9_]{1,45}$/.test(error.code)
           ? { code: error.code }
           : {}),
+        message: String(error.message ?? '').slice(0, 300),
+        ...(serverError ? { serverError } : {}),
       },
     }),
   );
