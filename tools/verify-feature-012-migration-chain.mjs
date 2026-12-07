@@ -91,21 +91,15 @@ export function readCandidateMigration(candidateRoot, path) {
   return migration;
 }
 
-export function readApprovedFacilitySuccessor(candidateRoot) {
-  const approvalBytes = bytes(
-    candidateRoot,
-    `${decisionDirectory}/f003-workforce-persistence-approval-v1.json`,
-  );
+function readApprovedSuccessor(candidateRoot, approvalName, approvalSha256, bindingName) {
+  const approvalBytes = bytes(candidateRoot, `${decisionDirectory}/${approvalName}`);
   assert.equal(
     sha256(approvalBytes),
-    '66f4fdfee4bf2a7bb1892208b385b3687d9b1f7010ee19272ae864fe83d4d8fb',
+    approvalSha256,
     'The exact Product Owner approval record has changed',
   );
   const approval = JSON.parse(approvalBytes);
-  const bindingBytes = bytes(
-    candidateRoot,
-    `${decisionDirectory}/f003-workforce-persistence-successor-v1.json`,
-  );
+  const bindingBytes = bytes(candidateRoot, `${decisionDirectory}/${bindingName}`);
   assert.equal(
     sha256(bindingBytes),
     approval.bindingSha256,
@@ -123,11 +117,35 @@ export function readApprovedFacilitySuccessor(candidateRoot) {
   return approval;
 }
 
+export function readApprovedFacilitySuccessor(candidateRoot) {
+  return readApprovedSuccessor(
+    candidateRoot,
+    'f003-workforce-persistence-approval-v1.json',
+    '66f4fdfee4bf2a7bb1892208b385b3687d9b1f7010ee19272ae864fe83d4d8fb',
+    'f003-workforce-persistence-successor-v1.json',
+  );
+}
+
+export function readApprovedNativeRepositorySuccessor(candidateRoot) {
+  return readApprovedSuccessor(
+    candidateRoot,
+    'f012-t011-native-repository-approval-v1.json',
+    'e1cb40f308e5bf4af66627afe0d7c9f6da139bb901b9f12f9ac297c32a8f1a22',
+    'f012-t011-native-repository-successor-v1.json',
+  );
+}
+
 export async function verifyExtendedChain(predecessorRoot, candidateRoot = root) {
   const historical = realpathSync(predecessorRoot);
   const candidate = realpathSync(candidateRoot);
   const approval = readApprovedFacilitySuccessor(candidate);
-  const { input } = approval;
+  const nativeRepositoryApproval = readApprovedNativeRepositorySuccessor(candidate);
+  const successors = [approval, nativeRepositoryApproval];
+  assert.equal(
+    new Set(successors.map((successor) => successor.input.path)).size,
+    successors.length,
+    'Approved successors must bind distinct sealed inputs',
+  );
   assert.notEqual(historical, candidate, 'Separate predecessor view required');
   assert.equal(git(historical, 'rev-parse', 'HEAD').toString().trim(), predecessor);
   assert.equal(git(historical, 'status', '--porcelain=v1').toString(), '', 'Dirty predecessor');
@@ -166,17 +184,21 @@ export async function verifyExtendedChain(predecessorRoot, candidateRoot = root)
     f012CiWorkflowSha256,
     'The exact additive CI workflow has changed',
   );
-  assert(sealedInputs.has(input.path), 'Expected one original sealed input');
-  assert.equal(blobs.get(input.path), input.historical.blob);
-  assert.equal(sha256(bytes(historical, input.path)), input.historical.sha256);
-  assert.equal(sha256(bytes(candidate, input.path)), input.candidate.sha256);
+  for (const successor of successors) {
+    const { input } = successor;
+    assert(sealedInputs.has(input.path), 'Expected one original sealed input');
+    assert.equal(blobs.get(input.path), input.historical.blob);
+    assert.equal(sha256(bytes(historical, input.path)), input.historical.sha256);
+    assert.equal(sha256(bytes(candidate, input.path)), input.candidate.sha256);
+  }
   for (const file of sealedInputs) {
     assertSealedBytes(historical, file, blobs.get(file), gitFormat);
     // PR #609 ratified exact appendices on these three documents.
     const candidateBlob = governanceInputs.has(file)
       ? git(candidate, 'rev-parse', `${governanceSuccessor}:${file}`).toString().trim()
       : blobs.get(file);
-    const expectedBlob = file === input.path ? input.candidate.blob : candidateBlob;
+    const successor = successors.find(({ input }) => input.path === file);
+    const expectedBlob = successor ? successor.input.candidate.blob : candidateBlob;
     assertSealedBytes(candidate, file, expectedBlob, gitFormat);
   }
   const extended = sealed.map((file) => ({
@@ -198,6 +220,12 @@ export async function verifyExtendedChain(predecessorRoot, candidateRoot = root)
       approvedBinding: approval.bindingId,
       approval: approval.approvalId,
       approvedRuntimeCandidate: approval.candidateRevision,
+      nativeRepositorySuccessor: {
+        approvedBinding: nativeRepositoryApproval.bindingId,
+        approval: nativeRepositoryApproval.approvalId,
+        approvedRuntimeCandidate: nativeRepositoryApproval.candidateRevision,
+        input: nativeRepositoryApproval.input,
+      },
       migrations: extended,
       ciWorkflowSha256: f012CiWorkflowSha256,
       governanceSuccessor,

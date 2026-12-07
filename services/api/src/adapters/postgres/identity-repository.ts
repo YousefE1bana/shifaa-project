@@ -61,7 +61,9 @@ export class PostgresIdentityRepository implements IdentityRepository {
   public async withRawTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
     const active = this.scope.getStore();
     if (active) return work(active.sql);
-    return this.sql.begin(async (tx) => this.runInTransactionScope(tx, () => work(tx))) as Promise<T>;
+    return this.sql.begin(async (tx) =>
+      this.runInTransactionScope(tx, () => work(tx)),
+    ) as Promise<T>;
   }
 
   public async withExistingRawTransaction<T>(

@@ -15,6 +15,7 @@ import {
   additivePaths,
   assertExactMigrationInventory,
   readApprovedFacilitySuccessor,
+  readApprovedNativeRepositorySuccessor,
   readCandidateMigration,
 } from './verify-feature-012-migration-chain.mjs';
 
@@ -100,6 +101,30 @@ test('requires both exact F003 successor records', (t) => {
   for (const { path, original, error } of records) {
     writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
     assert.throws(() => readApprovedFacilitySuccessor(workspace), error);
+    writeFileSync(path, original);
+  }
+});
+
+test('requires both exact T011 native-repository successor records', (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'shifaa-f012-t011-approval-test-'));
+  t.after(() => rmSync(workspace, { recursive: true }));
+  const directory = 'specs/012-prescription-safety-governed-overrides/decisions';
+  mkdirSync(join(workspace, directory), { recursive: true });
+  const records = [
+    ['f012-t011-native-repository-approval-v1.json', /exact Product Owner approval record/],
+    ['f012-t011-native-repository-successor-v1.json', /exact approved successor binding/],
+  ].map(([name, error]) => {
+    const path = join(workspace, directory, name);
+    const original = readFileSync(new URL(`../${directory}/${name}`, import.meta.url));
+    return { path, original, error };
+  });
+  for (const { path, original } of records) writeFileSync(path, original);
+  const approval = readApprovedNativeRepositorySuccessor(workspace);
+  assert.equal(approval.owningIssues.join(','), '522');
+  assert.equal(approval.input.path, 'services/api/src/adapters/postgres/identity-repository.ts');
+  for (const { path, original, error } of records) {
+    writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
+    assert.throws(() => readApprovedNativeRepositorySuccessor(workspace), error);
     writeFileSync(path, original);
   }
 });
