@@ -25,6 +25,10 @@ const additions = new Map([
     `${directory}/20261112001201_f012_native_guard.sql`,
     'a47178ccf493a466aa174f9002277b370f793d8e85db94e601303d91e838f50e',
   ],
+  [
+    `${directory}/20261112001209_f003_workforce_eligibility.sql`,
+    'dc5130a7288e77584d3c049f5be36076ec0456baca27065632ca116980a25cb4',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
@@ -126,6 +130,15 @@ export function readApprovedFacilitySuccessor(candidateRoot) {
   );
 }
 
+export function readApprovedWorkforceEligibilitySuccessor(candidateRoot) {
+  return readApprovedSuccessor(
+    candidateRoot,
+    'f003-workforce-eligibility-approval-v1.json',
+    'c7510581b5dbba9dfe522f171be7029cde6ef574849c788e33fb8b2c7ed19aa1',
+    'f003-workforce-eligibility-successor-v1.json',
+  );
+}
+
 export function readApprovedNativeRepositorySuccessor(candidateRoot) {
   return readApprovedSuccessor(
     candidateRoot,
@@ -139,8 +152,19 @@ export async function verifyExtendedChain(predecessorRoot, candidateRoot = root)
   const historical = realpathSync(predecessorRoot);
   const candidate = realpathSync(candidateRoot);
   const approval = readApprovedFacilitySuccessor(candidate);
+  const workforceEligibilityApproval = readApprovedWorkforceEligibilitySuccessor(candidate);
+  assert.deepEqual(
+    workforceEligibilityApproval.input.historical,
+    approval.input.historical,
+    'Workforce eligibility successor historical input differs from persistence successor',
+  );
+  assert.deepEqual(
+    workforceEligibilityApproval.input.active,
+    approval.input.candidate,
+    'Workforce eligibility successor does not chain from the persistence candidate',
+  );
   const nativeRepositoryApproval = readApprovedNativeRepositorySuccessor(candidate);
-  const successors = [approval, nativeRepositoryApproval];
+  const successors = [nativeRepositoryApproval, workforceEligibilityApproval];
   assert.equal(
     new Set(successors.map((successor) => successor.input.path)).size,
     successors.length,
@@ -225,6 +249,12 @@ export async function verifyExtendedChain(predecessorRoot, candidateRoot = root)
         approval: nativeRepositoryApproval.approvalId,
         approvedRuntimeCandidate: nativeRepositoryApproval.candidateRevision,
         input: nativeRepositoryApproval.input,
+      },
+      workforceEligibilitySuccessor: {
+        approvedBinding: workforceEligibilityApproval.bindingId,
+        approval: workforceEligibilityApproval.approvalId,
+        approvedRuntimeCandidate: workforceEligibilityApproval.candidateRevision,
+        input: workforceEligibilityApproval.input,
       },
       migrations: extended,
       ciWorkflowSha256: f012CiWorkflowSha256,

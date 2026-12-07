@@ -1,0 +1,40 @@
+{
+  "bindingId": "SHIFAA-F012-F003-WORKFORCE-ELIGIBILITY-SUCCESSOR@1.0.0",
+  "version": "1.0.0",
+  "disposition": "PREPARED_FOR_EXACT_APPROVAL",
+  "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+  "integrationBase": "ed1b5707b3a71d207e369b2ff9f2e1bf5b08cdac",
+  "candidateRevision": "c91e4a99a50d172fb9fd9e28167f2d900217d57e",
+  "input": {
+    "path": "services/api/src/adapters/postgres/facility-service.ts",
+    "historical": {
+      "blob": "f047363280c3615ae068ecb0c2066b42b21c91b2",
+      "sha256": "f9b334be8aafefcc28ae82eaeca5ba17d5483f473839f2fba11c1ad1bb2863e4"
+    },
+    "active": {
+      "blob": "15997a1af6b4e645a85593abe2afc6828fcc0418",
+      "sha256": "7491490b5490c282d6807f3da660ca9f8925a40e8c9457e0993e0aabdc01925b"
+    },
+    "candidate": {
+      "blob": "4b14b5bea6b4978d67d6199101d49ea21decf93f",
+      "sha256": "e798fd7814d3b811f8bfa9caba6adcaa698380d4b23bf7fa146606d62ec51b3c"
+    }
+  },
+  "additiveMigration": {
+    "path": "supabase/migrations/20261112001209_f003_workforce_eligibility.sql",
+    "blob": "4d828bdaedb866723ef276d909aec481aae2061a",
+    "sha256": "dc5130a7288e77584d3c049f5be36076ec0456baca27065632ca116980a25cb4"
+  },
+  "owningIssues": [642],
+  "installedProof": {
+    "harnessRevision": "c91e4a99a50d172fb9fd9e28167f2d900217d57e",
+    "run": "85fc9bde-3cc8-403f-b84f-020167b55126",
+    "result": "PASS_F003_WORKFORCE_CANDIDATE_POSITIVE_AND_REPLAY",
+    "receiptSha256": "6635699f51cb3e5c866ce9bed33f0d0c83069f76366ebb845175bd94119d8c53",
+    "legacyReceiptsFailClosed": "Unexpired body-only legacy invite/acceptance receipts returned 409 idempotency-key-reused with slots unchanged at the integration revision.",
+    "liveMixedVersionDrain": "Not exercised with two live API revisions; transition prerequisite remains drain-old-writers before admitting corrected writers."
+  },
+  "migrationChanges": ["supabase/migrations/20261112001209_f003_workforce_eligibility.sql"],
+  "clinicalAuthority": false,
+  "lifecycleAuthorization": false
+}
