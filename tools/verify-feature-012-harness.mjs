@@ -68,7 +68,14 @@ function docker(args, { input, display = args, expected = 0 } = {}) {
     },
   );
   receipt.commands.push({ args: [...settings.prefix, ...display], exit: outcome.status });
-  assert.equal(outcome.status, expected, 'Docker command failed: ' + display.slice(0, 3).join(' '));
+  const detail = (outcome.stderr ?? '').toString().trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+  assert.equal(
+    outcome.status,
+    expected,
+    'Docker command failed: ' +
+      display.slice(0, 3).join(' ') +
+      (detail ? ' :: ' + detail.slice(0, 240) : ''),
+  );
   return outcome.stdout;
 }
 
