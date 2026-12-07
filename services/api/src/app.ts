@@ -144,7 +144,7 @@ export async function buildApp(
     throw new Error('Identity onboarding feature is disabled.');
   const repository =
     config.repositoryAdapter === 'postgres'
-      ? new PostgresIdentityRepository(config.databaseUrl)
+      ? new PostgresIdentityRepository(config.databaseUrl, config.f012WriterAdmission)
       : new InMemoryIdentityRepository();
   if (repository instanceof PostgresIdentityRepository) await repository.ready();
   const utilities = defaultPortUtilities();

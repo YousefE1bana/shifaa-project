@@ -6032,6 +6032,12 @@ async function runNativeAdmission({
   const probe = create('probe', receipt.images.probe, {
     env: {
       F012_PROBE_PASSWORD: apiPassword,
+      ...(existsSync(resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs'))
+        ? {
+            F012_WRITER_DEPLOYMENT_ID: writerFixtureDeployment,
+            F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
+          }
+        : {}),
       ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
       ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
       ...(useRecoveryGateway ? { F012_RECOVERY_ANON_KEY: recoveryAnonKey } : {}),

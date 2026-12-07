@@ -38,6 +38,7 @@ export interface ApiConfig {
   supabaseJwtAudience: string;
   auditExportServiceCredential?: string;
   healthProbeServiceCredential?: string;
+  f012WriterAdmission?: { deploymentId: string; admissionEpoch: string };
 }
 
 export class ConfigurationError extends Error {
@@ -45,6 +46,18 @@ export class ConfigurationError extends Error {
     super(message);
     this.name = 'ConfigurationError';
   }
+}
+
+function f012WriterAdmission(env: NodeJS.ProcessEnv) {
+  const deploymentId = env['F012_WRITER_DEPLOYMENT_ID'];
+  const admissionEpoch = env['F012_WRITER_ADMISSION_EPOCH'];
+  if (!deploymentId && !admissionEpoch) return {};
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!deploymentId || !admissionEpoch || !uuid.test(deploymentId) || !uuid.test(admissionEpoch))
+    throw new ConfigurationError(
+      'F012_WRITER_DEPLOYMENT_ID and F012_WRITER_ADMISSION_EPOCH must be set together as UUIDs.',
+    );
+  return { f012WriterAdmission: { deploymentId, admissionEpoch } };
 }
 
 function readBoolean(value: string | undefined, fallback: boolean): boolean {
@@ -341,5 +354,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     ...(env['HEALTH_PROBE_SERVICE_CREDENTIAL']
       ? { healthProbeServiceCredential: env['HEALTH_PROBE_SERVICE_CREDENTIAL'] }
       : {}),
+    ...f012WriterAdmission(env),
   };
 }
