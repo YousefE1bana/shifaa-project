@@ -16,6 +16,7 @@ import {
   assertExactMigrationInventory,
   readApprovedFacilitySuccessor,
   readApprovedNativeRepositorySuccessor,
+  readApprovedWorkforceEligibilitySuccessor,
   readCandidateMigration,
 } from './verify-feature-012-migration-chain.mjs';
 
@@ -125,6 +126,31 @@ test('requires both exact T011 native-repository successor records', (t) => {
   for (const { path, original, error } of records) {
     writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
     assert.throws(() => readApprovedNativeRepositorySuccessor(workspace), error);
+    writeFileSync(path, original);
+  }
+});
+
+test('requires both exact F003 workforce-eligibility successor records', (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'shifaa-f012-f003-eligibility-test-'));
+  t.after(() => rmSync(workspace, { recursive: true }));
+  const directory = 'specs/012-prescription-safety-governed-overrides/decisions';
+  mkdirSync(join(workspace, directory), { recursive: true });
+  const records = [
+    ['f003-workforce-eligibility-approval-v1.json', /exact Product Owner approval record/],
+    ['f003-workforce-eligibility-successor-v1.json', /exact approved successor binding/],
+  ].map(([name, error]) => {
+    const path = join(workspace, directory, name);
+    const original = readFileSync(new URL(`../${directory}/${name}`, import.meta.url));
+    return { path, original, error };
+  });
+  for (const { path, original } of records) writeFileSync(path, original);
+  const approval = readApprovedWorkforceEligibilitySuccessor(workspace);
+  assert.equal(approval.owningIssues.join(','), '642');
+  assert.equal(approval.input.path, 'services/api/src/adapters/postgres/facility-service.ts');
+  assert.equal(approval.input.active.blob, '15997a1af6b4e645a85593abe2afc6828fcc0418');
+  for (const { path, original, error } of records) {
+    writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]));
+    assert.throws(() => readApprovedWorkforceEligibilitySuccessor(workspace), error);
     writeFileSync(path, original);
   }
 });

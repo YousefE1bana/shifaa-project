@@ -222,8 +222,8 @@ describe('facility onboarding and contextual RBAC', () => {
       payload: { decision: 'verify', reason: 'Synthetic license evidence released' },
     });
     expect(verified.statusCode).toBe(200);
-    const invite = await harness.app.inject({
-      method: 'POST',
+    const inviteRequest = {
+      method: 'POST' as const,
       url: `/v1/facilities/${facility.id}/memberships`,
       headers: baseHeaders(person(owner), 'membership-invite-001'),
       payload: {
@@ -232,8 +232,18 @@ describe('facility onboarding and contextual RBAC', () => {
         employment_license_id: license.id,
         valid_from: '2026-08-11T08:00:00Z',
       },
-    });
+    };
+    const invite = await harness.app.inject(inviteRequest);
     expect(invite.statusCode).toBe(201);
+    const invitationReplay = await harness.app.inject(inviteRequest);
+    expect(invitationReplay.statusCode).toBe(201);
+    expect(invitationReplay.json()).toEqual(invite.json());
+    const facilityRecord = harness.facilityService.facilities.get(facility.id)!;
+    facilityRecord.created_by_person_id = superA;
+    const lostOwnership = await harness.app.inject(inviteRequest);
+    expect(lostOwnership.statusCode).toBe(404);
+    expect(lostOwnership.json()).not.toHaveProperty('invite_token');
+    facilityRecord.created_by_person_id = owner;
     const mismatchedInvite = await harness.app.inject({
       method: 'POST',
       url: `/v1/facilities/${facility.id}/memberships`,
@@ -255,15 +265,34 @@ describe('facility onboarding and contextual RBAC', () => {
       payload: {},
     });
     expect(expiredAccept.statusCode).toBe(409);
+    expect(expiredAccept.json()).toMatchObject({
+      code: 'invite-expired',
+      instance: '/v1/facility-membership-invites/:token/accept',
+    });
+    expect(expiredAccept.body.includes(invite.json().invite_token)).toBe(false);
     invitedMembership.invite_expires_at = '2026-08-12T08:00:00Z';
-    const accepted = await harness.app.inject({
-      method: 'POST',
+    const acceptRequest = {
+      method: 'POST' as const,
       url: `/v1/facility-membership-invites/${invite.json().invite_token}/accept`,
       headers: baseHeaders(person(worker), 'membership-accept-001'),
       payload: {},
-    });
+    };
+    const accepted = await harness.app.inject(acceptRequest);
     expect(accepted.statusCode).toBe(200);
     expect(accepted.json().status).toBe('active');
+    expect(accepted.json()).not.toHaveProperty('invite_token');
+    const acceptanceReplay = await harness.app.inject(acceptRequest);
+    expect(acceptanceReplay.statusCode).toBe(200);
+    expect(acceptanceReplay.json()).toEqual(accepted.json());
+    for (const effects of [harness.facilityService.audit, harness.facilityService.outbox]) {
+      const membershipEffects = effects.filter(
+        (effect) => effect['resource_id'] === accepted.json().id,
+      );
+      expect(membershipEffects.map((effect) => effect['action'])).toEqual([
+        'membership.invited',
+        'membership.accepted',
+      ]);
+    }
     const invalidPatch = await harness.app.inject({
       method: 'PATCH',
       url: `/v1/facilities/${facility.id}/memberships/${accepted.json().id}`,
