@@ -1316,11 +1316,15 @@ async function recovery() {
     requestId,
     occurredAt: new Date().toISOString(),
   };
-  await continuity.completeRestrictedEnrollmentCase(request);
+  await repository.withAuthorityWriterTransaction(() =>
+    continuity.completeRestrictedEnrollmentCase(request),
+  );
   const after = await continuity.authorize(claims);
   assert.equal(after, 'allowed');
   await assert.rejects(
-    continuity.completeRestrictedEnrollmentCase({ ...request, requestId: randomUUID() }),
+    repository.withAuthorityWriterTransaction(() =>
+      continuity.completeRestrictedEnrollmentCase({ ...request, requestId: randomUUID() }),
+    ),
     (error) => error?.statusCode === 409 || error?.code === 'state-transition-invalid',
   );
   return {
