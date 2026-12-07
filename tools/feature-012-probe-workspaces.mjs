@@ -1,5 +1,15 @@
-import { mkdirSync, readdirSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readdirSync, readlinkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+
+function linkOnce(source, destination) {
+  try {
+    symlinkSync(source, destination);
+  } catch (error) {
+    // Restaging the same target tree re-runs linking; an identical existing
+    // symlink already resolves to the refreshed sources.
+    if (error.code !== 'EEXIST' || readlinkSync(destination) !== source) throw error;
+  }
+}
 
 export function linkProbeWorkspaces(root, workspaces) {
   for (const workspace of workspaces) {
@@ -11,11 +21,11 @@ export function linkProbeWorkspaces(root, workspaces) {
       if (dependency === '@shifaa') {
         for (const name of readdirSync(join(installed, dependency))) {
           if (workspaces.includes('packages/' + name)) {
-            symlinkSync(join(root, 'packages', name), join(target, dependency, name));
+            linkOnce(join(root, 'packages', name), join(target, dependency, name));
           }
         }
       } else {
-        symlinkSync(join(installed, dependency), join(target, dependency));
+        linkOnce(join(installed, dependency), join(target, dependency));
       }
     }
   }

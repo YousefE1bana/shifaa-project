@@ -5,6 +5,7 @@ import {
   hashRequest,
   idempotencyPrincipalType,
   idempotencyScopeHash,
+  type IdempotencyRequest,
   type IdempotencyStore,
   type StoredHttpResult,
 } from '../../platform/idempotency.js';
@@ -107,16 +108,11 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     return value as Record<string, string | string[]>;
   }
 
-  public async execute<T, P = undefined>(input: {
-    principal: string;
-    method: string;
-    route: string;
-    key: string;
-    body: unknown;
-    retentionMs?: number;
-    prepare?: () => Promise<P>;
-    work: (prepared: P) => Promise<StoredHttpResult<T>>;
-  }): Promise<StoredHttpResult<T>> {
+  public async execute<T, P = undefined>(
+    input: IdempotencyRequest<T, P>,
+  ): Promise<StoredHttpResult<T>> {
+    if (input.prepare && input.authorizeReplay)
+      throw new Error('Replay authorization requires the atomic idempotency path.');
     if (input.key.length < 16 || input.key.length > 128) {
       throw new ApiPolicyError(
         'idempotency-key-invalid',
@@ -164,7 +160,11 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
           409,
           'Use a new Idempotency-Key when the request changes.',
         );
-      if (record.state === 'completed') return this.completedResult<T>(record);
+      if (record.state === 'completed') {
+        const replay = this.completedResult<T>(record);
+        await input.authorizeReplay?.(replay.body);
+        return replay;
+      }
       const result = await input.work(undefined as P);
       await sql`
         update platform.idempotency_records set state='completed',response_status=${result.status},

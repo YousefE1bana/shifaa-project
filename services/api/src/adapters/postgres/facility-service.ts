@@ -14,12 +14,18 @@ import type {
   ProfessionalReviewInput,
   ReasonInput,
 } from '@shifaa/contracts';
+import type { TransactionSql } from 'postgres';
 
 import {
   FacilityOnboardingService,
   type FacilityActor,
   type FacilityPageQuery,
+  type Membership,
+  type WorkforceFacility,
+  type WorkforceLicence,
+  type WorkforceMembershipTarget,
 } from '../../modules/facility-onboarding/index.js';
+import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
 import { PostgresIdentityRepository } from './identity-repository.js';
 
 type MethodName = Exclude<
@@ -42,6 +48,20 @@ const roleCode = (actor: FacilityActor) =>
       : actor.adminRole
         ? `ADM-${actor.adminRole.toUpperCase().replaceAll('_', '-')}`
         : 'PAT';
+
+type BoundMembership = WorkforceMembershipTarget &
+  Pick<Membership, 'role_code' | 'employment_license_id' | 'version'>;
+
+type LockedMembership = BoundMembership & {
+  valid_from: Date;
+  valid_until: Date | null;
+  membership_status: Membership['status'];
+  invite_expires_at: Date | null;
+};
+
+function missingInvite(): never {
+  throw new ApiPolicyError('not-found', 404, 'The requested resource was not found.');
+}
 
 /**
  * Seeded-synthetic PostgreSQL adapter. It intentionally keeps the portable state
@@ -86,15 +106,19 @@ export class PostgresFacilityOnboardingService {
     return this.delegate.outbox;
   }
 
+  private setActorContext(sql: TransactionSql, actor: FacilityActor) {
+    return sql`select set_config('shifaa.person_id',${actor.personId},true),set_config('shifaa.actor_role',${roleCode(actor)},true),set_config('shifaa.aal',${String(actor.aal)},true),set_config('shifaa.purposes',${actor.purpose ?? ''},true)`;
+  }
+
   private async invoke<T>(
     method: MethodName,
     actor: FacilityActor,
     ...args: unknown[]
   ): Promise<T> {
     return this.repository.withRawTransaction(async (sql) => {
-      await sql`select set_config('shifaa.person_id',${actor.personId},true),set_config('shifaa.actor_role',${roleCode(actor)},true),set_config('shifaa.aal',${String(actor.aal)},true),set_config('shifaa.purposes',${actor.purpose ?? ''},true)`;
+      await this.setActorContext(sql, actor);
       const delegate = new FacilityOnboardingService(this.now);
-      await this.hydrate(sql, delegate, method, args);
+      await this.hydrate(sql, delegate);
       const existingFacilityIds = new Set<string>(delegate.facilities.keys());
       const existingEvidenceIds = new Set<string>((delegate as any).evidence.keys());
       const existingFacilityLicenseIds = new Set<string>(delegate.facilityLicenses.keys());
@@ -163,12 +187,7 @@ export class PostgresFacilityOnboardingService {
     });
   }
 
-  private async hydrate(
-    sql: any,
-    delegate: FacilityOnboardingService,
-    method: MethodName,
-    args: unknown[],
-  ) {
+  private async hydrate(sql: any, delegate: FacilityOnboardingService) {
     const d = delegate as any;
     for (const map of [
       d.facilities,
@@ -248,8 +267,6 @@ export class PostgresFacilityOnboardingService {
       });
     }
     const memberships = await sql<any[]>`select * from identity.facility_memberships for update`;
-    const acceptToken = method === 'acceptMembership' ? (args[0] as string) : undefined;
-    const acceptHash = acceptToken ? createHash('sha256').update(acceptToken).digest() : undefined;
     for (const m of memberships)
       d.memberships.set(m.id, {
         id: m.id,
@@ -262,13 +279,6 @@ export class PostgresFacilityOnboardingService {
         status: m.membership_status,
         invite_expires_at: m.invite_expires_at?.toISOString() ?? null,
         version: m.version,
-        ...(acceptHash &&
-        m.invite_token_hash &&
-        m.invite_expires_at &&
-        m.invite_expires_at > (this.now?.() ?? new Date()) &&
-        Buffer.compare(acceptHash, m.invite_token_hash) === 0
-          ? { invite_token: acceptToken }
-          : {}),
       });
     const grants = await sql<any[]>`select * from identity.admin_role_grants for update`;
     for (const g of grants)
@@ -373,20 +383,33 @@ export class PostgresFacilityOnboardingService {
     for (const fl of d.facilityLicenses.values())
       if (existingFacilityLicenseIds.has(fl.id))
         await sql`update identity.facility_licenses set status=${fl.status} where id=${fl.id}::uuid and status is distinct from ${fl.status}`;
-    for (const a of d.audit) {
-      const type = String(a.action).startsWith('facility.')
+    await this.persistEvents(sql, actor, delegate.audit);
+  }
+
+  private async persistEvents(
+    sql: TransactionSql,
+    actor: FacilityActor,
+    audit: FacilityOnboardingService['audit'],
+  ) {
+    for (const a of audit) {
+      const type = a.action.startsWith('facility.')
         ? 'facility.changed'
-        : String(a.action).startsWith('professional_license.')
+        : a.action.startsWith('professional_license.')
           ? 'professional_license.changed'
-          : String(a.action).startsWith('membership.')
+          : a.action.startsWith('membership.')
             ? 'membership.changed'
             : 'admin_role.changed';
-      await sql`insert into platform.outbox_events(aggregate_type,aggregate_id,event_type,payload) values('facility-governance',${a.resource_id}::uuid,${type},${sql.json({ resource_id: a.resource_id, facility_id: a.facility_id, status: 'changed' })})`;
+      const payload = {
+        resource_id: a.resource_id,
+        ...(a.facility_id === undefined ? {} : { facility_id: a.facility_id }),
+        status: 'changed',
+      };
+      await sql`insert into platform.outbox_events(aggregate_type,aggregate_id,event_type,payload) values('facility-governance',${payload.resource_id}::uuid,${type},${sql.json(payload)})`;
       await sql`select platform.append_facility_governance_audit_v1(
         ${actor.requestId ?? randomUUID()}::uuid,
         ${a.action},
-        ${a.resource_id}::uuid,
-        ${a.facility_id ?? null}::uuid
+        ${payload.resource_id}::uuid,
+        ${payload.facility_id ?? null}::uuid
       )`;
     }
   }
@@ -430,11 +453,143 @@ export class PostgresFacilityOnboardingService {
   listMemberships(a: FacilityActor, id: string, q: FacilityPageQuery = {}) {
     return this.invoke('listMemberships', a, id, q);
   }
-  inviteMember(a: FacilityActor, id: string, b: MembershipInviteInput) {
-    return this.invoke('inviteMember', a, id, b);
+  inviteMember(actor: FacilityActor, facilityId: string, body: MembershipInviteInput) {
+    return this.repository.withRawTransaction(async (sql) => {
+      await this.setActorContext(sql, actor);
+      const [facility] = await sql<WorkforceFacility[]>`
+        select created_by_person_id, facility_status
+        from identity.facilities
+        where id = ${facilityId}::uuid for update
+      `;
+      let eligible = false;
+      if (
+        facility?.created_by_person_id === actor.personId &&
+        facility.facility_status === 'active'
+      ) {
+        const [decision] = await sql<{ eligible: boolean }[]>`
+          select identity.workforce_invite_eligible_v1(
+            ${facilityId}::uuid, ${body.person_id}::uuid, ${body.role_code}::text,
+            ${body.employment_license_id ?? null}::uuid
+          ) as eligible
+        `;
+        eligible = decision?.eligible === true;
+      }
+      const delegate = new FacilityOnboardingService(this.now);
+      const invited = delegate.inviteMember(actor, facilityId, body, { facility, eligible });
+      const tokenHash = createHash('sha256').update(invited.invite_token, 'utf8').digest();
+      await sql`
+        insert into identity.facility_memberships (
+          id, facility_id, person_id, role_code, employment_license_id, invite_token_hash,
+          invite_expires_at, valid_from, valid_until, membership_status, created_by_person_id, version
+        ) values (
+          ${invited.id}::uuid, ${facilityId}::uuid, ${body.person_id}::uuid, ${body.role_code},
+          ${body.employment_license_id ?? null}::uuid, ${tokenHash}, ${invited.invite_expires_at}::timestamptz,
+          ${body.valid_from}::timestamptz, ${body.valid_until ?? null}::timestamptz, 'invited',
+          ${actor.personId}::uuid, ${invited.version}
+        )
+      `;
+      await this.persistEvents(sql, actor, delegate.audit);
+      this.delegate = delegate;
+      return invited;
+    });
   }
-  acceptMembership(a: FacilityActor, t: string) {
-    return this.invoke('acceptMembership', a, t);
+
+  acceptMembership(actor: FacilityActor, token: string) {
+    return this.repository.withRawTransaction(async (sql) => {
+      await this.setActorContext(sql, actor);
+      const digest = createHash('sha256').update(token, 'utf8').digest();
+      // Resolve the subject's bound token before assigning its lifecycle error.
+      const candidates = await sql<BoundMembership[]>`
+        select id, facility_id, person_id, role_code, employment_license_id, version
+        from identity.facility_memberships
+        where person_id = ${actor.personId}::uuid and invite_token_hash = ${digest}
+        limit 2
+      `;
+      if (candidates.length !== 1) missingInvite();
+      const candidate = candidates[0]!;
+      const [decision] = await sql<{ eligible: boolean }[]>`
+        select identity.workforce_accept_facility_eligible_v1(
+          ${candidate.id}::uuid, ${digest}::bytea
+        ) as eligible
+      `;
+      const [licence] = await sql<WorkforceLicence[]>`
+        select person_id, profession, status, expires_on::text
+        from identity.professional_licenses
+        where id = ${candidate.employment_license_id}::uuid
+          and person_id = ${actor.personId}::uuid for update
+      `;
+      const [locked] = await sql<LockedMembership[]>`
+        select id, facility_id, person_id, role_code, employment_license_id, version,
+          valid_from, valid_until, membership_status, invite_expires_at
+        from identity.facility_memberships
+        where id = ${candidate.id}::uuid and person_id = ${actor.personId}::uuid
+          and invite_token_hash = ${digest} for update
+      `;
+      if (
+        !locked ||
+        locked.facility_id !== candidate.facility_id ||
+        locked.role_code !== candidate.role_code ||
+        locked.employment_license_id !== candidate.employment_license_id ||
+        locked.version !== candidate.version
+      )
+        missingInvite();
+      const delegate = new FacilityOnboardingService(this.now);
+      const accepted = delegate.acceptMembership(actor, token, {
+        facilityEligible: decision?.eligible === true,
+        licence,
+        membership: {
+          id: locked.id,
+          facility_id: locked.facility_id,
+          person_id: locked.person_id,
+          role_code: locked.role_code,
+          employment_license_id: locked.employment_license_id,
+          version: locked.version,
+          valid_from: locked.valid_from.toISOString(),
+          valid_until: locked.valid_until?.toISOString() ?? null,
+          status: locked.membership_status,
+          invite_expires_at: locked.invite_expires_at?.toISOString() ?? null,
+          invite_token: token,
+        },
+      });
+      const [changed] = await sql<{ id: string }[]>`
+        update identity.facility_memberships
+        set membership_status = 'active', invite_token_hash = null, invite_expires_at = null,
+          version = ${accepted.version}
+        where id = ${locked.id}::uuid and person_id = ${actor.personId}::uuid
+          and membership_status = 'invited' and version = ${locked.version}
+          and invite_token_hash = ${digest} returning id
+      `;
+      if (!changed) missingInvite();
+      await this.persistEvents(sql, actor, delegate.audit);
+      this.delegate = delegate;
+      return accepted;
+    });
+  }
+
+  canReplayWorkforceInvite(actor: FacilityActor, facilityId: string) {
+    return this.repository.withRawTransaction(async (sql) => {
+      await this.setActorContext(sql, actor);
+      const [facility] = await sql<{ id: string }[]>`
+        select id from identity.facilities
+        where id = ${facilityId}::uuid and created_by_person_id = ${actor.personId}::uuid
+        for share
+      `;
+      return facility !== undefined;
+    });
+  }
+
+  canReplayWorkforceAcceptance(actor: FacilityActor, target: WorkforceMembershipTarget) {
+    if (actor.personId !== target.person_id) return Promise.resolve(false);
+    return this.repository.withRawTransaction(async (sql) => {
+      await this.setActorContext(sql, actor);
+      const [membership] = await sql<{ id: string }[]>`
+        select id from identity.facility_memberships
+        where id = ${target.id}::uuid and person_id = ${target.person_id}::uuid
+          and facility_id = ${target.facility_id}::uuid
+        for share
+      `;
+      return membership !== undefined;
+    });
   }
   updateMembership(a: FacilityActor, f: string, id: string, b: MembershipPatchInput, v: number) {
     return this.invoke('updateMembership', a, f, id, b, v);

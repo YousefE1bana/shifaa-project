@@ -67,8 +67,21 @@ function docker(args, { input, display = args, expected = 0 } = {}) {
       maxBuffer: 4 * 1024 * 1024,
     },
   );
-  receipt.commands.push({ args: [...settings.prefix, ...display], exit: outcome.status });
-  assert.equal(outcome.status, expected, 'Docker command failed: ' + display.slice(0, 3).join(' '));
+  const stderrText = (outcome.stderr ?? '').toString();
+  receipt.commands.push({
+    args: [...settings.prefix, ...display],
+    exit: outcome.status,
+    ...(outcome.status !== expected ? { stderrTail: stderrText.slice(-900) } : {}),
+  });
+  const detail =
+    stderrText.split(/\r?\n/).find((line) => /Error|Cannot|ERR_|error:/.test(line)) ?? '';
+  assert.equal(
+    outcome.status,
+    expected,
+    'Docker command failed: ' +
+      display.slice(0, 3).join(' ') +
+      (detail ? ' :: ' + detail.slice(0, 240) : ''),
+  );
   return outcome.stdout;
 }
 
@@ -81,13 +94,17 @@ function list(args) {
 }
 
 function inventory() {
+  // Preservation identity is the retained set itself: container/volume IDs,
+  // names, images, mounts and networks. Wall-clock start/creation timestamps
+  // are excluded because a retained container in a restart-backoff loop
+  // (pre-NAC-1 Auth copy) rewrites StartedAt without any harness action; the
+  // 2026-12-07 equality sweep receipt was BLOCKED solely by that churn.
   const containers = list(['ps', '-aq', '--no-trunc']).map((id) => {
     const c = inspect('container', id);
     return {
       id,
       name: c.Name,
       image: c.Image,
-      startedAt: c.State.StartedAt,
       mounts: c.Mounts,
       networks: Object.values(c.NetworkSettings.Networks)
         .map((n) => n.NetworkID)
@@ -96,7 +113,7 @@ function inventory() {
   });
   const volumes = list(['volume', 'ls', '-q']).map((name) => {
     const v = inspect('volume', name);
-    return { name, createdAt: v.CreatedAt, driver: v.Driver };
+    return { name, driver: v.Driver };
   });
   return { containers, volumes };
 }
@@ -3484,12 +3501,12 @@ function sourceFence(db, red, upgrade) {
   }
 }
 
-function stageCoreApi(probe, workspaces, sources) {
+function stageCoreApi(probe, workspaces, sources, base = receipt.base) {
   const paths = [
     ...sources,
     ...workspaces.flatMap((workspace) => [workspace + '/package.json', workspace + '/src']),
   ];
-  const entries = git(root, ['ls-tree', '-rz', receipt.base, '--', ...paths])
+  const entries = git(root, ['ls-tree', '-rz', base, '--', ...paths])
     .toString()
     .split('\0')
     .filter(Boolean);
@@ -3500,10 +3517,10 @@ function stageCoreApi(probe, workspaces, sources) {
     assert.ok(path && !excluded(path), 'Unexpected Core API source path');
     safeSource(root, path);
   }
-  const archive = git(root, ['archive', '--format=tar', receipt.base, '--', ...paths]);
+  const archive = git(root, ['archive', '--format=tar', base, '--', ...paths]);
   assert.ok(archive.length < 16 * 1024 * 1024, 'Core API source exceeds disposable budget');
   const target = '/tmp/f012-core-api';
-  exec(probe, ['mkdir', target]);
+  exec(probe, ['mkdir', '-p', target]);
   exec(probe, ['tar', '-xf', '-', '-C', target], { input: archive });
   return createHash('sha256').update(archive).digest('hex');
 }
@@ -3626,7 +3643,7 @@ function preparePredecessorActors(db, report, fixtures, actors) {
   sql(db, `ALTER ROLE shifaa_api PASSWORD '${coreApiPassword}';`);
 }
 
-function stageLinkedCoreApi(resource, entries, extraWorkspaces = []) {
+function stageLinkedCoreApi(resource, entries, extraWorkspaces = [], base) {
   const target = '/tmp/f012-core-api';
   const workspaces = [
     'services/api',
@@ -3636,9 +3653,19 @@ function stageLinkedCoreApi(resource, entries, extraWorkspaces = []) {
     'packages/observability',
     ...extraWorkspaces,
   ];
-  const sha256 = stageCoreApi(resource, workspaces, [
-    'tools/feature-012-probe-workspaces.mjs',
-    ...entries,
+  const sha256 = stageCoreApi(
+    resource,
+    workspaces,
+    ['tools/feature-012-probe-workspaces.mjs', ...entries],
+    base,
+  );
+  // Restaging (mixed-version drain) replaces sources in the same target
+  // tree; clear prior workspace links so either revision's linker can
+  // recreate them without EEXIST.
+  exec(resource, [
+    'rm',
+    '-rf',
+    ...workspaces.map((workspace) => `${target}/${workspace}/node_modules`),
   ]);
   exec(resource, [
     'node',
@@ -3702,6 +3729,15 @@ function readyRecoveryGateway(gateway, probe) {
 function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
   applyWriterBaseline(db, [auth, probe, gateway, mail]);
   const report = (receipt.predecessorNative = { inputs: [] });
+  const workforceCandidate = mode === 'f003-workforce-correction-candidate';
+  if (workforceCandidate) {
+    // Deferred until after the live predecessor drain phase below: the
+    // corrected migration's policies are not visible to the predecessor
+    // adapter, so the transition order is drain -> install -> corrected.
+    report.correctionInstallDeferred = true;
+  } else if (mode === 'f003-workforce-correction-candidate') {
+    installWorkforceCorrection(db, report);
+  }
   preparePredecessorActors(db, report, fixtures, [2, 1, 8, 4]);
   const seedPath = 'infra/db/tests/feature-012-predecessor-encounter-setup.sql';
   const seed = git(root, ['show', receipt.base + ':' + seedPath]);
@@ -3771,6 +3807,11 @@ function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
     assert.equal(result.exit, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
+  if (workforceCandidate) {
+    verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read);
+    installWorkforceCorrection(db, report);
+    report.sourceArchiveSha256 = stageLinkedCoreApi(probe, entries, []);
+  }
   if (allergy) {
     exec(probe, [
       'node',
@@ -3922,8 +3963,21 @@ function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
     );
     return;
   }
-  if (mode === 'membership-invite-api') {
-    verifyPredecessorMembershipInvite(report, db, invoke, read);
+  if (mode === 'membership-invite-api' || mode === 'f003-workforce-correction-candidate') {
+    verifyPredecessorMembershipInvite(
+      report,
+      db,
+      invoke,
+      read,
+      mode === 'f003-workforce-correction-candidate',
+      mode === 'f003-workforce-correction-candidate'
+        ? {
+            predecessorBase: 'ed1b5707b3a71d207e369b2ff9f2e1bf5b08cdac',
+            restage: (base) =>
+              stageLinkedCoreApi(probe, entries, worker ? ['services/worker'] : [], base),
+          }
+        : undefined,
+    );
     return;
   }
   if (mode === 'facility-scope-api') {
@@ -4381,7 +4435,22 @@ function verifyPredecessorAllergyApi(report, db, invoke, read, clinicianReport) 
   assert.deepEqual(lineage, { linked: true, oldHead: true, newHead: true });
 }
 
-function verifyPredecessorMembershipInvite(report, db, invoke, read) {
+const workforceCorrectionMigration =
+  'supabase/migrations/20261112001209_f003_workforce_eligibility.sql';
+
+function installWorkforceCorrection(db, report) {
+  const migration = git(root, ['show', receipt.base + ':' + workforceCorrectionMigration]);
+  assert.deepEqual(migration, readFileSync(safeSource(root, workforceCorrectionMigration)));
+  const status = observedSql(db, migration);
+  report.candidateMigration = {
+    path: workforceCorrectionMigration,
+    sha256: createHash('sha256').update(migration).digest('hex'),
+    result: status,
+  };
+  assert.equal(status.exit, 0, 'The disposable candidate migration failed');
+}
+
+function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyReplay, liveDrain) {
   const facility = 'f0110000-0000-4000-8200-000000000001';
   const owner = 'f0110000-0000-4000-8000-000000000004';
   const invitee = 'f0110000-0000-4000-8000-000000000003';
@@ -4402,9 +4471,52 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read) {
     'audit',(SELECT count(*) FROM audit.events),
     'outbox',(SELECT count(*) FROM platform.outbox_events),
     'idempotency',(SELECT count(*) FROM platform.idempotency_records));`;
+  const credentialSnapshot = `SELECT json_build_object(
+    'licenceDigest', (SELECT encode(sha256(convert_to(to_jsonb(l)::text, 'UTF8')), 'hex')
+      FROM identity.professional_licenses l WHERE l.id = '${licence}'),
+    'evidenceDigest', (SELECT encode(sha256(convert_to(to_jsonb(e)::text, 'UTF8')), 'hex')
+      FROM identity.professional_licenses l JOIN identity.private_evidence_objects e
+        ON e.id = l.evidence_object_id WHERE l.id = '${licence}'));`;
+  const credentialsBefore = verifyReplay ? read(credentialSnapshot) : undefined;
   const before = read(snapshot);
   assert.equal(before.membership, null);
-  const result = invoke('membership-invite-api', { facility, owner, invitee, licence });
+  if (verifyReplay) {
+    report.workforceRollback = [];
+    for (const [effect, table, predicate] of [
+      ['audit', 'audit.events', "action_code <> 'membership.invited'"],
+      ['outbox', 'platform.outbox_events', "event_type <> 'membership.changed'"],
+      ['receipt', 'platform.idempotency_records', "state <> 'completed'"],
+    ]) {
+      const constraint = 'f003_candidate_test_failpoint';
+      sql(db, `ALTER TABLE ${table} ADD CONSTRAINT ${constraint} CHECK (${predicate}) NOT VALID;`);
+      try {
+        const result = invoke('membership-invite-api', {
+          facility,
+          owner,
+          invitee,
+          licence,
+          inviteOnly: true,
+        });
+        const after = read(snapshot);
+        report.workforceRollback.push({ effect, result: result.invite, after });
+        assert.equal(
+          result.invite.status,
+          500,
+          'Expected the installed ' + effect + ' failpoint to reject',
+        );
+        assert.deepEqual(after, before, 'The failed transaction left effects at ' + effect);
+      } finally {
+        sql(db, `ALTER TABLE ${table} DROP CONSTRAINT ${constraint};`);
+      }
+    }
+  }
+  const result = invoke('membership-invite-api', {
+    facility,
+    owner,
+    invitee,
+    licence,
+    verifyReplay,
+  });
   const after = read(snapshot);
   report.membershipInvite = { preflight, before, result, after };
   if (result.invite.status !== 201) {
@@ -4414,6 +4526,122 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read) {
     );
   }
   assert.equal(result.accept.status, 200);
+  if (verifyReplay) {
+    assert.deepEqual(result.replay, {
+      invite: 201,
+      accept: 200,
+      sameKeyInvite: 201,
+      sameKeyAcceptance: 200,
+    });
+    const legacyDenial = { status: 409, code: 'idempotency-key-reused', slotUnchanged: true };
+    assert.deepEqual(result.legacy, { invite: legacyDenial, accept: legacyDenial });
+    const protection = read(`SELECT json_build_object(
+      'privateNumbers', NOT has_column_privilege('shifaa_workforce_invite_executor_v1',
+        'identity.professional_licenses', 'number_ciphertext', 'SELECT'),
+      'acceptLicence', NOT has_column_privilege('shifaa_workforce_accept_executor_v1',
+        'identity.professional_licenses', 'id', 'SELECT'),
+      'apiExecute', has_function_privilege('shifaa_api',
+        'identity.workforce_invite_eligible_v1(uuid,uuid,text,uuid)', 'EXECUTE')
+        AND has_function_privilege('shifaa_api',
+        'identity.workforce_accept_facility_eligible_v1(uuid,bytea)', 'EXECUTE'),
+      'nativeDenied', NOT has_function_privilege('authenticated',
+        'identity.workforce_invite_eligible_v1(uuid,uuid,text,uuid)', 'EXECUTE')
+        AND NOT has_function_privilege('authenticated',
+        'identity.workforce_accept_facility_eligible_v1(uuid,bytea)', 'EXECUTE'),
+      'restrictedExecutors', (SELECT count(*) = 2 FROM pg_roles
+        WHERE rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')
+          AND NOT (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolinherit)),
+      'noOwnedMembership', (SELECT count(*) = 0 FROM pg_auth_members m JOIN pg_roles r
+        ON r.oid IN (m.member, m.roleid)
+        WHERE r.rolname IN ('shifaa_workforce_invite_executor_v1', 'shifaa_workforce_accept_executor_v1')),
+      'protectedReceipts', (SELECT count(*) = ${liveDrain ? 6 : 4} AND bool_and(
+        state = 'completed' AND request_hash ~ '^[0-9a-f]{64}$'
+        AND response_body->>'encoding' = 'aes-256-gcm-v1'
+        AND route_template IN ('/v1/facilities/:facilityId/memberships',
+          '/v1/facility-membership-invites/:token/accept')) FROM platform.idempotency_records));`);
+    report.membershipInvite.protection = protection;
+    assert.deepEqual(read(credentialSnapshot), credentialsBefore);
+    report.membershipInvite.credentialsUnchanged = true;
+    assert.deepEqual(protection, {
+      privateNumbers: true,
+      acceptLicence: true,
+      apiExecute: true,
+      nativeDenied: true,
+      restrictedExecutors: true,
+      noOwnedMembership: true,
+      protectedReceipts: true,
+    });
+    const denials = observedSql(
+      db,
+      `
+      BEGIN;
+      SELECT set_config('shifaa.person_id', '${owner}', true);
+      SET LOCAL ROLE authenticated;
+      DO $native$
+      BEGIN
+        BEGIN
+          PERFORM identity.workforce_invite_eligible_v1('${facility}', '${invitee}', 'pharmacist', '${licence}');
+          RAISE EXCEPTION 'native client unexpectedly obtained invite predicate EXECUTE';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RAISE NOTICE 'native client denied invite predicate';
+        END;
+        BEGIN
+          PERFORM identity.workforce_accept_facility_eligible_v1(NULL, NULL);
+          RAISE EXCEPTION 'native client unexpectedly obtained acceptance predicate EXECUTE';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RAISE NOTICE 'native client denied acceptance predicate';
+        END;
+      END $native$;
+      RESET ROLE;
+      SET LOCAL ROLE shifaa_workforce_invite_executor_v1;
+      DO $executor$
+      BEGIN
+        IF NOT EXISTS (SELECT FROM identity.facilities WHERE id = '${facility}') THEN
+          RAISE EXCEPTION 'executor write denial fixture is not scope-visible';
+        END IF;
+        BEGIN
+          UPDATE identity.facilities SET id = id WHERE id = '${facility}';
+          RAISE EXCEPTION 'executor unexpectedly completed persistent update';
+        EXCEPTION WHEN insufficient_privilege THEN
+          RAISE NOTICE 'executor denied persistent update';
+        END;
+      END $executor$;
+      RESET ROLE;
+      ROLLBACK;`,
+    );
+    report.membershipInvite.denials = denials;
+    assert.equal(denials.exit, 0);
+
+    verifyAcceptanceReceiptRollback(report, db, invoke, read, {
+      facility,
+      owner,
+      invitee,
+      licence,
+    });
+    verifyAcceptancePolicyOrders(report, db, invoke, read, { facility, owner, invitee, licence });
+    verifyWorkforceEligibilityCases(report, db, invoke, read, {
+      facility,
+      owner,
+      invitee,
+      licence,
+    });
+    verifyAcceptanceReceiptRollback(
+      report,
+      db,
+      invoke,
+      read,
+      { facility, owner, invitee, licence },
+      true,
+    );
+    report.membershipInvite.liveDrain = verifyWorkforceLiveDrain(
+      report,
+      db,
+      invoke,
+      read,
+      { facility, owner, invitee, licence },
+      liveDrain,
+    );
+  }
   assert.deepEqual(after.membership, [
     {
       id: result.id,
@@ -4426,7 +4654,369 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read) {
   ]);
   assert.equal(after.audit - before.audit, 2);
   assert.equal(after.outbox - before.outbox, 2);
-  assert.equal(after.idempotency - before.idempotency, 2);
+  assert.equal(after.idempotency - before.idempotency, verifyReplay ? 4 : 2);
+}
+
+const workforceLegacyRoutes =
+  "route_template IN ('/v1/facilities/:facilityId/memberships'," +
+  "'/v1/facility-membership-invites/:token/accept')";
+
+function workforceLegacySnapshot(read) {
+  // Both revisions encrypt stored responses; legacy and corrected receipts
+  // are distinguished by route/request-hash identity, not encoding. The
+  // transition assertion is superset preservation of those identities.
+  return read(`SELECT json_build_object(
+    'workforceCount',(SELECT count(*) FROM platform.idempotency_records
+      WHERE ${workforceLegacyRoutes}),
+    'workforceHashes',(SELECT string_agg(route_template || ':' || request_hash, ',' ORDER BY route_template, request_hash)
+      FROM platform.idempotency_records
+      WHERE ${workforceLegacyRoutes}));`);
+}
+
+function workforceHashesPreserved(before, after) {
+  const beforeHashes = new Set((before.workforceHashes ?? '').split(',').filter(Boolean));
+  const afterHashes = new Set((after.workforceHashes ?? '').split(',').filter(Boolean));
+  return [...beforeHashes].every((hash) => afterHashes.has(hash));
+}
+
+function verifyWorkforceLegacyLivePhase(report, db, probe, entries, invoke, read) {
+  // Runs BEFORE the corrected migration is installed: the predecessor
+  // revision (active on main before #642) completes an invite+accept cycle
+  // on cloned fixtures, creating legacy body-only receipts. Its step
+  // process then exits drained (no idle-in-transaction API backend).
+  const facility = 'f0110000-0000-4000-8200-000000000001';
+  const owner = 'f0110000-0000-4000-8000-000000000004';
+  const invitee = 'f0110000-0000-4000-8000-000000000003';
+  const licence = 'f0110000-0000-4000-8300-000000000003';
+  const predecessorBase = 'ed1b5707b3a71d207e369b2ff9f2e1bf5b08cdac';
+  const before = workforceLegacySnapshot(read);
+  const drainFacility = cloneWorkforceFacility(db, facility);
+  const drainLicence = cloneWorkforceLicence(db, licence);
+  // The predecessor adapter loads licences under the actor's RLS visibility
+  // (the original #642 defect: an invitee-held licence is invisible to the
+  // facility owner). An owner-held clone licence is visible, so the live
+  // predecessor cycle can complete and create genuine legacy receipts.
+  sql(
+    db,
+    `UPDATE identity.professional_licenses SET person_id = '${owner}' WHERE id = '${drainLicence}';`,
+  );
+  sql(
+    db,
+    `INSERT INTO identity.facility_licenses
+       (facility_id,license_type,number_ciphertext,number_hash,issuer,expires_on,licensed_activities,status,evidence_object_id)
+     SELECT '${drainFacility}',license_type,number_ciphertext,
+       sha256(convert_to('${drainFacility}','UTF8')),issuer,expires_on,licensed_activities,status,evidence_object_id
+       FROM identity.facility_licenses WHERE facility_id='${facility}';
+     UPDATE identity.facilities SET created_by_person_id = '${owner}'
+       WHERE id = '${drainFacility}';`,
+  );
+  report.legacyLivePhaseArchiveSha256 = stageLinkedCoreApi(probe, entries, [], predecessorBase);
+  const visibilityOut = sql(
+    db,
+    `BEGIN;
+     SET LOCAL shifaa.person_id = '${owner}';
+     SET SESSION AUTHORIZATION shifaa_api;
+     SELECT count(*) FROM identity.facilities WHERE id = '${drainFacility}';
+     ROLLBACK;`,
+  );
+  report.legacyLivePhaseVisibility = visibilityOut
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^\d+$/.test(line));
+  const legacy = invoke('membership-invite-api', {
+    facility: drainFacility,
+    owner,
+    invitee: owner,
+    licence: drainLicence,
+  });
+  report.legacyLivePhase = {
+    facility: drainFacility,
+    licence: drainLicence,
+    invite: legacy.invite,
+    accept: legacy.accept,
+    id: legacy.id,
+    legacyReceiptsBefore: before,
+  };
+  assert.equal(legacy.invite.status, 201, 'Predecessor invite did not complete');
+  assert.equal(legacy.accept.status, 200, 'Predecessor acceptance did not complete');
+  const drained = read(`SELECT json_build_object(
+    'idleInTransaction',(SELECT count(*) FROM pg_stat_activity
+      WHERE usename = 'shifaa_api' AND state = 'idle in transaction'));`);
+  assert.equal(drained.idleInTransaction, 0, 'Predecessor API transactions did not drain');
+  const afterLegacy = workforceLegacySnapshot(read);
+  assert.equal(
+    afterLegacy.workforceCount,
+    before.workforceCount + 2,
+    'Predecessor revision did not create its two legacy receipts',
+  );
+  assert.ok(workforceHashesPreserved(before, afterLegacy));
+  report.legacyLivePhase.drainedIdleInTransaction = drained.idleInTransaction;
+  report.legacyLivePhase.legacyReceiptsAfterLegacy = afterLegacy;
+}
+
+function verifyWorkforceLiveDrain(
+  report,
+  db,
+  invoke,
+  read,
+  { facility, owner, invitee, licence },
+  liveDrain,
+) {
+  // Corrected half of the live transition: the predecessor cycle already
+  // ran and drained before the corrected migration was installed (see
+  // verifyWorkforceLegacyLivePhase). A corrected cycle on the same cloned
+  // fixtures now completes exactly once without altering legacy receipts.
+  assert.ok(liveDrain, 'Live-drain context is required for the workforce candidate');
+  const phase = report.legacyLivePhase;
+  assert.ok(phase, 'Legacy live phase did not run before the corrected cycle');
+  const drainFacility = phase.facility;
+  const drainLicence = phase.licence;
+  const before = workforceLegacySnapshot(read);
+  const legacy = {
+    invite: phase.invite,
+    accept: phase.accept,
+    id: phase.id,
+  };
+  const drained = { idleInTransaction: phase.drainedIdleInTransaction };
+  const afterLegacy = phase.legacyReceiptsAfterLegacy;
+  const correctedLicence = cloneWorkforceLicence(db, licence);
+  const corrected = invoke('workforce-legacy-drain-api', {
+    facility: drainFacility,
+    owner,
+    invitee,
+    licence: correctedLicence,
+  });
+  report.membershipInvite.liveDrainCorrected = {
+    invite: corrected.invite,
+    accept: corrected.accept,
+    replay: corrected.replay,
+    id: corrected.id,
+  };
+  assert.equal(corrected.invite.status, 201, 'Corrected invite after drain did not complete');
+  assert.equal(corrected.accept.status, 200, 'Corrected acceptance after drain did not complete');
+  assert.equal(corrected.replay.status, 200, 'Corrected replay after drain did not complete');
+  assert.deepEqual(corrected.replay.body, corrected.accept.body);
+  const afterCorrected = workforceLegacySnapshot(read);
+  assert.equal(afterCorrected.workforceCount, before.workforceCount + 2);
+  assert.ok(
+    workforceHashesPreserved(before, afterCorrected),
+    'Corrected cycle altered predecessor receipt identities',
+  );
+  return {
+    predecessorBase: liveDrain.predecessorBase,
+    correctedBase: receipt.base,
+    legacy: { invite: legacy.invite, accept: legacy.accept, id: legacy.id },
+    drainedIdleInTransaction: drained.idleInTransaction,
+    legacyReceiptsBefore: before,
+    legacyReceiptsAfterLegacy: afterLegacy,
+    legacyReceiptsAfterCorrected: afterCorrected,
+    corrected: {
+      invite: corrected.invite,
+      accept: corrected.accept,
+      replay: corrected.replay,
+      id: corrected.id,
+    },
+  };
+}
+
+function cloneWorkforceFacility(db, facility) {
+  const id = randomUUID();
+  sql(
+    db,
+    `INSERT INTO identity.facilities (
+    id,facility_type,name_ar,name_en,facility_status,governorate_code,city,district,
+    address_line,created_by_person_id
+  ) SELECT '${id}',facility_type,name_ar,name_en,facility_status,governorate_code,
+    city,district,address_line,created_by_person_id
+    FROM identity.facilities WHERE id='${facility}';`,
+  );
+  return id;
+}
+
+function workforceEffectTotals(read) {
+  return read(`SELECT json_build_object(
+    'audit',(SELECT count(*) FROM audit.events),
+    'outbox',(SELECT count(*) FROM platform.outbox_events),
+    'receipts',(SELECT count(*) FROM platform.idempotency_records));`);
+}
+
+function verifyAcceptanceReceiptRollback(
+  report,
+  db,
+  invoke,
+  read,
+  actors,
+  skipCompareAndSet = false,
+) {
+  const rollbackFacility = cloneWorkforceFacility(db, actors.facility);
+  const before = workforceEffectTotals(read);
+  const receiptFailpoint = {
+    add: `ALTER TABLE platform.idempotency_records
+      ADD CONSTRAINT f003_candidate_accept_failpoint
+      CHECK (state <> 'completed' OR route_template <> '/v1/facility-membership-invites/:token/accept') NOT VALID;`,
+    remove:
+      'ALTER TABLE platform.idempotency_records DROP CONSTRAINT f003_candidate_accept_failpoint;',
+  };
+  const casFailpoint = {
+    add: `CREATE FUNCTION identity.f003_candidate_skip_cas() RETURNS trigger
+      LANGUAGE plpgsql SET search_path = '' AS $fixture$
+      BEGIN RETURN NULL; END; $fixture$;
+      CREATE TRIGGER f003_candidate_skip_cas BEFORE UPDATE OF membership_status
+      ON identity.facility_memberships FOR EACH ROW
+      WHEN (NEW.facility_id = '${rollbackFacility}'::uuid AND NEW.membership_status = 'active')
+      EXECUTE FUNCTION identity.f003_candidate_skip_cas();`,
+    remove: `DROP TRIGGER f003_candidate_skip_cas ON identity.facility_memberships;
+      DROP FUNCTION identity.f003_candidate_skip_cas();`,
+  };
+  const failpoint = skipCompareAndSet ? casFailpoint : receiptFailpoint;
+  sql(db, failpoint.add);
+  try {
+    const result = invoke('membership-invite-api', { ...actors, facility: rollbackFacility });
+    const after = workforceEffectTotals(read);
+    const membership = read(`SELECT json_build_object(
+      'status',membership_status,'version',version,'tokenBound',invite_token_hash IS NOT NULL,
+      'expiryBound',invite_expires_at IS NOT NULL)
+      FROM identity.facility_memberships
+      WHERE facility_id='${rollbackFacility}' AND person_id='${actors.invitee}';`);
+    const resultKey = skipCompareAndSet ? 'acceptanceCasRollback' : 'acceptanceReceiptRollback';
+    report[resultKey] = { result, before, after, membership };
+    assert.equal(result.invite.status, 201);
+    assert.equal(result.accept.status, skipCompareAndSet ? 404 : 500);
+    if (skipCompareAndSet) assert.equal(result.accept.code, 'not-found');
+    assert.deepEqual(membership, {
+      status: 'invited',
+      version: 1,
+      tokenBound: true,
+      expiryBound: true,
+    });
+    assert.deepEqual(after, {
+      audit: before.audit + 1,
+      outbox: before.outbox + 1,
+      receipts: before.receipts + 1,
+    });
+  } finally {
+    sql(db, failpoint.remove);
+  }
+}
+
+function verifyAcceptancePolicyOrders(report, db, invoke, read, actors) {
+  report.acceptancePolicyOrders = [];
+  const orders = ['facility', 'licence', 'revocation', 'disclosure'].flatMap((kind) =>
+    [true, false].map((writerFirst) => ({ kind, writerFirst })),
+  );
+  for (const { kind, writerFirst } of orders) {
+    const facility = cloneWorkforceFacility(db, actors.facility);
+    const licence = kind === 'licence' ? cloneWorkforceLicence(db, actors.licence) : actors.licence;
+    const fixture = read(`SELECT json_build_object(
+      'status',facility_status,'version',version,'ownerMatch',created_by_person_id='${actors.owner}')
+      FROM identity.facilities WHERE id='${facility}';`);
+    const trial = { kind, writerFirst, fixture };
+    report.acceptancePolicyOrders.push(trial);
+    assert.deepEqual(fixture, { status: 'active', version: 1, ownerMatch: true });
+    const before = workforceEffectTotals(read);
+    const result = invoke('workforce-authority-order-api', {
+      ...actors,
+      facility,
+      licence,
+      kind,
+      writerFirst,
+    });
+    assert.match(result.id, /^[a-f0-9-]{36}$/);
+    assert.equal(result.invite.status, 201);
+    const expectedStatus = {
+      facility: [409, 200],
+      licence: [409, 200],
+      revocation: [404, 200],
+      disclosure: [404, 201],
+    }[kind][writerFirst ? 0 : 1];
+    assert.equal(result.operation.status, expectedStatus);
+    assert.equal(result.wait.waitType, 'Lock');
+    assert.ok(result.wait.blocked && result.wait.holderPid !== result.wait.contenderPid);
+    const state = read(`SELECT json_build_object(
+      'facilityStatus',f.facility_status,'facilityVersion',f.version,
+      'ownerMatch',f.created_by_person_id='${actors.owner}',
+      'licenceStatus',l.status,
+      'membershipStatus',m.membership_status,'membershipVersion',m.version,
+      'hasInvite',m.invite_token_hash IS NOT NULL,'hasExpiry',m.invite_expires_at IS NOT NULL)
+      FROM identity.facilities f JOIN identity.facility_memberships m ON m.facility_id=f.id
+      JOIN identity.professional_licenses l ON l.id=m.employment_license_id
+      WHERE f.id='${facility}' AND m.id='${result.id}' AND m.person_id='${actors.invitee}';`);
+    const after = workforceEffectTotals(read);
+    Object.assign(trial, { result, before, after, state });
+    const accepted = !writerFirst && kind !== 'disclosure';
+    const retainedInvite = kind !== 'revocation' && !accepted;
+    assert.deepEqual(state, {
+      facilityStatus: kind === 'facility' ? 'suspended' : 'active',
+      facilityVersion: kind === 'facility' || kind === 'disclosure' ? 2 : 1,
+      ownerMatch: kind !== 'disclosure',
+      licenceStatus: kind === 'licence' ? 'suspended' : 'verified',
+      membershipStatus: kind === 'revocation' ? 'ended' : accepted ? 'active' : 'invited',
+      membershipVersion: 1 + Number(accepted) + Number(kind === 'revocation'),
+      hasInvite: retainedInvite,
+      hasExpiry: retainedInvite,
+    });
+    // The run-owned direct status fixture emits no service effects.
+    const expectedMutations = accepted ? 2 : 1;
+    assert.deepEqual(after, {
+      audit: before.audit + expectedMutations,
+      outbox: before.outbox + expectedMutations,
+      receipts: before.receipts + expectedMutations,
+    });
+  }
+}
+
+function verifyWorkforceEligibilityCases(report, db, invoke, read, actors) {
+  const names = ['regular', 'inactive', 'today', 'future', 'elapsed'];
+  const facilities = Object.fromEntries(
+    names.map((name) => [name, cloneWorkforceFacility(db, actors.facility)]),
+  );
+  sql(
+    db,
+    `UPDATE identity.facilities SET facility_status = 'suspended' WHERE id = '${facilities.inactive}';`,
+  );
+  const utcDate = "SELECT to_json((clock_timestamp() AT TIME ZONE 'UTC')::date::text);";
+  const date = read(utcDate);
+  assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
+  const licences = {
+    pending: cloneWorkforceLicence(db, actors.licence, "'pending'", 'expires_on'),
+    expired: cloneWorkforceLicence(db, actors.licence, 'status', `date '${date}' - 1`),
+    today: cloneWorkforceLicence(db, actors.licence, 'status', `date '${date}'`),
+  };
+  const before = workforceEffectTotals(read);
+  const result = invoke('workforce-eligibility-api', { ...actors, facilities, licences });
+  const after = workforceEffectTotals(read);
+  const state = read(`SELECT json_build_object(
+    'denied', (SELECT count(*) FROM identity.facility_memberships
+      WHERE facility_id IN ('${facilities.regular}', '${facilities.inactive}')),
+    'today', (SELECT count(*) FROM identity.facility_memberships
+      WHERE facility_id = '${facilities.today}' AND employment_license_id = '${licences.today}'
+        AND membership_status = 'active' AND version = 2 AND invite_token_hash IS NULL),
+    'outsideInterval', (SELECT count(*) FROM identity.facility_memberships
+      WHERE facility_id IN ('${facilities.future}', '${facilities.elapsed}')
+        AND membership_status = 'invited' AND version = 1 AND invite_token_hash IS NOT NULL));`);
+  report.workforceEligibility = { result, before, after, state, date };
+  assert.equal(read(utcDate), date, 'The date fixture crossed the UTC rollover during execution');
+  assert.equal(Object.keys(result.denials).length, 7);
+  assert.deepEqual(state, { denied: 0, today: 1, outsideInterval: 2 });
+  assert.deepEqual(after, {
+    audit: before.audit + 4,
+    outbox: before.outbox + 4,
+    receipts: before.receipts + 4,
+  });
+}
+
+function cloneWorkforceLicence(db, licence, status = 'status', expires = 'expires_on') {
+  const id = randomUUID();
+  sql(
+    db,
+    `INSERT INTO identity.professional_licenses (
+    id,person_id,profession,specialty_code,number_ciphertext,number_hash,issuer,
+    expires_on,status,evidence_object_id,masked_license_number
+  ) SELECT '${id}',person_id,profession,specialty_code,number_ciphertext,
+    sha256(convert_to('${id}', 'UTF8')),issuer,${expires},${status},evidence_object_id,masked_license_number
+    FROM identity.professional_licenses WHERE id='${licence}';`,
+  );
+  return id;
 }
 
 function verifyPredecessorAppointmentLink(report, db, invoke, read) {
@@ -5114,6 +5704,7 @@ async function admit() {
     ['--predecessor-membership-scope-api', 'membership-scope-api'],
     ['--predecessor-membership-owner-clinician-api', 'membership-owner-clinician-api'],
     ['--predecessor-membership-invite-api', 'membership-invite-api'],
+    ['--f003-workforce-correction-candidate', 'f003-workforce-correction-candidate'],
     ['--predecessor-facility-scope-api', 'facility-scope-api'],
     ['--predecessor-professional-review-api', 'professional-review-api'],
     ['--predecessor-professional-omitted-specialty-api', 'professional-omitted-specialty-api'],
@@ -5167,6 +5758,14 @@ async function admit() {
   settings = localDocker();
   const inputs = dependencyInputs(root).hash;
   receipt.base = git(root, ['rev-parse', 'HEAD']).toString().trim();
+  if (predecessorNative === 'f003-workforce-correction-candidate') {
+    assert.equal(
+      git(root, ['status', '--porcelain=v1']).toString(),
+      '',
+      'Clean candidate required',
+    );
+    receipt.scope = 'Disposable F003 #642 candidate test only. No compatibility activation.';
+  }
   receipt.context = settings.prefix[1];
   receipt.engineId = docker(['info', '--format', '{{.ID}}']).trim();
   receipt.images = {
@@ -5321,6 +5920,8 @@ async function admit() {
   if (predecessorNative)
     receipt.status =
       'PASS_T012_PREDECESSOR_NATIVE_' + predecessorNative.replace('-', '_').toUpperCase();
+  if (predecessorNative === 'f003-workforce-correction-candidate')
+    receipt.status = 'PASS_F003_WORKFORCE_CANDIDATE_POSITIVE_AND_REPLAY';
 }
 
 async function runNativeAdmission({

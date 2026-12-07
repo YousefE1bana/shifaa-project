@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { buildApp } from '../services/api/src/app.ts';
 import { loadConfig } from '../services/api/src/config.ts';
 import { SupabaseAuthIssuer } from '../services/api/src/adapters/supabase-auth.ts';
 import { PostgresIdentityContinuityService } from '../services/api/src/adapters/postgres/identity-continuity-service.ts';
+import { hashRequest, idempotencyScopeHash } from '../services/api/src/platform/idempotency.ts';
 import probe from './feature-012-harness-probe.cjs';
 import { verifyMailedRecovery } from './feature-012-recovery-mail.mjs';
 import {
@@ -84,6 +86,9 @@ try {
     'licence-scope-api': () => licenceScope(JSON.parse(fixtureInput)),
     'membership-scope-api': () => membershipScope(JSON.parse(fixtureInput)),
     'membership-invite-api': () => membershipInviteApi(JSON.parse(fixtureInput)),
+    'workforce-authority-order-api': () => verifyWorkforceAuthorityOrder(JSON.parse(fixtureInput)),
+    'workforce-legacy-drain-api': () => workforceLegacyDrainApi(JSON.parse(fixtureInput)),
+    'workforce-eligibility-api': () => verifyWorkforceEligibility(JSON.parse(fixtureInput)),
     'facility-scope-api': () => facilityScope(JSON.parse(fixtureInput)),
     'professional-review-api': () =>
       professionalReview(app, fixtureInput ? JSON.parse(fixtureInput) : undefined, (step) => {
@@ -266,47 +271,574 @@ async function licenceScope({ licence }) {
   return { ...result, suspend: change };
 }
 
-async function membershipInviteApi({ facility, owner, invitee, licence }) {
-  const post = async (url, person, payload) => {
-    const requestId = randomUUID();
-    const response = await app.inject({
-      method: 'POST',
-      url,
-      payload,
-      headers: {
-        authorization: 'Bearer synthetic-person:' + person,
-        'x-aal': '2',
-        'x-request-id': requestId,
-        'idempotency-key': randomUUID(),
-      },
-    });
-    const body = response.json();
-    return { body, result: { status: response.statusCode, code: body.code, requestId } };
-  };
-  checkpoint = 'facility-owner invitation';
-  const invite = await post('/v1/facilities/' + facility + '/memberships', owner, {
+async function workforcePost(url, person, payload, key) {
+  const requestId = randomUUID();
+  const response = await app.inject({
+    method: 'POST',
+    url,
+    payload,
+    headers: {
+      authorization: 'Bearer synthetic-person:' + person,
+      'x-aal': '2',
+      'x-request-id': requestId,
+      'idempotency-key': key,
+    },
+  });
+  const body = response.json();
+  if (response.statusCode >= 400 && url.startsWith('/v1/facility-membership-invites/')) {
+    const token = decodeURIComponent(url.split('/')[3]);
+    assert.equal(body.instance, '/v1/facility-membership-invites/:token/accept');
+    assert.equal(response.body.includes(token), false, 'Problem response exposed the invite token');
+  }
+  return { body, result: { status: response.statusCode, code: body.code, requestId } };
+}
+
+function workforceInviteInput(invitee, licence) {
+  return {
     person_id: invitee,
     role_code: 'pharmacist',
     employment_license_id: licence,
     valid_from: '2020-01-01T00:00:00Z',
-  });
-  if (invite.result.status !== 201) return { invite: invite.result };
+  };
+}
+
+async function membershipInviteApi({
+  facility,
+  owner,
+  invitee,
+  licence,
+  verifyReplay,
+  inviteOnly,
+}) {
+  const post = workforcePost;
+  checkpoint = 'facility-owner invitation';
+  const inviteUrl = '/v1/facilities/' + facility + '/memberships';
+  const inviteKey = randomUUID();
+  const inviteInput = workforceInviteInput(invitee, licence);
+  const [invite, sameKeyInvite] = await Promise.all([
+    post(inviteUrl, owner, inviteInput, inviteKey),
+    ...(verifyReplay ? [post(inviteUrl, owner, inviteInput, inviteKey)] : []),
+  ]);
+  if (inviteOnly || invite.result.status !== 201) return { invite: invite.result };
+  if (sameKeyInvite) {
+    assert.equal(sameKeyInvite.result.status, 201);
+    assert.deepEqual(sameKeyInvite.body, invite.body);
+  }
   assert.equal(invite.body.status, 'invited');
   assert.equal(invite.body.version, 1);
   assert.ok(typeof invite.body.invite_token === 'string');
   checkpoint = 'bound invitee acceptance';
-  const accepted = await post(
-    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept',
-    invitee,
-    {},
-  );
+  const acceptUrl =
+    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
+  const acceptKey = randomUUID();
+  const invalidInvites = verifyReplay
+    ? await verifyInvalidWorkforceInvites({ post, owner, invitee, acceptUrl, id: invite.body.id })
+    : undefined;
+  const [accepted, sameKeyAcceptance] = await Promise.all([
+    post(acceptUrl, invitee, {}, acceptKey),
+    ...(verifyReplay ? [post(acceptUrl, invitee, {}, acceptKey)] : []),
+  ]);
   if (accepted.result.status === 200) {
     assert.equal(accepted.body.id, invite.body.id);
     assert.equal(accepted.body.status, 'active');
     assert.equal(accepted.body.version, 2);
     assert.equal(accepted.body.invite_token, undefined);
   }
-  return { invite: invite.result, accept: accepted.result, id: invite.body.id };
+  const result = { invite: invite.result, accept: accepted.result, id: invite.body.id };
+  if (verifyReplay && accepted.result.status === 200) {
+    assert.equal(sameKeyAcceptance?.result.status, 200);
+    assert.deepEqual(sameKeyAcceptance.body, accepted.body);
+    checkpoint = 'current-authority exact workforce replay';
+    const inviteReplay = await post(inviteUrl, owner, inviteInput, inviteKey);
+    const acceptReplay = await post(acceptUrl, invitee, {}, acceptKey);
+    assert.deepEqual(inviteReplay.body, invite.body);
+    assert.deepEqual(acceptReplay.body, accepted.body);
+    result.replay = {
+      invite: inviteReplay.result.status,
+      accept: acceptReplay.result.status,
+      sameKeyInvite: sameKeyInvite.result.status,
+      sameKeyAcceptance: sameKeyAcceptance.result.status,
+    };
+
+    checkpoint = 'canonical and rejected workforce replay';
+    const canonicalInvite = await post(
+      '/v1/facilities/' + facility.toUpperCase() + '/memberships',
+      owner,
+      {
+        ...inviteInput,
+        person_id: invitee.toUpperCase(),
+        employment_license_id: licence.toUpperCase(),
+      },
+      inviteKey,
+    );
+    assert.equal(canonicalInvite.result.status, 201);
+    assert.deepEqual(canonicalInvite.body, invite.body);
+    const mismatches = [
+      [
+        'invitationTarget',
+        await post(
+          '/v1/facilities/' + randomUUID() + '/memberships',
+          owner,
+          inviteInput,
+          inviteKey,
+        ),
+      ],
+      [
+        'invitationBody',
+        await post(
+          inviteUrl,
+          owner,
+          { ...inviteInput, valid_from: '2021-01-01T00:00:00Z' },
+          inviteKey,
+        ),
+      ],
+      [
+        'acceptanceTarget',
+        await post(
+          '/v1/facility-membership-invites/' + randomUUID() + '/accept',
+          invitee,
+          {},
+          acceptKey,
+        ),
+      ],
+    ];
+    for (const [name, mismatch] of mismatches) {
+      assert.equal(mismatch.result.status, 409, name);
+      assert.equal(mismatch.result.code, 'idempotency-key-reused', name);
+      assert.equal(mismatch.body.invite_token, undefined, name);
+      assert.equal(mismatch.body.id, undefined, name);
+    }
+    result.targetBinding = {
+      canonicalInvite: canonicalInvite.result.status,
+      conflicts: Object.fromEntries(mismatches.map(([name, mismatch]) => [name, mismatch.result])),
+    };
+    const consumed = await post(acceptUrl, invitee, {}, randomUUID());
+    assert.equal(consumed.result.status, 404);
+    assert.equal(consumed.body.invite_token, undefined);
+    assert.equal(consumed.body.id, undefined);
+    result.invalidInvites = { ...invalidInvites, consumed: consumed.result.status };
+    checkpoint = 'unexpired body-only workforce receipts';
+    result.legacy = {
+      invite: await verifyLegacyWorkforceReceipt({
+        person: owner,
+        key: inviteKey,
+        route: '/v1/facilities/:facilityId/memberships',
+        legacyBody: inviteInput,
+        retry: (legacyKey) => post(inviteUrl, owner, inviteInput, legacyKey),
+      }),
+      accept: await verifyLegacyWorkforceReceipt({
+        person: invitee,
+        key: acceptKey,
+        route: '/v1/facility-membership-invites/:token/accept',
+        legacyBody: {},
+        retry: (legacyKey) => post(acceptUrl, invitee, {}, legacyKey),
+      }),
+    };
+  }
+  return result;
+}
+
+async function verifyWorkforceAuthorityOrder({
+  facility,
+  owner,
+  invitee,
+  licence,
+  kind,
+  writerFirst,
+}) {
+  const observed = (transport = { kind, writerFirst });
+  checkpoint = 'ordered acceptance fixture invitation';
+  const inviteUrl = '/v1/facilities/' + facility + '/memberships';
+  const inviteInput = workforceInviteInput(invitee, licence);
+  const inviteKey = randomUUID();
+  const invite = await workforcePost(inviteUrl, owner, inviteInput, inviteKey);
+  assert.equal(invite.result.status, 201);
+  assert.ok(typeof invite.body.invite_token === 'string');
+  const url =
+    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
+  const acceptKey = randomUUID();
+  let historicalAcceptance;
+  const denial = {
+    facility: { status: 409, code: 'facility-inactive' },
+    licence: { status: 409, code: 'professional-license-invalid' },
+    revocation: { status: 404, code: 'not-found' },
+    disclosure: { status: 404, code: 'not-found' },
+  }[kind];
+  assert.ok(denial);
+  const operation = async () => {
+    if (kind === 'disclosure') {
+      const replay = await workforcePost(inviteUrl, owner, inviteInput, inviteKey);
+      observed.operation = replay.result;
+      assert.equal(replay.result.status, writerFirst ? denial.status : 201);
+      if (writerFirst) {
+        assert.equal(replay.result.code, denial.code);
+        assert.equal(replay.body.id, undefined);
+        assert.equal(replay.body.invite_token, undefined);
+      } else {
+        assert.deepEqual(replay.body, invite.body);
+      }
+      return replay.result;
+    }
+    const response = await workforcePost(url, invitee, {}, acceptKey);
+    observed.operation = response.result;
+    assert.equal(response.result.status, writerFirst ? denial.status : 200);
+    assert.equal(response.body.invite_token, undefined);
+    if (writerFirst) {
+      assert.equal(response.result.code, denial.code);
+      assert.equal(response.body.id, undefined);
+    } else {
+      assert.equal(response.body.id, invite.body.id);
+      assert.equal(response.body.version, 2);
+      historicalAcceptance = response.body;
+    }
+    return response.result;
+  };
+  const changeAuthority = () =>
+    repository.withRawTransaction(async (tx) => {
+      const rows = await changeWorkforceFixture(tx, {
+        kind,
+        owner,
+        facility,
+        licence,
+        invitee,
+        id: invite.body.id,
+      });
+      observed.writerVersions = rows.map(({ version }) => version);
+      const expectedVersion = kind === 'revocation' && !writerFirst ? 3 : 2;
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].version, expectedVersion);
+      return { version: expectedVersion };
+    });
+  checkpoint =
+    kind + (writerFirst ? ' writer before API operation' : ' API operation before writer');
+  const order = await observeWorkforceTransactionOrder(
+    writerFirst ? changeAuthority : operation,
+    writerFirst ? operation : changeAuthority,
+    observed,
+  );
+  let subjectReplay;
+  if (kind === 'facility' && !writerFirst) {
+    checkpoint = 'bound subject replay after facility suspension';
+    const replay = await workforcePost(url, invitee, {}, acceptKey);
+    assert.equal(replay.result.status, 200);
+    assert.deepEqual(replay.body, historicalAcceptance);
+    subjectReplay = replay.result;
+  }
+  return {
+    id: invite.body.id,
+    invite: invite.result,
+    operation: writerFirst ? order.second : order.first,
+    writer: writerFirst ? order.first : order.second,
+    wait: order.wait,
+    ...(subjectReplay && { subjectReplay }),
+  };
+}
+
+async function verifyWorkforceEligibility({ owner, invitee, licence, facilities, licences }) {
+  const input = workforceInviteInput(invitee, licence);
+  const invite = (facility, person, body) =>
+    workforcePost('/v1/facilities/' + facility + '/memberships', person, body, randomUUID());
+  const deny = (response, status, code, name) => {
+    assert.equal(response.result.status, status, name);
+    assert.equal(response.result.code, code, name);
+    assert.equal(response.body.id, undefined, name);
+    assert.equal(response.body.invite_token, undefined, name);
+    return response.result;
+  };
+  const denials = {};
+  const invalid = [
+    ['unrelatedOwner', facilities.regular, invitee, input, 404, 'not-found'],
+    ['inactiveFacility', facilities.inactive, owner, input, 409, 'facility-inactive'],
+    [
+      'wrongHolder',
+      facilities.regular,
+      owner,
+      { ...input, person_id: owner },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'wrongProfession',
+      facilities.regular,
+      owner,
+      { ...input, role_code: 'doctor' },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'missingLicence',
+      facilities.regular,
+      owner,
+      { ...input, employment_license_id: randomUUID() },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'pendingLicence',
+      facilities.regular,
+      owner,
+      { ...input, employment_license_id: licences.pending },
+      409,
+      'professional-license-invalid',
+    ],
+    [
+      'expiredLicence',
+      facilities.regular,
+      owner,
+      { ...input, employment_license_id: licences.expired },
+      409,
+      'professional-license-invalid',
+    ],
+  ];
+  for (const [name, facility, person, body, status, code] of invalid) {
+    checkpoint = 'workforce eligibility ' + name;
+    denials[name] = deny(await invite(facility, person, body), status, code, name);
+  }
+  const intervals = {};
+  const valid = [
+    ['todayLicence', facilities.today, { ...input, employment_license_id: licences.today }, null],
+    [
+      'futureInterval',
+      facilities.future,
+      { ...input, valid_from: '2090-01-01T00:00:00Z' },
+      'membership-not-yet-valid',
+    ],
+    [
+      'elapsedInterval',
+      facilities.elapsed,
+      { ...input, valid_until: '2021-01-01T00:00:00Z' },
+      'membership-expired',
+    ],
+  ];
+  for (const [name, facility, body, denial] of valid) {
+    checkpoint = 'workforce eligibility ' + name;
+    const invited = await invite(facility, owner, body);
+    assert.equal(invited.result.status, 201);
+    assert.ok(typeof invited.body.invite_token === 'string');
+    const accepted = await workforcePost(
+      '/v1/facility-membership-invites/' +
+        encodeURIComponent(invited.body.invite_token) +
+        '/accept',
+      invitee,
+      {},
+      randomUUID(),
+    );
+    if (denial) {
+      deny(accepted, 409, denial, name);
+    } else {
+      assert.equal(accepted.result.status, 200);
+      assert.equal(accepted.body.id, invited.body.id);
+      assert.equal(accepted.body.version, 2);
+      assert.equal(accepted.body.invite_token, undefined);
+    }
+    intervals[name] = { id: invited.body.id, invite: invited.result, accept: accepted.result };
+  }
+  return { denials, intervals };
+}
+
+async function changeWorkforceFixture(tx, { kind, owner, facility, licence, invitee, id }) {
+  // These writes are scoped to the run-owned rows and existing synthetic F003 roles.
+  if (kind === 'revocation') {
+    await tx`select set_config('shifaa.person_id', ${owner}, true)`;
+    return tx`
+      update identity.facility_memberships set membership_status = 'ended',
+        invite_token_hash = null, invite_expires_at = null, version = version + 1
+      where id = ${id}::uuid and facility_id = ${facility}::uuid and person_id = ${invitee}::uuid
+        and membership_status in ('invited', 'active')
+      returning version`;
+  }
+  const purpose = kind === 'licence' ? 'professional_license_review' : 'facility_approval';
+  await tx`select set_config('shifaa.person_id', 'f0110000-0000-4000-8000-000000000008', true),
+    set_config('shifaa.actor_role', 'ADM-FACILITY', true),
+    set_config('shifaa.aal', '2', true),
+    set_config('shifaa.purposes', ${purpose}, true)`;
+  if (kind === 'licence') {
+    return tx`
+      update identity.professional_licenses set status = 'suspended', version = version + 1
+      where id = ${licence}::uuid and person_id = ${invitee}::uuid and status = 'verified' and version = 1
+      returning version`;
+  }
+  if (kind === 'disclosure') {
+    return tx`
+      update identity.facilities set created_by_person_id = ${invitee}::uuid, version = version + 1
+      where id = ${facility}::uuid and created_by_person_id = ${owner}::uuid and version = 1
+      returning version`;
+  }
+  return tx`
+      update identity.facilities set facility_status = 'suspended', version = version + 1
+      where id = ${facility}::uuid and facility_status = 'active' and version = 1
+      returning version`;
+}
+
+async function observeWorkforceTransactionOrder(first, second, observed) {
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const holder = repository.withRawTransaction(async (tx) => {
+    const [{ pid }] = await tx`select pg_backend_pid() as pid`;
+    await tx`set local statement_timeout = '10s'`;
+    const result = await first();
+    held.resolve(pid);
+    await release.promise;
+    return result;
+  });
+  let contender;
+  let wait;
+  try {
+    const holderPid = await Promise.race([held.promise, holder]);
+    observed.holderPid = holderPid;
+    // Let the contender own its transaction so a denied HTTP request rolls back
+    // through the production idempotency path before Fastify maps the error.
+    contender = second();
+    contender.catch(() => {});
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const waiting = await repository.withRawTransaction(
+        (tx) => tx`
+        select a.pid as "contenderPid", a.wait_event_type as "waitType"
+        from pg_stat_activity a
+        where a.usename = current_user and a.datname = current_database()
+          and a.pid <> ${holderPid}::integer and ${holderPid}::integer = any(pg_blocking_pids(a.pid))
+      `,
+      );
+      assert.ok(waiting.length <= 1, 'Expected at most one blocked app session');
+      const [observation] = waiting;
+      observed.wait = observation ?? null;
+      if (observation) {
+        assert.equal(observation.waitType, 'Lock');
+        wait = { holderPid, ...observation, blocked: true };
+        break;
+      }
+      await delay(20);
+    }
+    assert.ok(wait, 'Expected the second session to wait on the installed first operation');
+  } finally {
+    release.resolve();
+    // Await both sessions after any assertion so the probe never leaves work running.
+    await Promise.allSettled([holder, contender]);
+  }
+  return { first: await holder, second: await contender, wait };
+}
+
+async function verifyInvalidWorkforceInvites({ post, owner, invitee, acceptUrl, id }) {
+  checkpoint = 'invalid, wrong-subject and expired workforce invitations';
+  const unknown = await post(
+    '/v1/facility-membership-invites/' + randomUUID() + '/accept',
+    invitee,
+    {},
+    randomUUID(),
+  );
+  const wrongSubject = await post(acceptUrl, owner, {}, randomUUID());
+  for (const attempt of [unknown, wrongSubject]) {
+    assert.equal(attempt.result.status, 404);
+    assert.equal(attempt.body.id, undefined);
+    assert.equal(attempt.body.invite_token, undefined);
+  }
+  const setExpiry = (expiry) =>
+    repository.withRawTransaction(async (tx) => {
+      await tx`select set_config('shifaa.person_id', ${owner}, true)`;
+      const [row] = await tx`
+        select invite_expires_at::text as previous
+        from identity.facility_memberships where id = ${id}::uuid for update
+      `;
+      assert.ok(row?.previous);
+      const changed = await tx`
+        update identity.facility_memberships set invite_expires_at = ${expiry}::timestamptz
+        where id = ${id}::uuid and membership_status = 'invited' and version = 1
+        returning id
+      `;
+      assert.equal(changed.length, 1);
+      return row.previous;
+    });
+  // Only the run-owned invite's deadline is changed. Restore it for the live case.
+  const previous = await setExpiry('2000-01-01T00:00:00Z');
+  try {
+    const expired = await post(acceptUrl, invitee, {}, randomUUID());
+    assert.equal(expired.result.status, 409);
+    assert.equal(expired.result.code, 'invite-expired');
+    assert.equal(expired.body.id, undefined);
+    assert.equal(expired.body.invite_token, undefined);
+    return {
+      unknown: unknown.result.status,
+      wrongSubject: wrongSubject.result.status,
+      expired: expired.result.status,
+    };
+  } finally {
+    await setExpiry(previous);
+  }
+}
+
+async function verifyLegacyWorkforceReceipt({ person, key, route, legacyBody, retry }) {
+  const legacyKey = randomUUID();
+  const principalHash = idempotencyScopeHash('principal', 'synthetic-person:' + person);
+  const sourceHash = idempotencyScopeHash('key', key);
+  const legacyKeyHash = idempotencyScopeHash('key', legacyKey);
+  const requestHash = hashRequest(legacyBody);
+  const withPrincipal = (work) =>
+    repository.withRawTransaction(async (tx) => {
+      await tx`select set_config('shifaa.principal_hash', ${principalHash}, true)`;
+      return work(tx);
+    });
+  // Create a separate historical-format slot from the fixture's protected result.
+  // Only the scope key and the old body-only hash differ from the source receipt.
+  const seeded = await withPrincipal(async (tx) => {
+    const [row] = await tx`
+      insert into platform.idempotency_records (
+        principal_type, principal_hash, method, route_template, key_hash, request_hash,
+        state, response_status, response_headers, response_body, expires_at
+      )
+      select principal_type, principal_hash, method, route_template, ${legacyKeyHash},
+        ${requestHash}, state, response_status, response_headers, response_body, expires_at
+      from platform.idempotency_records
+      where principal_hash = ${principalHash} and method = 'POST'
+        and route_template = ${route} and key_hash = ${sourceHash}
+        and state = 'completed' and expires_at > now() and request_hash <> ${requestHash}
+      returning id
+    `;
+    return row;
+  });
+  assert.ok(seeded?.id);
+  const read = () =>
+    withPrincipal(async (tx) => {
+      const [row] = await tx`
+        select encode(sha256(convert_to(to_jsonb(r)::text, 'UTF8')), 'hex') as fingerprint
+        from platform.idempotency_records r where r.id = ${seeded.id}::uuid
+      `;
+      return row;
+    });
+  const before = await read();
+  assert.match(before.fingerprint, /^[a-f0-9]{64}$/);
+  const denied = await retry(legacyKey);
+  assert.equal(denied.result.status, 409);
+  assert.equal(denied.result.code, 'idempotency-key-reused');
+  assert.equal(denied.body.invite_token, undefined);
+  assert.equal(denied.body.id, undefined);
+  assert.deepEqual(await read(), before);
+  return { status: denied.result.status, code: denied.result.code, slotUnchanged: true };
+}
+
+async function workforceLegacyDrainApi({ facility, owner, invitee, licence }) {
+  checkpoint = 'corrected workforce cycle after predecessor drain';
+  const inviteUrl = '/v1/facilities/' + facility + '/memberships';
+  const invite = await workforcePost(
+    inviteUrl,
+    owner,
+    workforceInviteInput(invitee, licence),
+    randomUUID(),
+  );
+  assert.equal(invite.result.status, 201, 'Corrected invite after drain failed');
+  const acceptUrl =
+    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
+  const acceptKey = randomUUID();
+  const accepted = await workforcePost(acceptUrl, invitee, {}, acceptKey);
+  assert.equal(accepted.result.status, 200, 'Corrected acceptance after drain failed');
+  const replay = await workforcePost(acceptUrl, invitee, {}, acceptKey);
+  assert.equal(replay.result.status, 200, 'Corrected replay after drain failed');
+  assert.deepEqual(replay.body, accepted.body);
+  return {
+    invite: invite.result,
+    accept: { ...accepted.result, body: accepted.body },
+    replay: { ...replay.result, body: replay.body },
+    id: invite.body.id,
+  };
 }
 
 async function professionalOmittedSpecialty() {
