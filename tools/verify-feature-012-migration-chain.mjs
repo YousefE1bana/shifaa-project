@@ -26,6 +26,10 @@ const additions = new Map([
     'a47178ccf493a466aa174f9002277b370f793d8e85db94e601303d91e838f50e',
   ],
   [
+    `${directory}/20261112001202_f012_writer_participation.sql`,
+    '2d195a4bdab4f503508193ec5ef12decdd46185736cbcde65f0935b8456673a3',
+  ],
+  [
     `${directory}/20261112001209_f003_workforce_eligibility.sql`,
     'dc5130a7288e77584d3c049f5be36076ec0456baca27065632ca116980a25cb4',
   ],
@@ -148,6 +152,24 @@ export function readApprovedNativeRepositorySuccessor(candidateRoot) {
   );
 }
 
+export function readApprovedFacilityCompositionSuccessor(candidateRoot) {
+  return readApprovedSuccessor(
+    candidateRoot,
+    'f012-t013-facility-composition-approval-v1.json',
+    'd7a1c14fff102a292aa3f6dc5c8466c2c82ac1948a723fa9b50b12089d95312a',
+    'f012-t013-facility-composition-successor-v1.json',
+  );
+}
+
+export function readApprovedT013NativeRepositorySuccessor(candidateRoot) {
+  return readApprovedSuccessor(
+    candidateRoot,
+    'f012-t013-native-repository-approval-v1.json',
+    '740a3307de0c3b46b0dc8e1c39b4e86cc75d93f4a88fa408b1d85572c4902e3e',
+    'f012-t013-native-repository-successor-v1.json',
+  );
+}
+
 export async function verifyExtendedChain(predecessorRoot, candidateRoot = root) {
   const historical = realpathSync(predecessorRoot);
   const candidate = realpathSync(candidateRoot);
@@ -163,8 +185,30 @@ export async function verifyExtendedChain(predecessorRoot, candidateRoot = root)
     approval.input.candidate,
     'Workforce eligibility successor does not chain from the persistence candidate',
   );
+  const facilityCompositionApproval = readApprovedFacilityCompositionSuccessor(candidate);
+  assert.deepEqual(
+    facilityCompositionApproval.input.historical,
+    approval.input.historical,
+    'Facility composition successor historical input differs from persistence successor',
+  );
+  assert.deepEqual(
+    facilityCompositionApproval.input.active,
+    workforceEligibilityApproval.input.candidate,
+    'Facility composition successor does not chain from the eligibility candidate',
+  );
   const nativeRepositoryApproval = readApprovedNativeRepositorySuccessor(candidate);
-  const successors = [nativeRepositoryApproval, workforceEligibilityApproval];
+  const t013NativeRepositoryApproval = readApprovedT013NativeRepositorySuccessor(candidate);
+  assert.deepEqual(
+    t013NativeRepositoryApproval.input.historical,
+    nativeRepositoryApproval.input.historical,
+    'T013 native-repository successor historical input differs from T011 successor',
+  );
+  assert.deepEqual(
+    t013NativeRepositoryApproval.input.active,
+    nativeRepositoryApproval.input.candidate,
+    'T013 native-repository successor does not chain from the T011 candidate',
+  );
+  const successors = [t013NativeRepositoryApproval, facilityCompositionApproval];
   assert.equal(
     new Set(successors.map((successor) => successor.input.path)).size,
     successors.length,
@@ -255,6 +299,18 @@ export async function verifyExtendedChain(predecessorRoot, candidateRoot = root)
         approval: workforceEligibilityApproval.approvalId,
         approvedRuntimeCandidate: workforceEligibilityApproval.candidateRevision,
         input: workforceEligibilityApproval.input,
+      },
+      facilityCompositionSuccessor: {
+        approvedBinding: facilityCompositionApproval.bindingId,
+        approval: facilityCompositionApproval.approvalId,
+        approvedRuntimeCandidate: facilityCompositionApproval.candidateRevision,
+        input: facilityCompositionApproval.input,
+      },
+      t013NativeRepositorySuccessor: {
+        approvedBinding: t013NativeRepositoryApproval.bindingId,
+        approval: t013NativeRepositoryApproval.approvalId,
+        approvedRuntimeCandidate: t013NativeRepositoryApproval.candidateRevision,
+        input: t013NativeRepositoryApproval.input,
       },
       migrations: extended,
       ciWorkflowSha256: f012CiWorkflowSha256,

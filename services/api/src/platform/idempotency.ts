@@ -49,6 +49,7 @@ export interface IdempotencyRequest<T, P> {
   key: string;
   body: unknown;
   retentionMs?: number;
+  guardAuthority?: true;
   prepare?: () => Promise<P>;
   authorizeReplay?: (body: T) => void | Promise<void>;
   work: (prepared: P) => Promise<StoredHttpResult<T>>;

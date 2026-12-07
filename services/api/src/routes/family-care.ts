@@ -122,6 +122,7 @@ async function mutate(
     route: request.routeOptions.url ?? redactFamilyRequestPath(request.url),
     key: key(request),
     body: request.body,
+    guardAuthority: true,
     work: async () => ({ status, headers: noStore, body: await work(actor) }),
   });
   return reply.status(stored.status).headers(stored.headers).send(stored.body);
@@ -321,6 +322,7 @@ export async function registerFamilyCareRoutes(
         route: '/v1/emergency-contact-invites/response',
         key: key(r),
         body: { decision: body.decision, token_digest_principal: principal },
+        guardAuthority: true,
         work: async () => ({
           status: 200,
           headers: noStore,

@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { publicationScenario } from './feature-012-publication-scenario.mjs';
 import {
   dependencyInputs,
@@ -1991,7 +1992,7 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
   const deniedSubject = '74120000-0000-4000-8000-000000000003';
   const admission = `SELECT platform.f012_lock_admission_v1('${deployment}', '${epoch}', true);`;
   const onboard = (subject) =>
-    `SELECT 'onboarded', count(*) FROM platform.register_identity_onboarding(
+    `${focusedWriters ? admission + '\n' : ''}SELECT 'onboarded', count(*) FROM platform.register_identity_onboarding(
       '${subject}', '${subject}@t012.invalid', 'en-EG');`;
   const identity = (subject) =>
     observedSql(
@@ -2025,6 +2026,26 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
       ...observedSql(db, migration),
     };
     assert.equal(results.migration.exit, 0, writerMigration);
+  }
+
+  const t013Builder = resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs');
+  if (focusedWriters && existsSync(t013Builder)) {
+    const { buildOnlineWriterSql } = await import(pathToFileURL(t013Builder).href);
+    const onboardingSql = readFileSync(
+      safeSource(root, 'experiments/f012-t013-recovery/onboarding-participation.sql'),
+    );
+    const compositionSql = [
+      { name: 'onboarding-participation', result: observedSql(db, onboardingSql) },
+      { name: 'online-writers', result: observedSql(db, buildOnlineWriterSql()) },
+    ];
+    results.compositionSql = compositionSql.map(({ name, result }) => ({
+      name,
+      exit: result.exit,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    }));
+    for (const { name, result } of compositionSql)
+      assert.equal(result.exit, 0, name + ': ' + result.stderr);
   }
 
   captureWriterCatalog(db);
@@ -2085,6 +2106,15 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
 
   if (focusedWriters) {
     seedWriterAdmission(db);
+    if (results.compositionSql) {
+      sql(
+        db,
+        `INSERT INTO clinical.safety_source_generations
+           (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+         VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1)
+         ON CONFLICT DO NOTHING;`,
+      );
+    }
     results[focusedWriters] = [];
     await runContextWriterOrder(db, results[focusedWriters], focusedWriters, {
       admission,
@@ -2216,11 +2246,12 @@ async function runContextWriterOrder(
   const context = (person) => `SET LOCAL shifaa.person_id = '${person}';
     SET LOCAL shifaa.actor_role = 'PAT'; SET LOCAL shifaa.aal = '1';
     SET LOCAL shifaa.purposes = 'family_support';`;
+  const contendWriter = (statement, role) => contend(admission + '\n' + statement, role);
   let cases;
   if (focusedWriters === 'allergy') {
     cases = [allergyInsertWriter(patient)];
   } else if (focusedWriters === 'familyGrant') {
-    cases = [familyGrantWriter(db, contend, context, { patientPerson, patient, delegate })];
+    cases = [familyGrantWriter(db, contendWriter, context, { patientPerson, patient, delegate })];
   } else if (focusedWriters === 'workforceTermination') {
     cases = [workforceTerminationWriter(db, { owner: patientPerson, clinician: delegate })];
   } else if (focusedWriters === 'appointmentCancellation') {
@@ -2230,7 +2261,7 @@ async function runContextWriterOrder(
     const fixture = seedEncounterWriter(db, { patientPerson, clinician: delegate, unrelated });
     const call = queueCallWriter(db, fixture);
     if (focusedWriters === 'encounterCreate') {
-      const called = contend(context(delegate) + call.write);
+      const called = contendWriter(context(delegate) + call.write);
       receipt.participatingWriters.encounterCreateCalledQueue = called;
       assert.equal(called.exit, 0, called.stderr);
       assert.match(called.stdout, call.written);
@@ -2243,7 +2274,7 @@ async function runContextWriterOrder(
   } else if (focusedWriters === 'allergyVerification') {
     const fixture = seedEncounterWriter(db, { patientPerson, clinician: delegate, unrelated });
     const first = allergyInsertWriter(patient);
-    const seeded = contend(context(patientPerson) + first.write);
+    const seeded = contendWriter(context(patientPerson) + first.write);
     results.allergyVerificationSeed = seeded;
     assert.equal(seeded.exit, 0, seeded.stderr);
     assert.match(seeded.stdout, first.written);
@@ -2259,7 +2290,12 @@ async function runContextWriterOrder(
         : encounterParticipantWriter(fixture),
     ];
   } else {
-    cases = familyAndConsentWriters(contend, context, { patientPerson, patient, delegate, prefix });
+    cases = familyAndConsentWriters(contendWriter, context, {
+      patientPerson,
+      patient,
+      delegate,
+      prefix,
+    });
   }
   const admissionControl = await hold(admission, (holder) => ({
     holder,
@@ -2273,11 +2309,11 @@ async function runContextWriterOrder(
   receipt.participatingWriters.focusedAdmissionControl = admissionControl;
   for (const test of cases) {
     const state = () => observedSql(db, test.state);
-    const write = context(test.actor ?? patientPerson) + test.write;
+    const write = admission + '\n' + context(test.actor ?? patientPerson) + test.write;
     const initial = state();
     assert.equal(initial.exit, 0, initial.stderr);
     assert.equal(initial.stdout, test.before);
-    const unrelatedWriter = contend(context(unrelated) + test.write);
+    const unrelatedWriter = contendWriter(context(unrelated) + test.write);
     assert.equal(unrelatedWriter.exit, test.deniedExit, unrelatedWriter.stderr);
     assert.match(unrelatedWriter.stdout + unrelatedWriter.stderr, test.denied);
     assert.deepEqual(state(), initial);
@@ -3728,6 +3764,8 @@ function readyRecoveryGateway(gateway, probe) {
 
 function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
   applyWriterBaseline(db, [auth, probe, gateway, mail]);
+  if (existsSync(resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs')))
+    seedWriterAdmission(db);
   const report = (receipt.predecessorNative = { inputs: [] });
   const workforceCandidate = mode === 'f003-workforce-correction-candidate';
   if (workforceCandidate) {
@@ -5999,6 +6037,12 @@ async function runNativeAdmission({
   const probe = create('probe', receipt.images.probe, {
     env: {
       F012_PROBE_PASSWORD: apiPassword,
+      ...(existsSync(resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs'))
+        ? {
+            F012_WRITER_DEPLOYMENT_ID: writerFixtureDeployment,
+            F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
+          }
+        : {}),
       ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
       ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
       ...(useRecoveryGateway ? { F012_RECOVERY_ANON_KEY: recoveryAnonKey } : {}),

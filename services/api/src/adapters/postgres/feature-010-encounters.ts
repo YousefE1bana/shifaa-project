@@ -23,7 +23,10 @@ import type {
 import type { PostgresIdentityRepository } from './identity-repository.js';
 import type { PostgresFeature010NotesRepository } from './feature-010-notes.js';
 
-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
+type RawTransactionRepository = Pick<
+  PostgresIdentityRepository,
+  'withRawTransaction' | 'withAuthorityWriterTransaction'
+>;
 
 function parseProjection(raw: unknown): EncounterProjection {
   let value = raw;
@@ -178,7 +181,7 @@ export class PostgresFeature010EncounterRepository implements Feature010Encounte
     role: 'CLN',
     work: (sql: TransactionSql) => Promise<T>,
   ): Promise<T> {
-    return this.repository.withRawTransaction(async (sql) => {
+    return this.repository.withAuthorityWriterTransaction(async (sql) => {
       await this.setActor(sql, actor, action, role);
       await sql`
         select set_config('statement_timeout','5000',true),

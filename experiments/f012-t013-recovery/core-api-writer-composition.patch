@@ -1,0 +1,1313 @@
+diff --git a/services/api/src/adapters/postgres/authority-writer-transactions.ts b/services/api/src/adapters/postgres/authority-writer-transactions.ts
+new file mode 100644
+index 0000000..7326238
+--- /dev/null
++++ b/services/api/src/adapters/postgres/authority-writer-transactions.ts
+@@ -0,0 +1,32 @@
++// The adapter supplies an outermost transaction and the existing T009 lock.
++export class AuthorityWriterTransactions<Tx extends object> {
++  private readonly retained = new WeakSet<Tx>();
++  private readonly beginFresh: <Result>(work: (sql: Tx) => Promise<Result>) => Promise<Result>;
++  private readonly retainExclusive: (sql: Tx) => Promise<unknown>;
++
++  constructor(
++    beginFresh: <Result>(work: (sql: Tx) => Promise<Result>) => Promise<Result>,
++    retainExclusive: (sql: Tx) => Promise<unknown>,
++  ) {
++    this.beginFresh = beginFresh;
++    this.retainExclusive = retainExclusive;
++  }
++
++  run<Result>(work: (sql: Tx) => Promise<Result>): Promise<Result> {
++    return this.beginFresh(async (sql) => {
++      await this.retainExclusive(sql);
++      this.retained.add(sql);
++      try {
++        return await work(sql);
++      } finally {
++        this.retained.delete(sql);
++      }
++    });
++  }
++
++  requireRetained(sql: Tx): void {
++    if (!this.retained.has(sql)) {
++      throw new Error('F012 authority writer requires the retained outer transaction');
++    }
++  }
++}
+diff --git a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
+index 2f69f34..ca24593 100644
+--- a/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
++++ b/services/api/src/adapters/postgres/clinic-scheduling-service.test.ts
+@@ -23,7 +23,7 @@ const filter = {
+ function fakeRepository(response: unknown) {
+   const calls: unknown[][] = [];
+   const statements: string[] = [];
+-  let transactionCount = 0;
++  const transactions: Array<'ordinary' | 'authority'> = [];
+   const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+     calls.push(values);
+     statements.push(strings.join(''));
+@@ -33,12 +33,16 @@ function fakeRepository(response: unknown) {
+   return {
+     calls,
+     statements,
+-    get transactionCount() {
+-      return transactionCount;
+-    },
++    transactions,
+     repository: {
+-      withRawTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
+-        transactionCount += 1;
++      withRawTransaction: <T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> => {
++        transactions.push('ordinary');
++        return work(sql);
++      },
++      withAuthorityWriterTransaction: <T>(
++        work: (sql: TransactionSql) => Promise<T>,
++      ): Promise<T> => {
++        transactions.push('authority');
+         return work(sql);
+       },
+     },
+@@ -122,6 +126,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+       ),
+     ).rejects.toThrow('invalid response DTO');
+ 
++    expect(fake.transactions).toEqual(['authority']);
+     expect(fake.statements.at(-1)).toContain('clinical.reschedule_appointment_v1');
+     expect(fake.statements.at(-1)).not.toContain(reason);
+     expect(fake.calls.at(-1)?.at(-1)).toBe(reason);
+@@ -141,7 +146,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+         adapter.getQueue(actor, filter, { cursor: 'not-a-cursor', limit: 1 }),
+       ),
+     ).rejects.toThrow('Invalid queue cursor');
+-    expect(fake.transactionCount).toBe(0);
++    expect(fake.transactions).toEqual([]);
+   });
+ 
+   it('binds the complete discovery key and queue tuple when following cursors', async () => {
+@@ -194,6 +199,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+     const first = await adapter.searchDoctors(null, { near: '30,31' }, { limit: 1 });
+     expect(first.nextCursor).toEqual(expect.any(String));
+     await adapter.searchDoctors(null, { near: '30,31' }, { cursor: first.nextCursor!, limit: 1 });
++    expect(fake.transactions).toEqual(['ordinary', 'ordinary']);
+     const searchCall = fake.calls.at(-1)!;
+     expect(searchCall.slice(6, 9)).toEqual([10, filter.doctorId, filter.facilityId]);
+ 
+@@ -232,6 +238,7 @@ describe('Feature 009 PostgreSQL adapter boundary', () => {
+     const firstQueue = await queueAdapter.getQueue(actor, filter, { limit: 1 });
+     expect(firstQueue.nextCursor).toEqual(expect.any(String));
+     await queueAdapter.getQueue(actor, filter, { cursor: firstQueue.nextCursor!, limit: 1 });
++    expect(queueFake.transactions).toEqual(['ordinary', 'ordinary']);
+     const queueCall = queueFake.calls.at(-1)!;
+     expect(queueCall.slice(3, 9)).toEqual([0, 1, 1, queue.entries[0]!.id, 3, 2]);
+   });
+diff --git a/services/api/src/adapters/postgres/clinic-scheduling-service.ts b/services/api/src/adapters/postgres/clinic-scheduling-service.ts
+index 4d3654f..5c43e2a 100644
+--- a/services/api/src/adapters/postgres/clinic-scheduling-service.ts
++++ b/services/api/src/adapters/postgres/clinic-scheduling-service.ts
+@@ -49,7 +49,7 @@ import type {
+ } from '../../modules/clinic-scheduling/index.js';
+ import type { PostgresIdentityRepository } from './identity-repository.js';
+ 
+-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
++type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
+ 
+ type ClinicSchedulingMutationResponseByOperation = {
+   createSchedule: Schedule;
+@@ -699,7 +699,13 @@ export class PostgresClinicSchedulingService
+     if (requireIdempotency && (!request.idempotencyKey || !request.requestHash)) {
+       throw new Error('An idempotency key and request hash are required for mutations.');
+     }
+-    return this.repository.withRawTransaction(async (sql) => {
++    const useAdmission =
++      requireIdempotency &&
++      (action === 'appointment.manage' || action === 'queue.manage' || action === 'absence.manage');
++    const localTransaction = useAdmission
++      ? this.repository.withAuthorityWriterTransaction.bind(this.repository)
++      : this.repository.withRawTransaction.bind(this.repository);
++    return localTransaction(async (sql) => {
+       await sql`
+         select set_config('shifaa.person_id',${actor.personId},true),
+           set_config('shifaa.principal',${actor.principal},true),
+diff --git a/services/api/src/adapters/postgres/facility-service.ts b/services/api/src/adapters/postgres/facility-service.ts
+index 15997a1..3d4811e 100644
+--- a/services/api/src/adapters/postgres/facility-service.ts
++++ b/services/api/src/adapters/postgres/facility-service.ts
+@@ -91,7 +91,18 @@ export class PostgresFacilityOnboardingService {
+     actor: FacilityActor,
+     ...args: unknown[]
+   ): Promise<T> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    const readOnly = new Set<MethodName>([
++      'getFacility',
++      'listFacilityCases',
++      'getProfessionalLicense',
++      'listProfessionalCases',
++      'listMemberships',
++      'listGrants',
++    ]).has(method);
++    const transaction = readOnly
++      ? this.repository.withRawTransaction.bind(this.repository)
++      : this.repository.withAuthorityWriterEffect.bind(this.repository);
++    return transaction(async (sql) => {
+       await sql`select set_config('shifaa.person_id',${actor.personId},true),set_config('shifaa.actor_role',${roleCode(actor)},true),set_config('shifaa.aal',${String(actor.aal)},true),set_config('shifaa.purposes',${actor.purpose ?? ''},true)`;
+       const delegate = new FacilityOnboardingService(this.now);
+       await this.hydrate(sql, delegate, method, args);
+@@ -135,14 +146,6 @@ export class PostgresFacilityOnboardingService {
+           body,
+         });
+       }
+-      const readOnly = new Set<MethodName>([
+-        'getFacility',
+-        'listFacilityCases',
+-        'getProfessionalLicense',
+-        'listProfessionalCases',
+-        'listMemberships',
+-        'listGrants',
+-      ]).has(method);
+       if (!readOnly)
+         await this.persist(
+           sql,
+diff --git a/services/api/src/adapters/postgres/family-service.ts b/services/api/src/adapters/postgres/family-service.ts
+index 6942bb7..047f54b 100644
+--- a/services/api/src/adapters/postgres/family-service.ts
++++ b/services/api/src/adapters/postgres/family-service.ts
+@@ -50,7 +50,14 @@ export class PostgresFamilyCareService {
+   }
+ 
+   private async invoke<T>(method: MethodName, actor: FamilyActor, ...args: unknown[]): Promise<T> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    const readOnly =
++      method === 'listRelationships' ||
++      method === 'listGuardianshipCases' ||
++      method === 'listEmergencyContacts';
++    const transaction = readOnly
++      ? this.repository.withRawTransaction.bind(this.repository)
++      : this.repository.withAuthorityWriterEffect.bind(this.repository);
++    return transaction(async (sql) => {
+       await this.context(sql, actor);
+       const delegate = new FamilyCareService(this.now, this.invitationHmacKey);
+       await this.hydrate(sql, delegate, method, args);
+@@ -71,10 +78,6 @@ export class PostgresFamilyCareService {
+       )) as T;
+       if (method === 'listRelationships')
+         await this.recordAuthorizationUse(sql, delegate, actor, String(args[0]));
+-      const readOnly =
+-        method === 'listRelationships' ||
+-        method === 'listGuardianshipCases' ||
+-        method === 'listEmergencyContacts';
+       if (!readOnly)
+         await this.persist(
+           sql,
+@@ -352,7 +355,7 @@ export class PostgresFamilyCareService {
+     requestId: string,
+   ) {
+     const digest = createHmac('sha256', this.invitationHmacKey).update(token, 'utf8').digest();
+-    return this.repository.withRawTransaction(async (sql) => {
++    return this.repository.withAuthorityWriterEffect(async (sql) => {
+       try {
+         const [row] = await sql<
+           any[]
+diff --git a/services/api/src/adapters/postgres/feature-010-encounters.ts b/services/api/src/adapters/postgres/feature-010-encounters.ts
+index 3fd663f..b07e0f5 100644
+--- a/services/api/src/adapters/postgres/feature-010-encounters.ts
++++ b/services/api/src/adapters/postgres/feature-010-encounters.ts
+@@ -23,7 +23,7 @@ import type {
+ import type { PostgresIdentityRepository } from './identity-repository.js';
+ import type { PostgresFeature010NotesRepository } from './feature-010-notes.js';
+ 
+-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
++type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
+ 
+ function parseProjection(raw: unknown): EncounterProjection {
+   let value = raw;
+@@ -178,7 +178,7 @@ export class PostgresFeature010EncounterRepository implements Feature010Encounte
+     role: 'CLN',
+     work: (sql: TransactionSql) => Promise<T>,
+   ): Promise<T> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    return this.repository.withAuthorityWriterTransaction(async (sql) => {
+       await this.setActor(sql, actor, action, role);
+       await sql`
+         select set_config('statement_timeout','5000',true),
+diff --git a/services/api/src/adapters/postgres/feature-010-referrals.ts b/services/api/src/adapters/postgres/feature-010-referrals.ts
+index 7d5c08f..2761b8d 100644
+--- a/services/api/src/adapters/postgres/feature-010-referrals.ts
++++ b/services/api/src/adapters/postgres/feature-010-referrals.ts
+@@ -25,7 +25,7 @@ import type {
+ import type { Feature010EncounterActor } from '../../modules/feature-010/encounters.js';
+ import type { PostgresIdentityRepository } from './identity-repository.js';
+ 
+-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction'>;
++type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
+ type ReferralRole = 'PAT' | 'GUA' | 'DEL' | 'CLN';
+ 
+ interface ReferralCursor {
+@@ -168,7 +168,7 @@ export class PostgresFeature010ReferralRepository implements Feature010ReferralR
+     sourceEncounterId: Feature010Uuid,
+     input: CreateReferralRequest,
+   ): Promise<PendingSourceReferralProjection> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    return this.repository.withAuthorityWriterTransaction(async (sql) => {
+       await this.setActor(sql, context.actor, 'createReferral', 'CLN');
+       await sql`
+         select set_config('shifaa.idempotency_key',${context.idempotencyKey},true),
+@@ -254,7 +254,7 @@ export class PostgresFeature010ReferralRepository implements Feature010ReferralR
+     expectedVersion: number,
+     input: AcceptReferralRequest,
+   ): Promise<ReferralAcceptanceResult> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    return this.repository.withAuthorityWriterTransaction(async (sql) => {
+       await this.setActor(sql, context.actor, 'acceptReferral', 'PAT');
+       await sql`
+         select set_config('shifaa.idempotency_key',${context.idempotencyKey},true),
+diff --git a/services/api/src/adapters/postgres/feature-011-allergies.ts b/services/api/src/adapters/postgres/feature-011-allergies.ts
+index 3bed7c4..97580d6 100644
+--- a/services/api/src/adapters/postgres/feature-011-allergies.ts
++++ b/services/api/src/adapters/postgres/feature-011-allergies.ts
+@@ -8,7 +8,7 @@ import type {
+   AllergyScope,
+ } from '../../modules/feature-011/allergies.js';
+ import { canonicalBytes, uuid } from '../../modules/feature-011/protection.js';
+-import { PostgresFeature011Receipts } from './feature-011-receipts.js';
++import { PostgresFeature011Receipts, type F011WriterAdmission } from './feature-011-receipts.js';
+ /** Existing Feature010 current-care context, resolved by the trusted server;
+  * client role/AAL/context values never establish current SQL authority. */
+ export type Feature011CareContext = (
+@@ -22,9 +22,10 @@ export class PostgresFeature011Allergies implements AllergyRepository {
+     private readonly pool: Sql,
+     private readonly cursorKey: Buffer,
+     private readonly currentCare?: Feature011CareContext,
++    writerAdmission?: F011WriterAdmission,
+   ) {
+     if (cursorKey.length < 32) throw Error('F011_CURSOR_KEY_REQUIRED');
+-    this.receipts = new PostgresFeature011Receipts(pool);
++    this.receipts = new PostgresFeature011Receipts(pool, writerAdmission);
+   }
+   private async context(tx: TransactionSql, scope: AllergyScope): Promise<void> {
+     const [role] = await tx`SELECT session_user AS session,current_user AS current`;
+diff --git a/services/api/src/adapters/postgres/feature-011-content.ts b/services/api/src/adapters/postgres/feature-011-content.ts
+index 07317a1..b3705d8 100644
+--- a/services/api/src/adapters/postgres/feature-011-content.ts
++++ b/services/api/src/adapters/postgres/feature-011-content.ts
+@@ -1,13 +1,13 @@
+ import type { Sql, JSONValue } from 'postgres';
+ import { uuid } from '../../modules/feature-011/protection.js';
+ import type { ContentActor, ContentRepository } from '../../modules/feature-011/create-release.js';
+-import { PostgresFeature011Receipts } from './feature-011-receipts.js';
++import { PostgresFeature011Receipts, type F011WriterAdmission } from './feature-011-receipts.js';
+ import type { ContentReadContext } from '../../modules/feature-011/list-clinical-content.js';
+ /** Existing narrow projection only; no direct protected table privileges. */
+ export class PostgresFeature011Content implements ContentRepository {
+   readonly receipts: PostgresFeature011Receipts;
+-  constructor(private readonly pool: Sql) {
+-    this.receipts = new PostgresFeature011Receipts(pool);
++  constructor(private readonly pool: Sql, writerAdmission?: F011WriterAdmission) {
++    this.receipts = new PostgresFeature011Receipts(pool, writerAdmission);
+   }
+   async read(
+     actor: ContentActor,
+diff --git a/services/api/src/adapters/postgres/feature-011-receipts.ts b/services/api/src/adapters/postgres/feature-011-receipts.ts
+index 8a7f489..eacd216 100644
+--- a/services/api/src/adapters/postgres/feature-011-receipts.ts
++++ b/services/api/src/adapters/postgres/feature-011-receipts.ts
+@@ -7,6 +7,9 @@ import type {
+   ReceiptRecord,
+   ReceiptStore,
+ } from '../../modules/feature-011/mutation-receipts.js';
++import { retainSourceWriter } from './feature-012-source-fence.js';
++export type F011WriterAdmission = Parameters<typeof retainSourceWriter>[1];
++
+ const operations = {
+   createAllergy: {
+     fn: 'clinical.create_allergy_api_v1',
+@@ -55,7 +58,10 @@ function probeInput(scope: MutationScope): Readonly<Record<string, unknown>> {
+ }
+ /** Fresh root pool only. It never inherits a transaction holding caller locks. */
+ export class PostgresFeature011Receipts implements ReceiptStore {
+-  constructor(private readonly pool: Sql) {
++  constructor(
++    private readonly pool: Sql,
++    private readonly writerAdmission?: F011WriterAdmission,
++  ) {
+     if (typeof pool.begin !== 'function') deny();
+   }
+   private async context(tx: Tx, scope: MutationScope): Promise<void> {
+@@ -184,6 +190,9 @@ export class PostgresFeature011Receipts implements ReceiptStore {
+     work: (meta: ReceiptRecord, projection: unknown) => { envelope: Envelope; http: HttpReceipt },
+   ): Promise<{ value: HttpReceipt } | { replay: ReceiptRecord }> {
+     return this.pool.begin(async (tx) => {
++      if (!this.writerAdmission) throw Error('F012 writer admission is unavailable');
++      await tx`SELECT set_config('lock_timeout','5000',true),set_config('statement_timeout','10000',true)`;
++      await retainSourceWriter(tx, this.writerAdmission);
+       await this.context(tx, scope);
+       const domain = await this.call(tx, scope, input),
+         record = await this.record(tx, scope, domain);
+diff --git a/services/api/src/adapters/postgres/idempotency-store.ts b/services/api/src/adapters/postgres/idempotency-store.ts
+index e3a80b0..57354f0 100644
+--- a/services/api/src/adapters/postgres/idempotency-store.ts
++++ b/services/api/src/adapters/postgres/idempotency-store.ts
+@@ -8,8 +8,16 @@ import {
+   type IdempotencyStore,
+   type StoredHttpResult,
+ } from '../../platform/idempotency.js';
++import type { TransactionSql } from 'postgres';
++
+ import { PostgresIdentityRepository } from './identity-repository.js';
+ 
++const GUARDED_PREPARED_ROUTES: ReadonlySet<string> = new Set([
++  '/v1/auth/recovery/:caseId/complete',
++  '/v1/auth/register',
++  '/v1/auth/mfa/enroll/verify',
++]);
++
+ interface ProtectedEnvelope {
+   encoding: 'aes-256-gcm-v1';
+   nonce: string;
+@@ -114,6 +122,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
+     key: string;
+     body: unknown;
+     retentionMs?: number;
++    guardAuthority?: true;
+     prepare?: () => Promise<P>;
+     work: (prepared: P) => Promise<StoredHttpResult<T>>;
+   }): Promise<StoredHttpResult<T>> {
+@@ -130,6 +139,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
+       this.now().getTime() + (input.retentionMs ?? 24 * 60 * 60_000),
+     ).toISOString();
+     if (input.prepare) {
++      if (input.guardAuthority) throw new Error('Prepared authority routes require a named guarded completion');
+       const reservation = await this.reserve<T, P>(input, scope, requestHash, expiresAt);
+       if (reservation.kind === 'result') return reservation.result;
+       let prepared: P;
+@@ -145,7 +155,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
+       }
+       return this.complete(input, scope, requestHash, prepared);
+     }
+-    return this.repository.withRawTransaction(async (sql) => {
++    const commit = async (sql: TransactionSql): Promise<StoredHttpResult<T>> => {
+       await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true),set_config('statement_timeout','10000',true),set_config('lock_timeout','5000',true)`;
+       await sql`delete from platform.idempotency_records where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash} and expires_at<=${this.now().toISOString()}::timestamptz`;
+       await sql`
+@@ -171,7 +181,10 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
+           response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now()
+         where id=${record.id}::uuid`;
+       return result;
+-    });
++    };
++    return input.guardAuthority
++      ? this.repository.withAuthorityWriterTransaction(commit)
++      : this.repository.withRawTransaction(commit);
+   }
+ 
+   private async reserve<T, P>(
+@@ -254,7 +267,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
+     requestHash: string,
+     prepared: P,
+   ): Promise<StoredHttpResult<T>> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    const commit = async (sql: TransactionSql): Promise<StoredHttpResult<T>> => {
+       await sql`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
+       const [record] = await sql<
+         IdempotencyRow[]
+@@ -269,7 +282,12 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
+         await sql`update platform.idempotency_records set state='completed',resource_type=null,response_status=${result.status},response_headers=${sql.json(this.protect(result.headers))},response_body=${sql.json(this.protect(result.body))},updated_at=now() where id=${record.id}::uuid returning id`;
+       if (completed.length !== 1) throw new Error('Prepared idempotency reservation was lost.');
+       return result;
+-    });
++    };
++    // Native preparation and its sealed checkpoint have already finished.
++    // The final receipt must be locked only after rank-zero admission.
++    if (scope.method === 'POST' && GUARDED_PREPARED_ROUTES.has(scope.routeTemplate))
++      return this.repository.withAuthorityWriterTransaction(commit);
++    return this.repository.withRawTransaction(commit);
+   }
+ 
+   private async removeReservation(scope: PersistedIdempotencyScope): Promise<void> {
+diff --git a/services/api/src/adapters/postgres/identity-continuity-service.ts b/services/api/src/adapters/postgres/identity-continuity-service.ts
+index 2cb75d9..7926017 100644
+--- a/services/api/src/adapters/postgres/identity-continuity-service.ts
++++ b/services/api/src/adapters/postgres/identity-continuity-service.ts
+@@ -8,6 +8,7 @@ import type {
+   ContinuityRepository,
+   ContinuityRestriction,
+   PendingEnrollmentMarker,
++  PreparedMfaEnrollment,
+   FactorRemovalMarker,
+   RefreshRotationMarker,
+   RecoveryResumeMarker,
+@@ -185,6 +186,16 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     });
+   }
+ 
++  public async withGuardedEnrollmentCompletion<T>(
++    subjectId: string,
++    work: () => Promise<T>,
++  ): Promise<T> {
++    return this.repository.withRawTransaction(async (sql) => {
++      this.repository.requireAuthorityWriterTransaction(sql);
++      return this.withSerializedFactorState(subjectId, work);
++    });
++  }
++
+   public async withDurableSerializedFactorState<T>(
+     subjectId: string,
+     work: () => Promise<T>,
+@@ -323,9 +334,13 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+               expiresAt: String(row.response_body.expiresAt ?? ''),
+             },
+             new Date(0),
+-          ) as { enrollmentId?: unknown };
++          ) as { enrollmentId?: unknown; prepared?: PreparedMfaEnrollment };
+           if (typeof envelope.enrollmentId !== 'string') return undefined;
+-          return { enrollmentId: envelope.enrollmentId, expiresAtMs: Date.parse(row.expires_at) };
++          return {
++            enrollmentId: envelope.enrollmentId,
++            expiresAtMs: Date.parse(row.expires_at),
++            ...(envelope.prepared === undefined ? {} : { prepared: envelope.prepared }),
++          };
+         } catch {
+           return undefined;
+         }
+@@ -339,6 +354,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     markerKey: string;
+     enrollmentId: string;
+     expiresAt: string;
++    prepared?: PreparedMfaEnrollment;
+   }): Promise<void> {
+     await this.repository.withRawTransaction(async (sql) => {
+       const scope = persistedIdempotencyScope(input.markerKey, input.enrollmentId);
+@@ -351,7 +367,10 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+           where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash}
+             and route_template=${PENDING_MARKER_ROUTE}`;
+         const sealed = this.cipher.seal(
+-          { enrollmentId: input.enrollmentId },
++          {
++            enrollmentId: input.enrollmentId,
++            ...(input.prepared === undefined ? {} : { prepared: input.prepared }),
++          },
+           new Date(input.expiresAt),
+         );
+         const sealedJson = sealed as unknown as Record<string, string>;
+@@ -439,6 +458,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     occurredAt: string;
+   }): Promise<void> {
+     await this.repository.withRawTransaction(async (sql) => {
++      this.repository.requireAuthorityWriterTransaction(sql);
+       const [mapping] = await sql<{ person_id: string | null }[]>`
+         select platform.resolve_person_id(${input.subjectId}::uuid)::text person_id`;
+       if (!mapping?.person_id)
+@@ -528,7 +548,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     handleDigest: Uint8Array;
+     caseTokenDigest: Uint8Array;
+   }): Promise<{ personId: string }> {
+-    return this.repository.withRawTransaction(async (sql) => {
++    return this.repository.withAuthorityWriterTransaction(async (sql) => {
+       await sql`
+         select set_config('shifaa.action','completeRecovery',true),
+                set_config('shifaa.case_id',${input.caseId},true)`;
+@@ -705,7 +725,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     grantDigest: Uint8Array;
+     expiresAt: string;
+   }): Promise<void> {
+-    await this.repository.withRawTransaction(async (sql) => {
++    await this.repository.withAuthorityWriterTransaction(async (sql) => {
+       await sql`select set_config('shifaa.person_id',${input.personId},true),
+                        set_config('shifaa.actor_role','PAT',true),
+                        set_config('shifaa.aal','1',true),
+@@ -811,7 +831,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     caseId: string;
+     personId: string;
+   }): Promise<void> {
+-    await this.repository.withRawTransaction(async (sql) => {
++    await this.repository.withAuthorityWriterTransaction(async (sql) => {
+       await sql`
+         select set_config('shifaa.person_id',${input.personId},true),
+                set_config('shifaa.actor_role','PAT',true),
+@@ -843,6 +863,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     occurredAt: string;
+   }): Promise<void> {
+     await this.repository.withRawTransaction(async (sql) => {
++      this.repository.requireAuthorityWriterTransaction(sql);
+       await sql`
+         select set_config('shifaa.person_id',${input.personId},true),
+                set_config('shifaa.actor_role','PAT',true),
+@@ -925,7 +946,7 @@ export class PostgresIdentityContinuityService implements ContinuityRepository,
+     action: 'submit_proof' | 'decide',
+   ): Promise<TransitionResult> {
+     try {
+-      return await this.repository.withRawTransaction(async (sql) => {
++      return await this.repository.withAuthorityWriterEffect(async (sql) => {
+         const role = action === 'decide' ? 'ADM-SUPPORT' : 'PAT';
+         const requestHash = createHash('sha256')
+           .update(
+diff --git a/services/api/src/adapters/postgres/identity-repository.ts b/services/api/src/adapters/postgres/identity-repository.ts
+index 8ce98ee..bc49906 100644
+--- a/services/api/src/adapters/postgres/identity-repository.ts
++++ b/services/api/src/adapters/postgres/identity-repository.ts
+@@ -5,6 +5,8 @@ import type { ConsentRecord, Locale, PersonAggregate } from '@shifaa/core';
+ import postgres, { type Sql, type TransactionSql } from 'postgres';
+ 
+ import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
++import { retainSourceWriter } from './feature-012-source-fence.js';
++import { AuthorityWriterTransactions } from './authority-writer-transactions.js';
+ import type {
+   AuditOutcome,
+   IdentityRepository,
+@@ -21,7 +23,19 @@ export class PostgresIdentityRepository implements IdentityRepository {
+   private readonly sql: Sql;
+   private readonly scope = new AsyncLocalStorage<TxState>();
+ 
+-  public constructor(databaseUrl: string) {
++  private readonly authorityWriters: AuthorityWriterTransactions<TransactionSql>;
++
++  public constructor(
++    databaseUrl: string,
++    writerAdmission?: Parameters<typeof retainSourceWriter>[1],
++  ) {
++    this.authorityWriters = new AuthorityWriterTransactions<TransactionSql>(
++      (work) => this.withFreshAuthorityTransaction(work),
++      (sql) => {
++        if (!writerAdmission) throw new Error('F012 writer admission is unavailable');
++        return retainSourceWriter(sql, writerAdmission);
++      },
++    );
+     this.sql = postgres(databaseUrl, {
+       max: 20,
+       idle_timeout: 20,
+@@ -89,6 +103,29 @@ export class PostgresIdentityRepository implements IdentityRepository {
+     }
+   }
+ 
++  public withAuthorityWriterTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
++    return this.authorityWriters.run(work);
++  }
++
++  public requireAuthorityWriterTransaction(sql: TransactionSql): void {
++    this.authorityWriters.requireRetained(sql);
++  }
++
++  public withAuthorityWriterEffect<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
++    const active = this.scope.getStore();
++    if (!active) return this.withAuthorityWriterTransaction(work);
++    this.requireAuthorityWriterTransaction(active.sql);
++    return work(active.sql);
++  }
++
++  private withFreshAuthorityTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
++    if (this.scope.getStore()) throw new Error('F012 writer admission must start at rank zero');
++    return this.withRawTransaction(async (sql) => {
++      await sql`select set_config('statement_timeout','10000',true),set_config('lock_timeout','5000',true)`;
++      return work(sql);
++    });
++  }
++
+   public async withSessionAdvisoryLock<T>(lockKey: string, work: () => Promise<T>): Promise<T> {
+     const sql = await this.sql.reserve();
+     try {
+@@ -291,7 +328,9 @@ export class PostgresIdentityRepository implements IdentityRepository {
+     return rows.map((r: any) => this.consentRecord(r));
+   }
+   public async appendConsent(record: ConsentRecord): Promise<void> {
+-    await this.current()`insert into consent.records(id,person_id,purpose_code,purpose_version,decision,capture_channel,notice_version,occurred_at,supersedes_id,version) values(${record.id}::uuid,${record.personId}::uuid,${record.purposeCode},${record.purposeVersion},${record.decision},'patient_app',${record.noticeVersion},${record.occurredAt}::timestamptz,${record.supersedesId ?? null}::uuid,${record.version})`;
++    const sql = this.current();
++    this.requireAuthorityWriterTransaction(sql);
++    await sql`insert into consent.records(id,person_id,purpose_code,purpose_version,decision,capture_channel,notice_version,occurred_at,supersedes_id,version) values(${record.id}::uuid,${record.personId}::uuid,${record.purposeCode},${record.purposeVersion},${record.decision},'patient_app',${record.noticeVersion},${record.occurredAt}::timestamptz,${record.supersedesId ?? null}::uuid,${record.version})`;
+   }
+   public async consent(consentId: string): Promise<ConsentRecord | undefined> {
+     const [row] = await this.current()<
+diff --git a/services/api/src/modules/identity-continuity/bound-enrollment.ts b/services/api/src/modules/identity-continuity/bound-enrollment.ts
+new file mode 100644
+index 0000000..5a0c8d4
+--- /dev/null
++++ b/services/api/src/modules/identity-continuity/bound-enrollment.ts
+@@ -0,0 +1,94 @@
++export interface PreparedEnrollment<Result> {
++  enrollmentId: string;
++  requestBinding: string;
++  subjectId: string;
++  sessionId: string;
++  personId: string;
++  restriction: 'mfa_enrollment_only' | null;
++  markerExpiresAtMs: number;
++  tokenExpiresAt: number;
++  result: Result;
++}
++
++export interface EnrollmentMarker<Result> {
++  enrollmentId: string;
++  expiresAtMs: number;
++  prepared?: PreparedEnrollment<Result>;
++}
++
++type EnrollmentFailure = 'unavailable' | 'expired' | 'changed' | 'session';
++type MarkerPort<Result> = {
++  load(): Promise<EnrollmentMarker<Result> | undefined>;
++  now(): number;
++  deny(failure: EnrollmentFailure): never;
++};
++
++function requireLive<Result>(
++  port: MarkerPort<Result>,
++  marker: EnrollmentMarker<Result> | undefined,
++  enrollmentId: string,
++): EnrollmentMarker<Result> {
++  if (!marker || marker.enrollmentId !== enrollmentId) return port.deny('unavailable');
++  if (!Number.isFinite(marker.expiresAtMs) || port.now() >= marker.expiresAtMs)
++    return port.deny('expired');
++  return marker;
++}
++
++// Call while holding the predecessor factor serialization lock. The sealed
++// marker is the durable handoff if recording the original receipt is interrupted.
++export async function prepareEnrollment<Result>(
++  port: MarkerPort<Result> & {
++    save(marker: EnrollmentMarker<Result>): Promise<void>;
++    verify(): Promise<
++      Omit<PreparedEnrollment<Result>, 'enrollmentId' | 'requestBinding' | 'markerExpiresAtMs'>
++    >;
++  },
++  enrollmentId: string,
++  requestBinding: string,
++): Promise<PreparedEnrollment<Result>> {
++  const marker = requireLive(port, await port.load(), enrollmentId);
++  if (marker.prepared) {
++    if (marker.prepared.requestBinding !== requestBinding) return port.deny('changed');
++    return marker.prepared;
++  }
++  const result = await port.verify();
++  const prepared = {
++    ...result,
++    enrollmentId,
++    requestBinding,
++    markerExpiresAtMs: marker.expiresAtMs,
++  };
++  await port.save({ ...marker, prepared });
++  return prepared;
++}
++
++// Caller owns admission, the original receipt and factor serialization on
++// the same guarded local transaction. Every port operation here is local.
++export async function commitEnrollment<Result>(
++  port: MarkerPort<Result> & {
++    current(prepared: PreparedEnrollment<Result>): Promise<boolean>;
++    apply(prepared: PreparedEnrollment<Result>): Promise<void>;
++  },
++  prepared: PreparedEnrollment<Result>,
++  requestBinding: string,
++): Promise<Result> {
++  if (prepared.requestBinding !== requestBinding) return port.deny('changed');
++  const marker = requireLive(port, await port.load(), prepared.enrollmentId);
++  if (
++    marker.expiresAtMs !== prepared.markerExpiresAtMs ||
++    marker.prepared?.requestBinding !== requestBinding ||
++    marker.prepared?.sessionId !== prepared.sessionId ||
++    marker.prepared?.subjectId !== prepared.subjectId
++  )
++    return port.deny('changed');
++  // The marker and prepared receipt are separately sealed. The matching
++  // marker supplies the canonical prepared data for effects and response.
++  const bound = marker.prepared;
++  if (!(await port.current(bound))) return port.deny('session');
++  const now = port.now();
++  if (now >= marker.expiresAtMs) return port.deny('expired');
++  if (!Number.isFinite(bound.tokenExpiresAt) || now >= bound.tokenExpiresAt * 1_000)
++    return port.deny('session');
++  await port.apply(bound);
++  return bound.result;
++}
+diff --git a/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts b/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts
+index 818a4d2..6351551 100644
+--- a/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts
++++ b/services/api/src/modules/identity-continuity/identity-continuity.unit.test.ts
+@@ -15,6 +15,7 @@ import type {
+   FactorRemovalMarker,
+   RefreshRotationMarker,
+   RecoveryResumeMarker,
++  PendingEnrollmentMarker,
+ } from './types.js';
+ 
+ const subjectId = '71000000-0000-4000-8000-000000000001';
+@@ -57,6 +58,9 @@ class FakeAuth implements ContinuityAuthPort {
+     };
+   }
+   public verifyAccessToken(token: string): Promise<VerifiedContinuitySession | undefined> {
++    if (token === 'synthetic-elevated-access-token') {
++      return Promise.resolve({ ...this.claims(), aal: 2 });
++    }
+     return Promise.resolve(token === accessToken ? this.claims() : undefined);
+   }
+   public refresh(token: string): Promise<NativeSessionProjection> {
+@@ -229,7 +233,7 @@ class FakeRepository implements ContinuityRepository {
+   }> = [];
+   public markers = new Map<
+     string,
+-    { enrollmentId: string; expiresAtMs: number; savedAt: number }
++    PendingEnrollmentMarker & { savedAt: number }
+   >();
+   public failAuditOnce = false;
+   public failFactorEvidenceOnce = false;
+@@ -247,6 +251,10 @@ class FakeRepository implements ContinuityRepository {
+     return work();
+   }
+ 
++  public withGuardedEnrollmentCompletion<T>(_subjectId: string, work: () => Promise<T>): Promise<T> {
++    return work();
++  }
++
+   public withDurableSerializedFactorState<T>(
+     _subjectId: string,
+     work: () => Promise<T>,
+@@ -335,12 +343,13 @@ class FakeRepository implements ContinuityRepository {
+   public async findPendingEnrollmentMarker(input: {
+     markerKey: string;
+     liveOnly: boolean;
+-  }): Promise<{ enrollmentId: string; expiresAtMs: number } | undefined> {
++  }): Promise<PendingEnrollmentMarker | undefined> {
+     const rows = [...this.markers.entries()].sort((a, b) => b[1].savedAt - a[1].savedAt);
+     for (const [key, marker] of rows) {
+       if (key !== input.markerKey) continue;
+       if (input.liveOnly && marker.expiresAtMs <= now.getTime()) continue;
+-      return { enrollmentId: marker.enrollmentId, expiresAtMs: marker.expiresAtMs };
++      const { enrollmentId, expiresAtMs, prepared } = marker;
++      return { enrollmentId, expiresAtMs, ...(prepared === undefined ? {} : { prepared }) };
+     }
+     return undefined;
+   }
+@@ -348,10 +357,12 @@ class FakeRepository implements ContinuityRepository {
+     markerKey: string;
+     enrollmentId: string;
+     expiresAt: string;
++    prepared?: NonNullable<PendingEnrollmentMarker['prepared']>;
+   }): Promise<void> {
+     this.markers.set(input.markerKey, {
+       enrollmentId: input.enrollmentId,
+       expiresAtMs: Date.parse(input.expiresAt),
++      ...(input.prepared === undefined ? {} : { prepared: input.prepared }),
+       savedAt: now.getTime(),
+     });
+   }
+diff --git a/services/api/src/modules/identity-continuity/service.ts b/services/api/src/modules/identity-continuity/service.ts
+index 5faaa46..ed91df3 100644
+--- a/services/api/src/modules/identity-continuity/service.ts
++++ b/services/api/src/modules/identity-continuity/service.ts
+@@ -5,6 +5,7 @@ import type {
+   RefreshRequest,
+   RemoveFactorRequest,
+   CompleteRecoveryResult,
++  FactorResult,
+   StartRecoveryRequest,
+   TransitionRequest,
+   VerifyEnrollmentRequest,
+@@ -20,12 +21,14 @@ import { evaluateFactorRemoval, evaluateMfaEnrollment, hasFreshQualifyingMfa } f
+ 
+ import { ApiPolicyError } from '../identity-onboarding/errors.js';
+ import { constantTimeMatch, hmacDigest, HmacRateLimiter, scopedPrincipal } from './security.js';
++import { prepareEnrollment, commitEnrollment } from './bound-enrollment.js';
+ import { guardianshipReviewPurpose } from './types.js';
+ import type {
+   ContinuityRepository,
+   ContinuityRequestContext,
+   IdentityContinuityServicePort,
+   PreparedRecoveryOperation,
++  PreparedMfaEnrollment,
+   PreparedLogout,
+   FactorRemovalMarker,
+   RefreshRotationMarker,
+@@ -70,6 +73,12 @@ export class FailClosedIdentityContinuityService implements IdentityContinuitySe
+   public async verifyMfaEnrollment(): Promise<never> {
+     return this.unavailable();
+   }
++  public async prepareMfaEnrollment(): Promise<never> {
++    return this.unavailable();
++  }
++  public async commitMfaEnrollment(): Promise<never> {
++    return this.unavailable();
++  }
+   public async removeMfaFactor(): Promise<never> {
+     return this.unavailable();
+   }
+@@ -292,62 +301,129 @@ export class IdentityContinuityService implements IdentityContinuityServicePort
+     context: ContinuityRequestContext,
+     body: VerifyEnrollmentRequest,
+   ) {
+-    const { accessToken, claims } = await this.currentActor(context, 'verifyMfaEnrollment');
+-    return this.dependencies.repository.withSerializedFactorState(claims.subjectId, () =>
+-      this.verifyMfaEnrollmentSerialized(context, body, accessToken, claims),
++    const prepared = await this.prepareMfaEnrollment(context, body);
++    return this.commitMfaEnrollment(context, body, prepared);
++  }
++
++  private enrollmentBinding(context: ContinuityRequestContext, body: VerifyEnrollmentRequest) {
++    if (!context.accessToken)
++      throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
++    return scopedPrincipal(
++      'mfa-enrollment-preparation',
++      JSON.stringify([context.accessToken, context.idempotencyKey, body.enrollmentId, body.code]),
++      this.dependencies.hmacKey,
+     );
+   }
+ 
+-  private async verifyMfaEnrollmentSerialized(
+-    context: ContinuityRequestContext,
+-    body: VerifyEnrollmentRequest,
+-    accessToken: string,
+-    claims: VerifiedContinuitySession,
+-  ) {
+-    const marker = await this.dependencies.repository.findPendingEnrollmentMarker({
+-      markerKey: this.pendingMarkerKey(claims.subjectId),
+-      liveOnly: false,
+-    });
+-    if (!marker || marker.enrollmentId !== body.enrollmentId)
+-      throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
+-    if (this.dependencies.now().getTime() >= marker.expiresAtMs)
++  private enrollmentDenied(reason: 'unavailable' | 'expired' | 'changed' | 'session'): never {
++    if (reason === 'expired')
+       throw new ApiPolicyError(
+-        'factor-enrollment-pending',
+-        410,
+-        'The setup window expired. Start a new setup.',
++        'factor-enrollment-pending', 410, 'The setup window expired. Start a new setup.',
+       );
+-    const verification = await this.dependencies.auth.verifyTotp(
+-      accessToken,
+-      body.enrollmentId,
+-      body.code,
++    if (reason === 'session')
++      throw new ApiPolicyError('session-revoked', 401, 'The session is not current.');
++    if (reason === 'changed')
++      throw new ApiPolicyError('idempotency-conflict', 409, 'Use the original enrollment request.');
++    throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
++  }
++
++  public async prepareMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
++  ): Promise<PreparedMfaEnrollment> {
++    const requestBinding = this.enrollmentBinding(context, body);
++    const accessToken = context.accessToken!;
++    const { auth, repository, now } = this.dependencies;
++    const claims = await auth.verifyAccessToken(accessToken);
++    if (!claims || now().getTime() >= claims.expiresAt * 1_000)
++      this.enrollmentDenied('session');
++    const markerKey = this.pendingMarkerKey(claims.subjectId);
++    return repository.withSerializedFactorState(claims.subjectId, () =>
++      prepareEnrollment<FactorResult>({
++        load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
++        now: () => now().getTime(),
++        deny: (reason) => this.enrollmentDenied(reason),
++        save: (marker) => repository.savePendingEnrollmentMarker({
++          markerKey,
++          enrollmentId: marker.enrollmentId,
++          expiresAt: new Date(marker.expiresAtMs).toISOString(),
++          ...(marker.prepared ? { prepared: marker.prepared } : {}),
++        }),
++        verify: async () => {
++          if (!await repository.isNativeSessionCurrent(claims.sessionId, claims.subjectId, claims.aal))
++            this.enrollmentDenied('session');
++          const restriction = await repository.restrictionForSession(claims.sessionId, claims.subjectId);
++          if (restriction === 'recovery_expired') this.enrollmentDenied('session');
++          const personId = await this.requirePersonForActor(claims);
++          const verification = await auth.verifyTotp(accessToken, body.enrollmentId, body.code);
++          const elevated = await auth.verifyAccessToken(verification.session.accessToken);
++          if (
++            !elevated || elevated.subjectId !== claims.subjectId ||
++            elevated.sessionId !== claims.sessionId || elevated.aal !== 2 ||
++            verification.session.sessionId !== claims.sessionId ||
++            verification.session.assurance !== 'aal2' || verification.factor.id !== body.enrollmentId
++          ) this.enrollmentDenied('session');
++          return {
++            subjectId: claims.subjectId,
++            personId,
++            sessionId: claims.sessionId,
++            restriction,
++            tokenExpiresAt: elevated.expiresAt,
++            result: {
++              factor: verification.factor,
++              assurance: 'aal2',
++              session: { ...verification.session, restriction: null },
++            },
++          };
++        },
++      }, body.enrollmentId, requestBinding),
++    );
++  }
++
++  public async commitMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
++    prepared: PreparedMfaEnrollment,
++  ): Promise<FactorResult> {
++    const requestBinding = this.enrollmentBinding(context, body);
++    const { repository, now } = this.dependencies;
++    const markerKey = this.pendingMarkerKey(prepared.subjectId);
++    return repository.withGuardedEnrollmentCompletion(prepared.subjectId, () =>
++      commitEnrollment({
++        load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
++        now: () => now().getTime(),
++        deny: (reason) => this.enrollmentDenied(reason),
++        current: async (bound) =>
++          await repository.isNativeSessionCurrent(bound.sessionId, bound.subjectId, 2) &&
++          await repository.resolveSubjectPerson(bound.subjectId) === bound.personId &&
++          await repository.restrictionForSession(bound.sessionId, bound.subjectId) === bound.restriction,
++        apply: async (bound) => {
++          const occurredAt = now().toISOString();
++          if (bound.restriction === 'mfa_enrollment_only') {
++            await repository.completeRestrictedEnrollmentCase({
++              sessionId: bound.sessionId, subjectId: bound.subjectId,
++              requestId: context.requestId, occurredAt,
++            });
++          }
++          await repository.consumePendingEnrollmentMarker({ markerKey });
++          await repository.appendFactorChangedEvidence({
++            event: {
++              aggregateId: bound.result.factor.id,
++              aggregateVersion: 1,
++              eventType: 'identity.factor.changed',
++              payload: {
++                recipientPersonId: bound.personId, support_action: 'verified', action_time: occurredAt,
++              },
++            },
++            audit: {
++              actorPersonId: bound.personId, requestId: context.requestId,
++              action: 'identity.factor.verified', outcome: 'succeeded', occurredAt,
++              metadata: { aal: 'aal2' },
++            },
++          });
++        },
++      }, prepared, requestBinding),
+     );
+-    await this.dependencies.repository.consumePendingEnrollmentMarker({
+-      markerKey: this.pendingMarkerKey(claims.subjectId),
+-    });
+-    await this.completeRestrictedEnrollmentWhenBound(context, claims);
+-    const recipientPersonId = await this.requirePersonForActor(claims);
+-    const occurredAt = this.dependencies.now().toISOString();
+-    await this.dependencies.repository.appendFactorChangedEvidence({
+-      event: {
+-        aggregateId: verification.factor.id,
+-        aggregateVersion: 1,
+-        eventType: 'identity.factor.changed',
+-        payload: { recipientPersonId, support_action: 'verified', action_time: occurredAt },
+-      },
+-      audit: {
+-        actorPersonId: recipientPersonId,
+-        requestId: context.requestId,
+-        action: 'identity.factor.verified',
+-        outcome: 'succeeded',
+-        occurredAt,
+-        metadata: { aal: 'aal2' },
+-      },
+-    });
+-    return {
+-      factor: verification.factor,
+-      assurance: 'aal2' as const,
+-      session: { ...verification.session, restriction: null },
+-    };
+   }
+ 
+   public async removeMfaFactor(
+@@ -856,23 +932,6 @@ export class IdentityContinuityService implements IdentityContinuityServicePort
+     }
+   }
+ 
+-  private async completeRestrictedEnrollmentWhenBound(
+-    context: ContinuityRequestContext,
+-    claims: VerifiedContinuitySession,
+-  ): Promise<void> {
+-    const restriction = await this.dependencies.repository.restrictionForSession(
+-      claims.sessionId,
+-      claims.subjectId,
+-    );
+-    if (restriction !== 'mfa_enrollment_only') return;
+-    await this.dependencies.repository.completeRestrictedEnrollmentCase({
+-      sessionId: claims.sessionId,
+-      subjectId: claims.subjectId,
+-      requestId: context.requestId,
+-      occurredAt: this.dependencies.now().toISOString(),
+-    });
+-  }
+-
+   private async requirePersonForActor(claims: VerifiedContinuitySession): Promise<string> {
+     const personId = await this.dependencies.repository.resolveSubjectPerson(claims.subjectId);
+     if (!personId)
+diff --git a/services/api/src/modules/identity-continuity/types.ts b/services/api/src/modules/identity-continuity/types.ts
+index d9d1a80..9506b42 100644
+--- a/services/api/src/modules/identity-continuity/types.ts
++++ b/services/api/src/modules/identity-continuity/types.ts
+@@ -18,6 +18,7 @@ import type {
+   VerifyEnrollmentRequest,
+   EnrollmentSecretResult,
+ } from '@shifaa/contracts/identity-continuity';
++import type { EnrollmentMarker, PreparedEnrollment } from './bound-enrollment.js';
+ import type { NativeSessionProjection } from '@shifaa/auth';
+ 
+ export type NativeAuthorityProfile = 'workforce_sensitive' | 'subject_projection_read';
+@@ -34,6 +35,8 @@ export interface NativeAuthorityBinding {
+ }
+ 
+ export type ContinuityRestriction = 'mfa_enrollment_only' | 'recovery_expired' | null;
++export type PreparedMfaEnrollment = PreparedEnrollment<FactorResult>;
++
+ 
+ export const guardianshipReviewPurpose = 'guardianship_review' as const;
+ 
+@@ -137,15 +140,13 @@ export interface FactorRemovalMarker {
+   expiresAt: string;
+ }
+ 
+-export interface PendingEnrollmentMarker {
+-  enrollmentId: string;
+-  expiresAtMs: number;
+-}
++export type PendingEnrollmentMarker = EnrollmentMarker<FactorResult>;
+ 
+ export interface ContinuityRepository {
+   isNativeSessionCurrent(sessionId: string, subjectId: string, claimedAal: 1 | 2): Promise<boolean>;
+   restrictionForSession(sessionId: string, subjectId: string): Promise<ContinuityRestriction>;
+   withSerializedFactorState<T>(subjectId: string, work: () => Promise<T>): Promise<T>;
++  withGuardedEnrollmentCompletion<T>(subjectId: string, work: () => Promise<T>): Promise<T>;
+   withDurableSerializedFactorState<T>(subjectId: string, work: () => Promise<T>): Promise<T>;
+   appendAudit(input: ContinuityAuditInput): Promise<void>;
+   appendFactorChangedEvidence(input: FactorChangedEvidence): Promise<void>;
+@@ -179,6 +180,7 @@ export interface ContinuityRepository {
+     markerKey: string;
+     enrollmentId: string;
+     expiresAt: string;
++    prepared?: PreparedMfaEnrollment;
+   }): Promise<void>;
+   consumePendingEnrollmentMarker(input: { markerKey: string }): Promise<void>;
+   completeRestrictedEnrollmentCase(input: {
+@@ -259,6 +261,15 @@ export interface IdentityContinuityServicePort {
+     context: ContinuityRequestContext,
+     body: VerifyEnrollmentRequest,
+   ): Promise<FactorResult>;
++  prepareMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
++  ): Promise<PreparedMfaEnrollment>;
++  commitMfaEnrollment(
++    context: ContinuityRequestContext,
++    body: VerifyEnrollmentRequest,
++    prepared: PreparedMfaEnrollment,
++  ): Promise<FactorResult>;
+   removeMfaFactor(
+     context: ContinuityRequestContext,
+     factorId: string,
+diff --git a/services/api/src/platform/idempotency.ts b/services/api/src/platform/idempotency.ts
+index 76cfe54..afca1c4 100644
+--- a/services/api/src/platform/idempotency.ts
++++ b/services/api/src/platform/idempotency.ts
+@@ -50,6 +50,7 @@ export interface IdempotencyStore {
+     key: string;
+     body: unknown;
+     retentionMs?: number;
++    guardAuthority?: true;
+     prepare?: () => Promise<P>;
+     work: (prepared: P) => Promise<StoredHttpResult<T>>;
+   }): Promise<StoredHttpResult<T>>;
+@@ -67,6 +68,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
+     key: string;
+     body: unknown;
+     retentionMs?: number;
++    guardAuthority?: true;
+     prepare?: () => Promise<P>;
+     work: (prepared: P) => Promise<StoredHttpResult<T>>;
+   }): Promise<StoredHttpResult<T>> {
+diff --git a/services/api/src/routes/facility-onboarding.ts b/services/api/src/routes/facility-onboarding.ts
+index 9673c2c..8cfa0f3 100644
+--- a/services/api/src/routes/facility-onboarding.ts
++++ b/services/api/src/routes/facility-onboarding.ts
+@@ -144,6 +144,7 @@ async function mutate(
+     route: request.routeOptions.url ?? request.url,
+     key: key(request),
+     body: request.body,
++    guardAuthority: true,
+     work: async () => ({ status, headers: noStore, body: await work(actor) }),
+   });
+   return reply.status(stored.status).headers(stored.headers).send(stored.body);
+diff --git a/services/api/src/routes/family-care.ts b/services/api/src/routes/family-care.ts
+index 28ed60d..8717852 100644
+--- a/services/api/src/routes/family-care.ts
++++ b/services/api/src/routes/family-care.ts
+@@ -122,6 +122,7 @@ async function mutate(
+     route: request.routeOptions.url ?? redactFamilyRequestPath(request.url),
+     key: key(request),
+     body: request.body,
++    guardAuthority: true,
+     work: async () => ({ status, headers: noStore, body: await work(actor) }),
+   });
+   return reply.status(stored.status).headers(stored.headers).send(stored.body);
+@@ -321,6 +322,7 @@ export async function registerFamilyCareRoutes(
+         route: '/v1/emergency-contact-invites/response',
+         key: key(r),
+         body: { decision: body.decision, token_digest_principal: principal },
++        guardAuthority: true,
+         work: async () => ({
+           status: 200,
+           headers: noStore,
+diff --git a/services/api/src/routes/identity-continuity.ts b/services/api/src/routes/identity-continuity.ts
+index 1c39d50..5d864f6 100644
+--- a/services/api/src/routes/identity-continuity.ts
++++ b/services/api/src/routes/identity-continuity.ts
+@@ -314,10 +314,11 @@ export async function registerIdentityContinuityRoutes(
+         route: request.routeOptions.url ?? request.url,
+         key: idempotencyKey(request),
+         body: request.body,
+-        work: async () => ({
++        prepare: () => dependencies.service.prepareMfaEnrollment(context, body),
++        work: async (prepared) => ({
+           status: 200,
+           headers: responseHeaders(request),
+-          body: await dependencies.service.verifyMfaEnrollment(context, body),
++          body: await dependencies.service.commitMfaEnrollment(context, body, prepared),
+         }),
+       });
+       const response = { ...stored.body, session: { ...stored.body.session } };
+diff --git a/services/api/src/routes/identity-onboarding.ts b/services/api/src/routes/identity-onboarding.ts
+index 0580ff3..bb1e2d0 100644
+--- a/services/api/src/routes/identity-onboarding.ts
++++ b/services/api/src/routes/identity-onboarding.ts
+@@ -153,6 +153,7 @@ async function executeMutation<T>(
+   principal: string,
+   status: number,
+   work: () => Promise<T>,
++  guardAuthority?: true,
+ ) {
+   const result = await deps.idempotency.execute({
+     principal,
+@@ -160,6 +161,7 @@ async function executeMutation<T>(
+     route: request.routeOptions.url ?? request.url,
+     key: idempotencyKey(request),
+     body: request.body,
++    ...(guardAuthority ? { guardAuthority } : {}),
+     work: async () => ({ status, headers: noStoreHeaders, body: await work() }),
+   });
+   return reply.status(result.status).headers(result.headers).send(result.body);
+@@ -403,8 +405,9 @@ export async function registerIdentityOnboardingRoutes(
+     { schema: { body: requestSchemas.recordConsent } },
+     async (request, reply) => {
+       const actor = await actorFor(request, deps.service);
+-      return executeMutation(request, reply, deps, actor.principal, 201, () =>
+-        deps.service.recordConsent(actor, request.body as ConsentInput, request.id),
++      return executeMutation(
++        request, reply, deps, actor.principal, 201,
++        () => deps.service.recordConsent(actor, request.body as ConsentInput, request.id), true,
+       );
+     },
+   );
+@@ -412,8 +415,9 @@ export async function registerIdentityOnboardingRoutes(
+   app.post('/v1/privacy/consents/:consentId/withdraw', async (request, reply) => {
+     const actor = await actorFor(request, deps.service);
+     const { consentId } = request.params as { consentId: string };
+-    return executeMutation(request, reply, deps, actor.principal, 200, () =>
+-      deps.service.withdrawConsent(actor, consentId, parseIfMatch(request), request.id),
++    return executeMutation(
++      request, reply, deps, actor.principal, 200,
++      () => deps.service.withdrawConsent(actor, consentId, parseIfMatch(request), request.id), true,
+     );
+   });
+ 
+diff --git a/services/api/test/clinic-scheduling-postgres.integration.test.ts b/services/api/test/clinic-scheduling-postgres.integration.test.ts
+index 77d9ab6..b3f2633 100644
+--- a/services/api/test/clinic-scheduling-postgres.integration.test.ts
++++ b/services/api/test/clinic-scheduling-postgres.integration.test.ts
+@@ -259,6 +259,13 @@ describe.skipIf(!database)('Feature 009 PostgreSQL races and fault boundaries',
+             }
+             return work(tx);
+           }),
++        withAuthorityWriterTransaction: <T>(work: (tx: TransactionSql) => Promise<T>) =>
++          identity.withAuthorityWriterTransaction(async (tx) => {
++            if (testFailureOperation !== undefined) {
++              await tx`select set_config('shifaa.test_fail_operation',${testFailureOperation},true)`;
++            }
++            return work(tx);
++          }),
+       },
+       'local',
+     );
+diff --git a/services/api/test/feature-010-completion-adapter.test.ts b/services/api/test/feature-010-completion-adapter.test.ts
+index ffac083..b34cdb8 100644
+--- a/services/api/test/feature-010-completion-adapter.test.ts
++++ b/services/api/test/feature-010-completion-adapter.test.ts
+@@ -49,9 +49,11 @@ const response: EncounterCompleteResult = {
+ 
+ function transactionRepository(
+   fakeSql: TransactionSql,
+-): Pick<PostgresIdentityRepository, 'withRawTransaction'> {
++): Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'> {
+   return {
+     withRawTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>) => work(fakeSql),
++    withAuthorityWriterTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>) =>
++      work(fakeSql),
+   };
+ }
+ 
+diff --git a/services/api/test/feature-010-referral-projections.integration.test.ts b/services/api/test/feature-010-referral-projections.integration.test.ts
+index 667fb38..012dedf 100644
+--- a/services/api/test/feature-010-referral-projections.integration.test.ts
++++ b/services/api/test/feature-010-referral-projections.integration.test.ts
+@@ -113,8 +113,13 @@ function serviceFor(
+   calls: ListCall[],
+ ): Feature010ReferralService {
+   const sql = sqlFor(data, calls);
+-  const transactionRepository: Pick<PostgresIdentityRepository, 'withRawTransaction'> = {
++  const transactionRepository: Pick<
++    PostgresIdentityRepository,
++    'withRawTransaction' | 'withAuthorityWriterTransaction'
++  > = {
+     withRawTransaction: async <T>(work: (transaction: TransactionSql) => Promise<T>) => work(sql),
++    withAuthorityWriterTransaction: async <T>(work: (transaction: TransactionSql) => Promise<T>) =>
++      work(sql),
+   };
+   const repository = new PostgresFeature010ReferralRepository(
+     transactionRepository,
+diff --git a/services/api/test/identity-continuity.integration.test.ts b/services/api/test/identity-continuity.integration.test.ts
+index fd36da7..fa89e0e 100644
+--- a/services/api/test/identity-continuity.integration.test.ts
++++ b/services/api/test/identity-continuity.integration.test.ts
+@@ -79,8 +79,11 @@ class RouteService implements IdentityContinuityServicePort {
+       expiresAt: '2026-08-26T00:10:00.000Z',
+     });
+   }
+-  public verifyMfaEnrollment() {
+-    return this.invoked({
++  public async verifyMfaEnrollment() {
++    return this.commitMfaEnrollment(undefined, undefined, await this.prepareMfaEnrollment());
++  }
++  public async prepareMfaEnrollment() {
++    const result = await this.invoked({
+       factor: {
+         id: ids.factor,
+         type: 'totp' as const,
+@@ -98,7 +101,27 @@ class RouteService implements IdentityContinuityServicePort {
+         restriction: null,
+       },
+     });
++    return {
++      enrollmentId: ids.factor,
++      requestBinding: 'synthetic-request-binding',
++      subjectId: ids.person,
++      sessionId: ids.session,
++      personId: ids.person,
++      restriction: null,
++      markerExpiresAtMs: Date.parse('2026-08-26T00:10:00.000Z'),
++      tokenExpiresAt: Date.parse('2026-08-26T00:15:00.000Z') / 1_000,
++      result,
++    };
+   }
++
++  public async commitMfaEnrollment(
++    _context: unknown,
++    _body: unknown,
++    prepared: Awaited<ReturnType<RouteService['prepareMfaEnrollment']>>,
++  ) {
++    return prepared.result;
++  }
++
+   public removeMfaFactor() {
+     return this.invoked({
+       removedFactorId: ids.factor,

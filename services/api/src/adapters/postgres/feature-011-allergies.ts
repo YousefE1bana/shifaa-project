@@ -8,7 +8,7 @@ import type {
   AllergyScope,
 } from '../../modules/feature-011/allergies.js';
 import { canonicalBytes, uuid } from '../../modules/feature-011/protection.js';
-import { PostgresFeature011Receipts } from './feature-011-receipts.js';
+import { PostgresFeature011Receipts, type F011WriterAdmission } from './feature-011-receipts.js';
 /** Existing Feature010 current-care context, resolved by the trusted server;
  * client role/AAL/context values never establish current SQL authority. */
 export type Feature011CareContext = (
@@ -22,9 +22,10 @@ export class PostgresFeature011Allergies implements AllergyRepository {
     private readonly pool: Sql,
     private readonly cursorKey: Buffer,
     private readonly currentCare?: Feature011CareContext,
+    writerAdmission?: F011WriterAdmission,
   ) {
     if (cursorKey.length < 32) throw Error('F011_CURSOR_KEY_REQUIRED');
-    this.receipts = new PostgresFeature011Receipts(pool);
+    this.receipts = new PostgresFeature011Receipts(pool, writerAdmission);
   }
   private async context(tx: TransactionSql, scope: AllergyScope): Promise<void> {
     const [role] = await tx`SELECT session_user AS session,current_user AS current`;

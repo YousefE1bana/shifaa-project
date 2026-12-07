@@ -1,0 +1,41 @@
+{
+  "approvalId": "SHIFAA-F012-T013-NATIVE-REPOSITORY-APPROVAL@1.0.0",
+  "version": "1.0.0",
+  "decision": "APPROVED_FOR_VERIFICATION_COMPATIBILITY",
+  "productOwner": "Yousef Osama",
+  "source": {
+    "title": "SHIFAA — F012 T013 native-repository successor exact approval (pending attributable Product Owner statement binding this record)",
+    "date": "2026-12-07"
+  },
+  "bindingId": "SHIFAA-F012-T013-NATIVE-REPOSITORY-SUCCESSOR@1.0.0",
+  "bindingVersion": "1.0.0",
+  "bindingSha256": "fc3cc8e830400a8385c7e30f8f005361cf1a7c4053b06c0f31fa005e91c2fd8e",
+  "reviewedPackageCommit": "478cf9267536f38ad1026c2db4ef418bc23857ca",
+  "candidateRevision": "478cf9267536f38ad1026c2db4ef418bc23857ca",
+  "integrationBase": "72ff98bcdabaef897f5dd557241d5023ac411050",
+  "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+  "owningIssues": [524],
+  "input": {
+    "path": "services/api/src/adapters/postgres/identity-repository.ts",
+    "historical": {
+      "blob": "b35c65349ac98eb6a8f8c1f80b3e7fdcb2a35b64",
+      "sha256": "5ccdc43ab2192748722d3348984eafc44297f2277f31dcf90bfe963dc1196cda"
+    },
+    "active": {
+      "blob": "8ce98ee88b1ad41ab562f48d8244434bd6306887",
+      "sha256": "23e8213f00f0ea6b6df811af689e7e4e8e7e3ff2605ce5018de90dc8d47b6378"
+    },
+    "candidate": {
+      "blob": "5227c59fe1a290986e95ebeb66d91bdad908792a",
+      "sha256": "512f6396b7584b1c1872b1fa53cf5fd79531bf67ae9c6fa6c508bf64c619ae9c"
+    }
+  },
+  "scope": [
+    "Authority-writer transactions retain rank-zero admission at the outermost transaction; nested authority calls join an already-retained ambient transaction.",
+    "Installed both-order and live-drain verification passed on the composed tree."
+  ],
+  "migrationChanges": ["supabase/migrations/20261112001202_f012_writer_participation.sql"],
+  "lifecycleAuthorization": false,
+  "clinicalAuthority": false,
+  "productionAuthority": false
+}

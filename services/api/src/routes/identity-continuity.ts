@@ -314,10 +314,11 @@ export async function registerIdentityContinuityRoutes(
         route: request.routeOptions.url ?? request.url,
         key: idempotencyKey(request),
         body: request.body,
-        work: async () => ({
+        prepare: () => dependencies.service.prepareMfaEnrollment(context, body),
+        work: async (prepared) => ({
           status: 200,
           headers: responseHeaders(request),
-          body: await dependencies.service.verifyMfaEnrollment(context, body),
+          body: await dependencies.service.commitMfaEnrollment(context, body, prepared),
         }),
       });
       const response = { ...stored.body, session: { ...stored.body.session } };

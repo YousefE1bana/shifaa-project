@@ -5,6 +5,7 @@ import type {
   RefreshRequest,
   RemoveFactorRequest,
   CompleteRecoveryResult,
+  FactorResult,
   StartRecoveryRequest,
   TransitionRequest,
   VerifyEnrollmentRequest,
@@ -20,12 +21,14 @@ import { evaluateFactorRemoval, evaluateMfaEnrollment, hasFreshQualifyingMfa } f
 
 import { ApiPolicyError } from '../identity-onboarding/errors.js';
 import { constantTimeMatch, hmacDigest, HmacRateLimiter, scopedPrincipal } from './security.js';
+import { prepareEnrollment, commitEnrollment } from './bound-enrollment.js';
 import { guardianshipReviewPurpose } from './types.js';
 import type {
   ContinuityRepository,
   ContinuityRequestContext,
   IdentityContinuityServicePort,
   PreparedRecoveryOperation,
+  PreparedMfaEnrollment,
   PreparedLogout,
   FactorRemovalMarker,
   RefreshRotationMarker,
@@ -68,6 +71,12 @@ export class FailClosedIdentityContinuityService implements IdentityContinuitySe
     return this.unavailable();
   }
   public async verifyMfaEnrollment(): Promise<never> {
+    return this.unavailable();
+  }
+  public async prepareMfaEnrollment(): Promise<never> {
+    return this.unavailable();
+  }
+  public async commitMfaEnrollment(): Promise<never> {
     return this.unavailable();
   }
   public async removeMfaFactor(): Promise<never> {
@@ -292,62 +301,160 @@ export class IdentityContinuityService implements IdentityContinuityServicePort 
     context: ContinuityRequestContext,
     body: VerifyEnrollmentRequest,
   ) {
-    const { accessToken, claims } = await this.currentActor(context, 'verifyMfaEnrollment');
-    return this.dependencies.repository.withSerializedFactorState(claims.subjectId, () =>
-      this.verifyMfaEnrollmentSerialized(context, body, accessToken, claims),
+    const prepared = await this.prepareMfaEnrollment(context, body);
+    return this.commitMfaEnrollment(context, body, prepared);
+  }
+
+  private enrollmentBinding(context: ContinuityRequestContext, body: VerifyEnrollmentRequest) {
+    if (!context.accessToken)
+      throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
+    return scopedPrincipal(
+      'mfa-enrollment-preparation',
+      JSON.stringify([context.accessToken, context.idempotencyKey, body.enrollmentId, body.code]),
+      this.dependencies.hmacKey,
     );
   }
 
-  private async verifyMfaEnrollmentSerialized(
-    context: ContinuityRequestContext,
-    body: VerifyEnrollmentRequest,
-    accessToken: string,
-    claims: VerifiedContinuitySession,
-  ) {
-    const marker = await this.dependencies.repository.findPendingEnrollmentMarker({
-      markerKey: this.pendingMarkerKey(claims.subjectId),
-      liveOnly: false,
-    });
-    if (!marker || marker.enrollmentId !== body.enrollmentId)
-      throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
-    if (this.dependencies.now().getTime() >= marker.expiresAtMs)
+  private enrollmentDenied(reason: 'unavailable' | 'expired' | 'changed' | 'session'): never {
+    if (reason === 'expired')
       throw new ApiPolicyError(
         'factor-enrollment-pending',
         410,
         'The setup window expired. Start a new setup.',
       );
-    const verification = await this.dependencies.auth.verifyTotp(
-      accessToken,
-      body.enrollmentId,
-      body.code,
+    if (reason === 'session')
+      throw new ApiPolicyError('session-revoked', 401, 'The session is not current.');
+    if (reason === 'changed')
+      throw new ApiPolicyError('idempotency-conflict', 409, 'Use the original enrollment request.');
+    throw new ApiPolicyError('factor-code-invalid', 422, 'The enrollment is not available.');
+  }
+
+  public async prepareMfaEnrollment(
+    context: ContinuityRequestContext,
+    body: VerifyEnrollmentRequest,
+  ): Promise<PreparedMfaEnrollment> {
+    const requestBinding = this.enrollmentBinding(context, body);
+    const accessToken = context.accessToken!;
+    const { auth, repository, now } = this.dependencies;
+    const claims = await auth.verifyAccessToken(accessToken);
+    if (!claims || now().getTime() >= claims.expiresAt * 1_000) this.enrollmentDenied('session');
+    const markerKey = this.pendingMarkerKey(claims.subjectId);
+    return repository.withSerializedFactorState(claims.subjectId, () =>
+      prepareEnrollment<FactorResult>(
+        {
+          load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
+          now: () => now().getTime(),
+          deny: (reason) => this.enrollmentDenied(reason),
+          save: (marker) =>
+            repository.savePendingEnrollmentMarker({
+              markerKey,
+              enrollmentId: marker.enrollmentId,
+              expiresAt: new Date(marker.expiresAtMs).toISOString(),
+              ...(marker.prepared ? { prepared: marker.prepared } : {}),
+            }),
+          verify: async () => {
+            if (
+              !(await repository.isNativeSessionCurrent(
+                claims.sessionId,
+                claims.subjectId,
+                claims.aal,
+              ))
+            )
+              this.enrollmentDenied('session');
+            const restriction = await repository.restrictionForSession(
+              claims.sessionId,
+              claims.subjectId,
+            );
+            if (restriction === 'recovery_expired') this.enrollmentDenied('session');
+            const personId = await this.requirePersonForActor(claims);
+            const verification = await auth.verifyTotp(accessToken, body.enrollmentId, body.code);
+            const elevated = await auth.verifyAccessToken(verification.session.accessToken);
+            if (
+              !elevated ||
+              elevated.subjectId !== claims.subjectId ||
+              elevated.sessionId !== claims.sessionId ||
+              elevated.aal !== 2 ||
+              verification.session.sessionId !== claims.sessionId ||
+              verification.session.assurance !== 'aal2' ||
+              verification.factor.id !== body.enrollmentId
+            )
+              this.enrollmentDenied('session');
+            return {
+              subjectId: claims.subjectId,
+              personId,
+              sessionId: claims.sessionId,
+              restriction,
+              tokenExpiresAt: elevated.expiresAt,
+              result: {
+                factor: verification.factor,
+                assurance: 'aal2',
+                session: { ...verification.session, restriction: null },
+              },
+            };
+          },
+        },
+        body.enrollmentId,
+        requestBinding,
+      ),
     );
-    await this.dependencies.repository.consumePendingEnrollmentMarker({
-      markerKey: this.pendingMarkerKey(claims.subjectId),
-    });
-    await this.completeRestrictedEnrollmentWhenBound(context, claims);
-    const recipientPersonId = await this.requirePersonForActor(claims);
-    const occurredAt = this.dependencies.now().toISOString();
-    await this.dependencies.repository.appendFactorChangedEvidence({
-      event: {
-        aggregateId: verification.factor.id,
-        aggregateVersion: 1,
-        eventType: 'identity.factor.changed',
-        payload: { recipientPersonId, support_action: 'verified', action_time: occurredAt },
-      },
-      audit: {
-        actorPersonId: recipientPersonId,
-        requestId: context.requestId,
-        action: 'identity.factor.verified',
-        outcome: 'succeeded',
-        occurredAt,
-        metadata: { aal: 'aal2' },
-      },
-    });
-    return {
-      factor: verification.factor,
-      assurance: 'aal2' as const,
-      session: { ...verification.session, restriction: null },
-    };
+  }
+
+  public async commitMfaEnrollment(
+    context: ContinuityRequestContext,
+    body: VerifyEnrollmentRequest,
+    prepared: PreparedMfaEnrollment,
+  ): Promise<FactorResult> {
+    const requestBinding = this.enrollmentBinding(context, body);
+    const { repository, now } = this.dependencies;
+    const markerKey = this.pendingMarkerKey(prepared.subjectId);
+    return repository.withGuardedEnrollmentCompletion(prepared.subjectId, () =>
+      commitEnrollment(
+        {
+          load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
+          now: () => now().getTime(),
+          deny: (reason) => this.enrollmentDenied(reason),
+          current: async (bound) =>
+            (await repository.isNativeSessionCurrent(bound.sessionId, bound.subjectId, 2)) &&
+            (await repository.resolveSubjectPerson(bound.subjectId)) === bound.personId &&
+            (await repository.restrictionForSession(bound.sessionId, bound.subjectId)) ===
+              bound.restriction,
+          apply: async (bound) => {
+            const occurredAt = now().toISOString();
+            if (bound.restriction === 'mfa_enrollment_only') {
+              await repository.completeRestrictedEnrollmentCase({
+                sessionId: bound.sessionId,
+                subjectId: bound.subjectId,
+                requestId: context.requestId,
+                occurredAt,
+              });
+            }
+            await repository.consumePendingEnrollmentMarker({ markerKey });
+            await repository.appendFactorChangedEvidence({
+              event: {
+                aggregateId: bound.result.factor.id,
+                aggregateVersion: 1,
+                eventType: 'identity.factor.changed',
+                payload: {
+                  recipientPersonId: bound.personId,
+                  support_action: 'verified',
+                  action_time: occurredAt,
+                },
+              },
+              audit: {
+                actorPersonId: bound.personId,
+                requestId: context.requestId,
+                action: 'identity.factor.verified',
+                outcome: 'succeeded',
+                occurredAt,
+                metadata: { aal: 'aal2' },
+              },
+            });
+          },
+        },
+        prepared,
+        requestBinding,
+      ),
+    );
   }
 
   public async removeMfaFactor(
@@ -854,23 +961,6 @@ export class IdentityContinuityService implements IdentityContinuityServicePort 
       default:
         return new ApiPolicyError('validation-failed', 400, 'The security request is invalid.');
     }
-  }
-
-  private async completeRestrictedEnrollmentWhenBound(
-    context: ContinuityRequestContext,
-    claims: VerifiedContinuitySession,
-  ): Promise<void> {
-    const restriction = await this.dependencies.repository.restrictionForSession(
-      claims.sessionId,
-      claims.subjectId,
-    );
-    if (restriction !== 'mfa_enrollment_only') return;
-    await this.dependencies.repository.completeRestrictedEnrollmentCase({
-      sessionId: claims.sessionId,
-      subjectId: claims.subjectId,
-      requestId: context.requestId,
-      occurredAt: this.dependencies.now().toISOString(),
-    });
   }
 
   private async requirePersonForActor(claims: VerifiedContinuitySession): Promise<string> {

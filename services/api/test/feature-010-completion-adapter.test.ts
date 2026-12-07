@@ -49,9 +49,11 @@ const response: EncounterCompleteResult = {
 
 function transactionRepository(
   fakeSql: TransactionSql,
-): Pick<PostgresIdentityRepository, 'withRawTransaction'> {
+): Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'> {
   return {
     withRawTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>) => work(fakeSql),
+    withAuthorityWriterTransaction: async <T>(work: (sql: TransactionSql) => Promise<T>) =>
+      work(fakeSql),
   };
 }
 

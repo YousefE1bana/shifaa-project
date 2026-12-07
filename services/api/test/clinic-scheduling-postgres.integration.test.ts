@@ -259,6 +259,13 @@ describe.skipIf(!database)('Feature 009 PostgreSQL races and fault boundaries', 
             }
             return work(tx);
           }),
+        withAuthorityWriterTransaction: <T>(work: (tx: TransactionSql) => Promise<T>) =>
+          identity.withAuthorityWriterTransaction(async (tx) => {
+            if (testFailureOperation !== undefined) {
+              await tx`select set_config('shifaa.test_fail_operation',${testFailureOperation},true)`;
+            }
+            return work(tx);
+          }),
       },
       'local',
     );

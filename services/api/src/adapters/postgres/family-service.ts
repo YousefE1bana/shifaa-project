@@ -50,7 +50,14 @@ export class PostgresFamilyCareService {
   }
 
   private async invoke<T>(method: MethodName, actor: FamilyActor, ...args: unknown[]): Promise<T> {
-    return this.repository.withRawTransaction(async (sql) => {
+    const readOnly =
+      method === 'listRelationships' ||
+      method === 'listGuardianshipCases' ||
+      method === 'listEmergencyContacts';
+    const transaction = readOnly
+      ? this.repository.withRawTransaction.bind(this.repository)
+      : this.repository.withAuthorityWriterEffect.bind(this.repository);
+    return transaction(async (sql) => {
       await this.context(sql, actor);
       const delegate = new FamilyCareService(this.now, this.invitationHmacKey);
       await this.hydrate(sql, delegate, method, args);
@@ -71,10 +78,6 @@ export class PostgresFamilyCareService {
       )) as T;
       if (method === 'listRelationships')
         await this.recordAuthorizationUse(sql, delegate, actor, String(args[0]));
-      const readOnly =
-        method === 'listRelationships' ||
-        method === 'listGuardianshipCases' ||
-        method === 'listEmergencyContacts';
       if (!readOnly)
         await this.persist(
           sql,
@@ -352,7 +355,7 @@ export class PostgresFamilyCareService {
     requestId: string,
   ) {
     const digest = createHmac('sha256', this.invitationHmacKey).update(token, 'utf8').digest();
-    return this.repository.withRawTransaction(async (sql) => {
+    return this.repository.withAuthorityWriterEffect(async (sql) => {
       try {
         const [row] = await sql<
           any[]

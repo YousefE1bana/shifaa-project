@@ -1,0 +1,41 @@
+{
+  "approvalId": "SHIFAA-F012-T013-FACILITY-COMPOSITION-APPROVAL@1.0.0",
+  "version": "1.0.0",
+  "decision": "APPROVED_FOR_VERIFICATION_COMPATIBILITY",
+  "productOwner": "Yousef Osama",
+  "source": {
+    "title": "SHIFAA — F012 T013 facility composition successor exact approval (pending attributable Product Owner statement binding this record)",
+    "date": "2026-12-07"
+  },
+  "bindingId": "SHIFAA-F012-T013-FACILITY-COMPOSITION-SUCCESSOR@1.0.0",
+  "bindingVersion": "1.0.0",
+  "bindingSha256": "296669418403aa379230cf0d2b70ceb127ff79c87e4a7342b5dd968d9a805e78",
+  "reviewedPackageCommit": "478cf9267536f38ad1026c2db4ef418bc23857ca",
+  "candidateRevision": "478cf9267536f38ad1026c2db4ef418bc23857ca",
+  "integrationBase": "72ff98bcdabaef897f5dd557241d5023ac411050",
+  "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+  "owningIssues": [524],
+  "input": {
+    "path": "services/api/src/adapters/postgres/facility-service.ts",
+    "historical": {
+      "blob": "f047363280c3615ae068ecb0c2066b42b21c91b2",
+      "sha256": "f9b334be8aafefcc28ae82eaeca5ba17d5483f473839f2fba11c1ad1bb2863e4"
+    },
+    "active": {
+      "blob": "4b14b5bea6b4978d67d6199101d49ea21decf93f",
+      "sha256": "e798fd7814d3b811f8bfa9caba6adcaa698380d4b23bf7fa146606d62ec51b3c"
+    },
+    "candidate": {
+      "blob": "19d20efa4cb00ff7ad9cfb4b84d97b3f15c9dca8",
+      "sha256": "89f46fc5ef007cda63f5e176c53e029c0b0d3ead2af3dd9135a4852fcfa18baf"
+    }
+  },
+  "scope": [
+    "Facility writer operations join the retained rank-zero authority transaction; workforce invite/accept semantics from the eligibility successor are preserved.",
+    "Installed both-order and live-drain verification passed on the composed tree (focused writer modes and predecessor-native workforce/recovery modes)."
+  ],
+  "migrationChanges": ["supabase/migrations/20261112001202_f012_writer_participation.sql"],
+  "lifecycleAuthorization": false,
+  "clinicalAuthority": false,
+  "productionAuthority": false
+}

@@ -47,6 +47,12 @@ const config = loadConfig({
         FEATURE_011_KILL_SWITCH: 'false',
       }
     : {}),
+  ...(process.env.F012_WRITER_DEPLOYMENT_ID
+    ? {
+        F012_WRITER_DEPLOYMENT_ID: process.env.F012_WRITER_DEPLOYMENT_ID,
+        F012_WRITER_ADMISSION_EPOCH: process.env.F012_WRITER_ADMISSION_EPOCH,
+      }
+    : {}),
 });
 const allergyModule = allergy ? await import('./feature-012-predecessor-allergy.mjs') : null;
 const allergyInput = allergy ? JSON.parse(fixtureInput) : null;
@@ -55,6 +61,26 @@ const { app, repository } = await buildApp({
   config,
   feature011Allergies: allergyFixture?.service,
 });
+let serverError = '';
+if (repository && typeof repository === 'object') {
+  for (const name of [
+    'withAuthorityWriterTransaction',
+    'withRawTransaction',
+    'withExistingRawTransaction',
+  ]) {
+    const original = repository[name];
+    if (typeof original !== 'function') continue;
+    const bound = original.bind(repository);
+    repository[name] = async (...args) => {
+      try {
+        return await bound(...args);
+      } catch (error) {
+        if (!serverError) serverError = String(error?.message ?? error).slice(0, 300);
+        throw error;
+      }
+    };
+  }
+}
 let checkpoint = 'database binding';
 let transport;
 try {
@@ -114,6 +140,8 @@ try {
         ...(typeof error.code === 'string' && /^[A-Z0-9_]{1,45}$/.test(error.code)
           ? { code: error.code }
           : {}),
+        message: String(error.message ?? '').slice(0, 300),
+        ...(serverError ? { serverError } : {}),
       },
     }),
   );
@@ -673,7 +701,11 @@ async function changeWorkforceFixture(tx, { kind, owner, facility, licence, invi
 async function observeWorkforceTransactionOrder(first, second, observed) {
   const held = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const holder = repository.withRawTransaction(async (tx) => {
+  const holderTransaction =
+    typeof repository.withAuthorityWriterTransaction === 'function'
+      ? repository.withAuthorityWriterTransaction.bind(repository)
+      : repository.withRawTransaction.bind(repository);
+  const holder = holderTransaction(async (tx) => {
     const [{ pid }] = await tx`select pg_backend_pid() as pid`;
     await tx`set local statement_timeout = '10s'`;
     const result = await first();
@@ -1284,11 +1316,15 @@ async function recovery() {
     requestId,
     occurredAt: new Date().toISOString(),
   };
-  await continuity.completeRestrictedEnrollmentCase(request);
+  await repository.withAuthorityWriterTransaction(() =>
+    continuity.completeRestrictedEnrollmentCase(request),
+  );
   const after = await continuity.authorize(claims);
   assert.equal(after, 'allowed');
   await assert.rejects(
-    continuity.completeRestrictedEnrollmentCase({ ...request, requestId: randomUUID() }),
+    repository.withAuthorityWriterTransaction(() =>
+      continuity.completeRestrictedEnrollmentCase({ ...request, requestId: randomUUID() }),
+    ),
     (error) => error?.statusCode === 409 || error?.code === 'state-transition-invalid',
   );
   return {

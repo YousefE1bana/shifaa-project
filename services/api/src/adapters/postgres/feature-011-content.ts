@@ -1,13 +1,16 @@
 import type { Sql, JSONValue } from 'postgres';
 import { uuid } from '../../modules/feature-011/protection.js';
 import type { ContentActor, ContentRepository } from '../../modules/feature-011/create-release.js';
-import { PostgresFeature011Receipts } from './feature-011-receipts.js';
+import { PostgresFeature011Receipts, type F011WriterAdmission } from './feature-011-receipts.js';
 import type { ContentReadContext } from '../../modules/feature-011/list-clinical-content.js';
 /** Existing narrow projection only; no direct protected table privileges. */
 export class PostgresFeature011Content implements ContentRepository {
   readonly receipts: PostgresFeature011Receipts;
-  constructor(private readonly pool: Sql) {
-    this.receipts = new PostgresFeature011Receipts(pool);
+  constructor(
+    private readonly pool: Sql,
+    writerAdmission?: F011WriterAdmission,
+  ) {
+    this.receipts = new PostgresFeature011Receipts(pool, writerAdmission);
   }
   async read(
     actor: ContentActor,

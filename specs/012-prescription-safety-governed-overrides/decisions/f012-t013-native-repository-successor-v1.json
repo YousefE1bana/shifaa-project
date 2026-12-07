@@ -1,0 +1,27 @@
+{
+  "bindingId": "SHIFAA-F012-T013-NATIVE-REPOSITORY-SUCCESSOR@1.0.0",
+  "version": "1.0.0",
+  "disposition": "PREPARED_FOR_EXACT_APPROVAL",
+  "predecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+  "integrationBase": "72ff98bcdabaef897f5dd557241d5023ac411050",
+  "candidateRevision": "478cf9267536f38ad1026c2db4ef418bc23857ca",
+  "input": {
+    "path": "services/api/src/adapters/postgres/identity-repository.ts",
+    "historical": {
+      "blob": "b35c65349ac98eb6a8f8c1f80b3e7fdcb2a35b64",
+      "sha256": "5ccdc43ab2192748722d3348984eafc44297f2277f31dcf90bfe963dc1196cda"
+    },
+    "active": {
+      "blob": "8ce98ee88b1ad41ab562f48d8244434bd6306887",
+      "sha256": "23e8213f00f0ea6b6df811af689e7e4e8e7e3ff2605ce5018de90dc8d47b6378"
+    },
+    "candidate": {
+      "blob": "5227c59fe1a290986e95ebeb66d91bdad908792a",
+      "sha256": "512f6396b7584b1c1872b1fa53cf5fd79531bf67ae9c6fa6c508bf64c619ae9c"
+    }
+  },
+  "owningIssues": [524],
+  "migrationChanges": ["supabase/migrations/20261112001202_f012_writer_participation.sql"],
+  "clinicalAuthority": false,
+  "lifecycleAuthorization": false
+}

@@ -5,6 +5,8 @@ import type { ConsentRecord, Locale, PersonAggregate } from '@shifaa/core';
 import postgres, { type Sql, type TransactionSql } from 'postgres';
 
 import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
+import { retainSourceWriter } from './feature-012-source-fence.js';
+import { AuthorityWriterTransactions } from './authority-writer-transactions.js';
 import type {
   AuditOutcome,
   IdentityRepository,
@@ -21,7 +23,19 @@ export class PostgresIdentityRepository implements IdentityRepository {
   private readonly sql: Sql;
   private readonly scope = new AsyncLocalStorage<TxState>();
 
-  public constructor(databaseUrl: string) {
+  private readonly authorityWriters: AuthorityWriterTransactions<TransactionSql>;
+
+  public constructor(
+    databaseUrl: string,
+    writerAdmission?: Parameters<typeof retainSourceWriter>[1],
+  ) {
+    this.authorityWriters = new AuthorityWriterTransactions<TransactionSql>(
+      (work) => this.withFreshAuthorityTransaction(work),
+      (sql) => {
+        if (!writerAdmission) throw new Error('F012 writer admission is unavailable');
+        return retainSourceWriter(sql, writerAdmission);
+      },
+    );
     this.sql = postgres(databaseUrl, {
       max: 20,
       idle_timeout: 20,
@@ -87,6 +101,34 @@ export class PostgresIdentityRepository implements IdentityRepository {
     } finally {
       state.active = false;
     }
+  }
+
+  public withAuthorityWriterTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
+    const active = this.scope.getStore();
+    if (active) {
+      this.requireAuthorityWriterTransaction(active.sql);
+      return work(active.sql);
+    }
+    return this.authorityWriters.run(work);
+  }
+
+  public requireAuthorityWriterTransaction(sql: TransactionSql): void {
+    this.authorityWriters.requireRetained(sql);
+  }
+
+  public withAuthorityWriterEffect<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
+    const active = this.scope.getStore();
+    if (!active) return this.withAuthorityWriterTransaction(work);
+    this.requireAuthorityWriterTransaction(active.sql);
+    return work(active.sql);
+  }
+
+  private withFreshAuthorityTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
+    if (this.scope.getStore()) throw new Error('F012 writer admission must start at rank zero');
+    return this.withRawTransaction(async (sql) => {
+      await sql`select set_config('statement_timeout','10000',true),set_config('lock_timeout','5000',true)`;
+      return work(sql);
+    });
   }
 
   public async withSessionAdvisoryLock<T>(lockKey: string, work: () => Promise<T>): Promise<T> {
@@ -291,7 +333,9 @@ export class PostgresIdentityRepository implements IdentityRepository {
     return rows.map((r: any) => this.consentRecord(r));
   }
   public async appendConsent(record: ConsentRecord): Promise<void> {
-    await this.current()`insert into consent.records(id,person_id,purpose_code,purpose_version,decision,capture_channel,notice_version,occurred_at,supersedes_id,version) values(${record.id}::uuid,${record.personId}::uuid,${record.purposeCode},${record.purposeVersion},${record.decision},'patient_app',${record.noticeVersion},${record.occurredAt}::timestamptz,${record.supersedesId ?? null}::uuid,${record.version})`;
+    const sql = this.current();
+    this.requireAuthorityWriterTransaction(sql);
+    await sql`insert into consent.records(id,person_id,purpose_code,purpose_version,decision,capture_channel,notice_version,occurred_at,supersedes_id,version) values(${record.id}::uuid,${record.personId}::uuid,${record.purposeCode},${record.purposeVersion},${record.decision},'patient_app',${record.noticeVersion},${record.occurredAt}::timestamptz,${record.supersedesId ?? null}::uuid,${record.version})`;
   }
   public async consent(consentId: string): Promise<ConsentRecord | undefined> {
     const [row] = await this.current()<
