@@ -49,7 +49,10 @@ import type {
 } from '../../modules/clinic-scheduling/index.js';
 import type { PostgresIdentityRepository } from './identity-repository.js';
 
-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
+type RawTransactionRepository = Pick<
+  PostgresIdentityRepository,
+  'withRawTransaction' | 'withAuthorityWriterTransaction'
+>;
 
 type ClinicSchedulingMutationResponseByOperation = {
   createSchedule: Schedule;

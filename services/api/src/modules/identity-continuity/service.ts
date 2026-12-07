@@ -318,7 +318,9 @@ export class IdentityContinuityService implements IdentityContinuityServicePort 
   private enrollmentDenied(reason: 'unavailable' | 'expired' | 'changed' | 'session'): never {
     if (reason === 'expired')
       throw new ApiPolicyError(
-        'factor-enrollment-pending', 410, 'The setup window expired. Start a new setup.',
+        'factor-enrollment-pending',
+        410,
+        'The setup window expired. Start a new setup.',
       );
     if (reason === 'session')
       throw new ApiPolicyError('session-revoked', 401, 'The session is not current.');
@@ -335,48 +337,65 @@ export class IdentityContinuityService implements IdentityContinuityServicePort 
     const accessToken = context.accessToken!;
     const { auth, repository, now } = this.dependencies;
     const claims = await auth.verifyAccessToken(accessToken);
-    if (!claims || now().getTime() >= claims.expiresAt * 1_000)
-      this.enrollmentDenied('session');
+    if (!claims || now().getTime() >= claims.expiresAt * 1_000) this.enrollmentDenied('session');
     const markerKey = this.pendingMarkerKey(claims.subjectId);
     return repository.withSerializedFactorState(claims.subjectId, () =>
-      prepareEnrollment<FactorResult>({
-        load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
-        now: () => now().getTime(),
-        deny: (reason) => this.enrollmentDenied(reason),
-        save: (marker) => repository.savePendingEnrollmentMarker({
-          markerKey,
-          enrollmentId: marker.enrollmentId,
-          expiresAt: new Date(marker.expiresAtMs).toISOString(),
-          ...(marker.prepared ? { prepared: marker.prepared } : {}),
-        }),
-        verify: async () => {
-          if (!await repository.isNativeSessionCurrent(claims.sessionId, claims.subjectId, claims.aal))
-            this.enrollmentDenied('session');
-          const restriction = await repository.restrictionForSession(claims.sessionId, claims.subjectId);
-          if (restriction === 'recovery_expired') this.enrollmentDenied('session');
-          const personId = await this.requirePersonForActor(claims);
-          const verification = await auth.verifyTotp(accessToken, body.enrollmentId, body.code);
-          const elevated = await auth.verifyAccessToken(verification.session.accessToken);
-          if (
-            !elevated || elevated.subjectId !== claims.subjectId ||
-            elevated.sessionId !== claims.sessionId || elevated.aal !== 2 ||
-            verification.session.sessionId !== claims.sessionId ||
-            verification.session.assurance !== 'aal2' || verification.factor.id !== body.enrollmentId
-          ) this.enrollmentDenied('session');
-          return {
-            subjectId: claims.subjectId,
-            personId,
-            sessionId: claims.sessionId,
-            restriction,
-            tokenExpiresAt: elevated.expiresAt,
-            result: {
-              factor: verification.factor,
-              assurance: 'aal2',
-              session: { ...verification.session, restriction: null },
-            },
-          };
+      prepareEnrollment<FactorResult>(
+        {
+          load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
+          now: () => now().getTime(),
+          deny: (reason) => this.enrollmentDenied(reason),
+          save: (marker) =>
+            repository.savePendingEnrollmentMarker({
+              markerKey,
+              enrollmentId: marker.enrollmentId,
+              expiresAt: new Date(marker.expiresAtMs).toISOString(),
+              ...(marker.prepared ? { prepared: marker.prepared } : {}),
+            }),
+          verify: async () => {
+            if (
+              !(await repository.isNativeSessionCurrent(
+                claims.sessionId,
+                claims.subjectId,
+                claims.aal,
+              ))
+            )
+              this.enrollmentDenied('session');
+            const restriction = await repository.restrictionForSession(
+              claims.sessionId,
+              claims.subjectId,
+            );
+            if (restriction === 'recovery_expired') this.enrollmentDenied('session');
+            const personId = await this.requirePersonForActor(claims);
+            const verification = await auth.verifyTotp(accessToken, body.enrollmentId, body.code);
+            const elevated = await auth.verifyAccessToken(verification.session.accessToken);
+            if (
+              !elevated ||
+              elevated.subjectId !== claims.subjectId ||
+              elevated.sessionId !== claims.sessionId ||
+              elevated.aal !== 2 ||
+              verification.session.sessionId !== claims.sessionId ||
+              verification.session.assurance !== 'aal2' ||
+              verification.factor.id !== body.enrollmentId
+            )
+              this.enrollmentDenied('session');
+            return {
+              subjectId: claims.subjectId,
+              personId,
+              sessionId: claims.sessionId,
+              restriction,
+              tokenExpiresAt: elevated.expiresAt,
+              result: {
+                factor: verification.factor,
+                assurance: 'aal2',
+                session: { ...verification.session, restriction: null },
+              },
+            };
+          },
         },
-      }, body.enrollmentId, requestBinding),
+        body.enrollmentId,
+        requestBinding,
+      ),
     );
   }
 
@@ -389,40 +408,52 @@ export class IdentityContinuityService implements IdentityContinuityServicePort 
     const { repository, now } = this.dependencies;
     const markerKey = this.pendingMarkerKey(prepared.subjectId);
     return repository.withGuardedEnrollmentCompletion(prepared.subjectId, () =>
-      commitEnrollment({
-        load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
-        now: () => now().getTime(),
-        deny: (reason) => this.enrollmentDenied(reason),
-        current: async (bound) =>
-          await repository.isNativeSessionCurrent(bound.sessionId, bound.subjectId, 2) &&
-          await repository.resolveSubjectPerson(bound.subjectId) === bound.personId &&
-          await repository.restrictionForSession(bound.sessionId, bound.subjectId) === bound.restriction,
-        apply: async (bound) => {
-          const occurredAt = now().toISOString();
-          if (bound.restriction === 'mfa_enrollment_only') {
-            await repository.completeRestrictedEnrollmentCase({
-              sessionId: bound.sessionId, subjectId: bound.subjectId,
-              requestId: context.requestId, occurredAt,
-            });
-          }
-          await repository.consumePendingEnrollmentMarker({ markerKey });
-          await repository.appendFactorChangedEvidence({
-            event: {
-              aggregateId: bound.result.factor.id,
-              aggregateVersion: 1,
-              eventType: 'identity.factor.changed',
-              payload: {
-                recipientPersonId: bound.personId, support_action: 'verified', action_time: occurredAt,
+      commitEnrollment(
+        {
+          load: () => repository.findPendingEnrollmentMarker({ markerKey, liveOnly: false }),
+          now: () => now().getTime(),
+          deny: (reason) => this.enrollmentDenied(reason),
+          current: async (bound) =>
+            (await repository.isNativeSessionCurrent(bound.sessionId, bound.subjectId, 2)) &&
+            (await repository.resolveSubjectPerson(bound.subjectId)) === bound.personId &&
+            (await repository.restrictionForSession(bound.sessionId, bound.subjectId)) ===
+              bound.restriction,
+          apply: async (bound) => {
+            const occurredAt = now().toISOString();
+            if (bound.restriction === 'mfa_enrollment_only') {
+              await repository.completeRestrictedEnrollmentCase({
+                sessionId: bound.sessionId,
+                subjectId: bound.subjectId,
+                requestId: context.requestId,
+                occurredAt,
+              });
+            }
+            await repository.consumePendingEnrollmentMarker({ markerKey });
+            await repository.appendFactorChangedEvidence({
+              event: {
+                aggregateId: bound.result.factor.id,
+                aggregateVersion: 1,
+                eventType: 'identity.factor.changed',
+                payload: {
+                  recipientPersonId: bound.personId,
+                  support_action: 'verified',
+                  action_time: occurredAt,
+                },
               },
-            },
-            audit: {
-              actorPersonId: bound.personId, requestId: context.requestId,
-              action: 'identity.factor.verified', outcome: 'succeeded', occurredAt,
-              metadata: { aal: 'aal2' },
-            },
-          });
+              audit: {
+                actorPersonId: bound.personId,
+                requestId: context.requestId,
+                action: 'identity.factor.verified',
+                outcome: 'succeeded',
+                occurredAt,
+                metadata: { aal: 'aal2' },
+              },
+            });
+          },
         },
-      }, prepared, requestBinding),
+        prepared,
+        requestBinding,
+      ),
     );
   }
 

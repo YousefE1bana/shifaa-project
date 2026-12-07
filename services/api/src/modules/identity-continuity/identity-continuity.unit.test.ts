@@ -231,10 +231,7 @@ class FakeRepository implements ContinuityRepository {
     authorizedPurpose?: 'guardianship_review';
     factorAmrAt?: string;
   }> = [];
-  public markers = new Map<
-    string,
-    PendingEnrollmentMarker & { savedAt: number }
-  >();
+  public markers = new Map<string, PendingEnrollmentMarker & { savedAt: number }>();
   public failAuditOnce = false;
   public failFactorEvidenceOnce = false;
   public isNativeSessionCurrent(
@@ -251,7 +248,10 @@ class FakeRepository implements ContinuityRepository {
     return work();
   }
 
-  public withGuardedEnrollmentCompletion<T>(_subjectId: string, work: () => Promise<T>): Promise<T> {
+  public withGuardedEnrollmentCompletion<T>(
+    _subjectId: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
     return work();
   }
 

@@ -25,7 +25,10 @@ import type {
 import type { Feature010EncounterActor } from '../../modules/feature-010/encounters.js';
 import type { PostgresIdentityRepository } from './identity-repository.js';
 
-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
+type RawTransactionRepository = Pick<
+  PostgresIdentityRepository,
+  'withRawTransaction' | 'withAuthorityWriterTransaction'
+>;
 type ReferralRole = 'PAT' | 'GUA' | 'DEL' | 'CLN';
 
 interface ReferralCursor {

@@ -1600,11 +1600,7 @@ function seedWriterAdmission(db) {
   sql(
     db,
     `INSERT INTO platform.f012_source_admission
-    VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}');
-     INSERT INTO clinical.safety_source_generations
-       (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
-     VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1)
-     ON CONFLICT DO NOTHING;`,
+    VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}');`,
   );
 }
 
@@ -2110,6 +2106,15 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
 
   if (focusedWriters) {
     seedWriterAdmission(db);
+    if (results.compositionSql) {
+      sql(
+        db,
+        `INSERT INTO clinical.safety_source_generations
+           (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+         VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1)
+         ON CONFLICT DO NOTHING;`,
+      );
+    }
     results[focusedWriters] = [];
     await runContextWriterOrder(db, results[focusedWriters], focusedWriters, {
       admission,

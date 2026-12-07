@@ -406,8 +406,13 @@ export async function registerIdentityOnboardingRoutes(
     async (request, reply) => {
       const actor = await actorFor(request, deps.service);
       return executeMutation(
-        request, reply, deps, actor.principal, 201,
-        () => deps.service.recordConsent(actor, request.body as ConsentInput, request.id), true,
+        request,
+        reply,
+        deps,
+        actor.principal,
+        201,
+        () => deps.service.recordConsent(actor, request.body as ConsentInput, request.id),
+        true,
       );
     },
   );
@@ -416,8 +421,13 @@ export async function registerIdentityOnboardingRoutes(
     const actor = await actorFor(request, deps.service);
     const { consentId } = request.params as { consentId: string };
     return executeMutation(
-      request, reply, deps, actor.principal, 200,
-      () => deps.service.withdrawConsent(actor, consentId, parseIfMatch(request), request.id), true,
+      request,
+      reply,
+      deps,
+      actor.principal,
+      200,
+      () => deps.service.withdrawConsent(actor, consentId, parseIfMatch(request), request.id),
+      true,
     );
   });
 

@@ -6,7 +6,10 @@ import type { ContentReadContext } from '../../modules/feature-011/list-clinical
 /** Existing narrow projection only; no direct protected table privileges. */
 export class PostgresFeature011Content implements ContentRepository {
   readonly receipts: PostgresFeature011Receipts;
-  constructor(private readonly pool: Sql, writerAdmission?: F011WriterAdmission) {
+  constructor(
+    private readonly pool: Sql,
+    writerAdmission?: F011WriterAdmission,
+  ) {
     this.receipts = new PostgresFeature011Receipts(pool, writerAdmission);
   }
   async read(

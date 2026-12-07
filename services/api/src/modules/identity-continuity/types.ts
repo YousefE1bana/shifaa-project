@@ -37,7 +37,6 @@ export interface NativeAuthorityBinding {
 export type ContinuityRestriction = 'mfa_enrollment_only' | 'recovery_expired' | null;
 export type PreparedMfaEnrollment = PreparedEnrollment<FactorResult>;
 
-
 export const guardianshipReviewPurpose = 'guardianship_review' as const;
 
 export interface ContinuityRequestContext {

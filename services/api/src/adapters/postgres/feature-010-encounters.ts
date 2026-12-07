@@ -23,7 +23,10 @@ import type {
 import type { PostgresIdentityRepository } from './identity-repository.js';
 import type { PostgresFeature010NotesRepository } from './feature-010-notes.js';
 
-type RawTransactionRepository = Pick<PostgresIdentityRepository, 'withRawTransaction' | 'withAuthorityWriterTransaction'>;
+type RawTransactionRepository = Pick<
+  PostgresIdentityRepository,
+  'withRawTransaction' | 'withAuthorityWriterTransaction'
+>;
 
 function parseProjection(raw: unknown): EncounterProjection {
   let value = raw;
