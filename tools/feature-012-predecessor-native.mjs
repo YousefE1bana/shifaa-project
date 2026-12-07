@@ -87,6 +87,7 @@ try {
     'membership-scope-api': () => membershipScope(JSON.parse(fixtureInput)),
     'membership-invite-api': () => membershipInviteApi(JSON.parse(fixtureInput)),
     'workforce-authority-order-api': () => verifyWorkforceAuthorityOrder(JSON.parse(fixtureInput)),
+    'workforce-legacy-drain-api': () => workforceLegacyDrainApi(JSON.parse(fixtureInput)),
     'workforce-eligibility-api': () => verifyWorkforceEligibility(JSON.parse(fixtureInput)),
     'facility-scope-api': () => facilityScope(JSON.parse(fixtureInput)),
     'professional-review-api': () =>
@@ -812,6 +813,32 @@ async function verifyLegacyWorkforceReceipt({ person, key, route, legacyBody, re
   assert.equal(denied.body.id, undefined);
   assert.deepEqual(await read(), before);
   return { status: denied.result.status, code: denied.result.code, slotUnchanged: true };
+}
+
+async function workforceLegacyDrainApi({ facility, owner, invitee, licence }) {
+  checkpoint = 'corrected workforce cycle after predecessor drain';
+  const inviteUrl = '/v1/facilities/' + facility + '/memberships';
+  const invite = await workforcePost(
+    inviteUrl,
+    owner,
+    workforceInviteInput(invitee, licence),
+    randomUUID(),
+  );
+  assert.equal(invite.result.status, 201, 'Corrected invite after drain failed');
+  const acceptUrl =
+    '/v1/facility-membership-invites/' + encodeURIComponent(invite.body.invite_token) + '/accept';
+  const acceptKey = randomUUID();
+  const accepted = await workforcePost(acceptUrl, invitee, {}, acceptKey);
+  assert.equal(accepted.result.status, 200, 'Corrected acceptance after drain failed');
+  const replay = await workforcePost(acceptUrl, invitee, {}, acceptKey);
+  assert.equal(replay.result.status, 200, 'Corrected replay after drain failed');
+  assert.deepEqual(replay.body, accepted.body);
+  return {
+    invite: invite.result,
+    accept: { ...accepted.result, body: accepted.body },
+    replay: { ...replay.result, body: replay.body },
+    id: invite.body.id,
+  };
 }
 
 async function professionalOmittedSpecialty() {

@@ -3488,12 +3488,12 @@ function sourceFence(db, red, upgrade) {
   }
 }
 
-function stageCoreApi(probe, workspaces, sources) {
+function stageCoreApi(probe, workspaces, sources, base = receipt.base) {
   const paths = [
     ...sources,
     ...workspaces.flatMap((workspace) => [workspace + '/package.json', workspace + '/src']),
   ];
-  const entries = git(root, ['ls-tree', '-rz', receipt.base, '--', ...paths])
+  const entries = git(root, ['ls-tree', '-rz', base, '--', ...paths])
     .toString()
     .split('\0')
     .filter(Boolean);
@@ -3504,7 +3504,7 @@ function stageCoreApi(probe, workspaces, sources) {
     assert.ok(path && !excluded(path), 'Unexpected Core API source path');
     safeSource(root, path);
   }
-  const archive = git(root, ['archive', '--format=tar', receipt.base, '--', ...paths]);
+  const archive = git(root, ['archive', '--format=tar', base, '--', ...paths]);
   assert.ok(archive.length < 16 * 1024 * 1024, 'Core API source exceeds disposable budget');
   const target = '/tmp/f012-core-api';
   exec(probe, ['mkdir', target]);
@@ -3630,7 +3630,7 @@ function preparePredecessorActors(db, report, fixtures, actors) {
   sql(db, `ALTER ROLE shifaa_api PASSWORD '${coreApiPassword}';`);
 }
 
-function stageLinkedCoreApi(resource, entries, extraWorkspaces = []) {
+function stageLinkedCoreApi(resource, entries, extraWorkspaces = [], base) {
   const target = '/tmp/f012-core-api';
   const workspaces = [
     'services/api',
@@ -3640,10 +3640,12 @@ function stageLinkedCoreApi(resource, entries, extraWorkspaces = []) {
     'packages/observability',
     ...extraWorkspaces,
   ];
-  const sha256 = stageCoreApi(resource, workspaces, [
-    'tools/feature-012-probe-workspaces.mjs',
-    ...entries,
-  ]);
+  const sha256 = stageCoreApi(
+    resource,
+    workspaces,
+    ['tools/feature-012-probe-workspaces.mjs', ...entries],
+    base,
+  );
   exec(resource, [
     'node',
     '--input-type=module',
@@ -3934,6 +3936,13 @@ function runPredecessorNative(db, auth, probe, fixtures, mode, gateway, mail) {
       invoke,
       read,
       mode === 'f003-workforce-correction-candidate',
+      mode === 'f003-workforce-correction-candidate'
+        ? {
+            predecessorBase: 'ed1b5707b3a71d207e369b2ff9f2e1bf5b08cdac',
+            restage: (base) =>
+              stageLinkedCoreApi(probe, entries, worker ? ['services/worker'] : [], base),
+          }
+        : undefined,
     );
     return;
   }
@@ -4407,7 +4416,7 @@ function installWorkforceCorrection(db, report) {
   assert.equal(status.exit, 0, 'The disposable candidate migration failed');
 }
 
-function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyReplay) {
+function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyReplay, liveDrain) {
   const facility = 'f0110000-0000-4000-8200-000000000001';
   const owner = 'f0110000-0000-4000-8000-000000000004';
   const invitee = 'f0110000-0000-4000-8000-000000000003';
@@ -4590,6 +4599,13 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
       { facility, owner, invitee, licence },
       true,
     );
+    report.membershipInvite.liveDrain = verifyWorkforceLiveDrain(
+      db,
+      invoke,
+      read,
+      { facility, owner, invitee, licence },
+      liveDrain,
+    );
   }
   assert.deepEqual(after.membership, [
     {
@@ -4604,6 +4620,68 @@ function verifyPredecessorMembershipInvite(report, db, invoke, read, verifyRepla
   assert.equal(after.audit - before.audit, 2);
   assert.equal(after.outbox - before.outbox, 2);
   assert.equal(after.idempotency - before.idempotency, verifyReplay ? 4 : 2);
+}
+
+function verifyWorkforceLiveDrain(
+  db,
+  invoke,
+  read,
+  { facility, owner, invitee, licence },
+  liveDrain,
+) {
+  // Live mixed-version transition: the predecessor revision completes an
+  // invite+accept cycle (creating legacy body-only receipts), its step
+  // process exits with no idle-in-transaction API backend (drained), the
+  // corrected archive is restaged, and a corrected cycle completes exactly
+  // once without altering the legacy receipts.
+  assert.ok(liveDrain, 'Live-drain context is required for the workforce candidate');
+  const routes =
+    "route_template IN ('/v1/facilities/:facilityId/memberships'," +
+    "'/v1/facility-membership-invites/:token/accept')";
+  const legacySnapshot = `SELECT json_build_object(
+    'legacyCount',(SELECT count(*) FROM platform.idempotency_records
+      WHERE ${routes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'),
+    'legacyHashes',(SELECT string_agg(request_hash, ',' ORDER BY request_hash)
+      FROM platform.idempotency_records
+      WHERE ${routes} AND response_body->>'encoding' IS DISTINCT FROM 'aes-256-gcm-v1'));`;
+  const before = read(legacySnapshot);
+  liveDrain.restage(liveDrain.predecessorBase);
+  const legacy = invoke('membership-invite-api', { facility, owner, invitee, licence });
+  assert.equal(legacy.invite.status, 201, 'Predecessor invite did not complete');
+  assert.equal(legacy.accept.status, 200, 'Predecessor acceptance did not complete');
+  const drained = read(`SELECT json_build_object(
+    'idleInTransaction',(SELECT count(*) FROM pg_stat_activity
+      WHERE usename = 'shifaa_api' AND state = 'idle in transaction'));`);
+  assert.equal(drained.idleInTransaction, 0, 'Predecessor API transactions did not drain');
+  const afterLegacy = read(legacySnapshot);
+  assert.ok(
+    afterLegacy.legacyCount > before.legacyCount,
+    'Predecessor revision did not create legacy receipts',
+  );
+  liveDrain.restage(receipt.base);
+  const corrected = invoke('workforce-legacy-drain-api', { facility, owner, invitee, licence });
+  assert.equal(corrected.invite.status, 201, 'Corrected invite after drain did not complete');
+  assert.equal(corrected.accept.status, 200, 'Corrected acceptance after drain did not complete');
+  assert.equal(corrected.replay.status, 200, 'Corrected replay after drain did not complete');
+  assert.deepEqual(corrected.replay.body, corrected.accept.body);
+  const afterCorrected = read(legacySnapshot);
+  assert.equal(afterCorrected.legacyCount, afterLegacy.legacyCount);
+  assert.equal(afterCorrected.legacyHashes, afterLegacy.legacyHashes);
+  return {
+    predecessorBase: liveDrain.predecessorBase,
+    correctedBase: receipt.base,
+    legacy: { invite: legacy.invite, accept: legacy.accept, id: legacy.id },
+    drainedIdleInTransaction: drained.idleInTransaction,
+    legacyReceiptsBefore: before,
+    legacyReceiptsAfterLegacy: afterLegacy,
+    legacyReceiptsAfterCorrected: afterCorrected,
+    corrected: {
+      invite: corrected.invite,
+      accept: corrected.accept,
+      replay: corrected.replay,
+      id: corrected.id,
+    },
+  };
 }
 
 function cloneWorkforceFacility(db, facility) {
