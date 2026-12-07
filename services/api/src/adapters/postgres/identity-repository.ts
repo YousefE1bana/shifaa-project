@@ -104,6 +104,11 @@ export class PostgresIdentityRepository implements IdentityRepository {
   }
 
   public withAuthorityWriterTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
+    const active = this.scope.getStore();
+    if (active) {
+      this.requireAuthorityWriterTransaction(active.sql);
+      return work(active.sql);
+    }
     return this.authorityWriters.run(work);
   }
 
