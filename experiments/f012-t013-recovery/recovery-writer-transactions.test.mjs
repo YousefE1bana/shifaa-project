@@ -226,7 +226,15 @@ test('registration requires an existing exclusive fence before the unchanged ide
     block(candidate),
     /BEGIN\n  PERFORM platform\.f012_require_online_writer_admission_v1\(\);\n  INSERT INTO identity\.people/,
   );
-  assert.equal(block(candidate).replace(guard, ''), block(previous));
+  const generationProvision = `
+  INSERT INTO clinical.safety_source_generations
+    (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+  SELECT d.deployment_id, d.admission_epoch, 'f011_allergy', v_patient_id::text, '1', 1
+  FROM platform.f012_source_admission AS d
+  ON CONFLICT (deployment_id, admission_epoch, producer_key, scope_key, contract_version)
+  DO NOTHING;
+`;
+  assert.equal(block(candidate).replace(guard, '').replace(generationProvision, ''), block(previous));
   assert.match(candidate, /session_user <> 'shifaa_api'/);
   assert.match(candidate, /f012_require_retained_admission_v1\(deployment, epoch, true\)/);
   assert.doesNotMatch(candidate, /FOR UPDATE|f012_(?:read|advance)_generation_v1/);
