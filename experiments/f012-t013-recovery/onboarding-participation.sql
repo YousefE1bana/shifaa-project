@@ -60,6 +60,13 @@ BEGIN
   ON CONFLICT ON CONSTRAINT patients_person_id_key DO UPDATE SET person_id = EXCLUDED.person_id
   RETURNING id INTO v_patient_id;
 
+  INSERT INTO clinical.safety_source_generations
+    (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+  SELECT d.deployment_id, d.admission_epoch, 'f011_allergy', v_patient_id::text, '1', 1
+  FROM platform.f012_source_admission AS d
+  ON CONFLICT (deployment_id, admission_epoch, producer_key, scope_key, contract_version)
+  DO NOTHING;
+
   INSERT INTO identity.care_relationships(subject_patient_id, actor_person_id, relationship_type)
   VALUES (v_patient_id, v_person_id, 'self')
   ON CONFLICT (subject_patient_id) WHERE relationship_type = 'self' AND status = 'active'
