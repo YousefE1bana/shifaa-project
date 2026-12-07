@@ -47,6 +47,12 @@ const config = loadConfig({
         FEATURE_011_KILL_SWITCH: 'false',
       }
     : {}),
+  ...(process.env.F012_WRITER_DEPLOYMENT_ID
+    ? {
+        F012_WRITER_DEPLOYMENT_ID: process.env.F012_WRITER_DEPLOYMENT_ID,
+        F012_WRITER_ADMISSION_EPOCH: process.env.F012_WRITER_ADMISSION_EPOCH,
+      }
+    : {}),
 });
 const allergyModule = allergy ? await import('./feature-012-predecessor-allergy.mjs') : null;
 const allergyInput = allergy ? JSON.parse(fixtureInput) : null;
