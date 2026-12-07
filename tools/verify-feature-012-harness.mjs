@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { publicationScenario } from './feature-012-publication-scenario.mjs';
 import {
   dependencyInputs,
@@ -2025,6 +2026,26 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
       ...observedSql(db, migration),
     };
     assert.equal(results.migration.exit, 0, writerMigration);
+  }
+
+  const t013Builder = resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs');
+  if (existsSync(t013Builder)) {
+    const { buildOnlineWriterSql } = await import(pathToFileURL(t013Builder).href);
+    const onboardingSql = readFileSync(
+      safeSource(root, 'experiments/f012-t013-recovery/onboarding-participation.sql'),
+    );
+    const compositionSql = [
+      { name: 'onboarding-participation', result: observedSql(db, onboardingSql) },
+      { name: 'online-writers', result: observedSql(db, buildOnlineWriterSql()) },
+    ];
+    results.compositionSql = compositionSql.map(({ name, result }) => ({
+      name,
+      exit: result.exit,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    }));
+    for (const { name, result } of compositionSql)
+      assert.equal(result.exit, 0, name + ': ' + result.stderr);
   }
 
   captureWriterCatalog(db);
