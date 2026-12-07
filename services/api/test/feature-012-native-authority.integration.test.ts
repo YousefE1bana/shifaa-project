@@ -202,8 +202,14 @@ describe.skipIf(!process.env['SHIFAA_F012_NATIVE_PROOF'])(
           audience: 'authenticated',
         });
         const apiUrl = 'postgresql://shifaa_api:synthetic_api_only@127.0.0.1:54322/postgres';
-        const repo = new PostgresIdentityRepository(apiUrl);
-        const otherRepo = new PostgresIdentityRepository(apiUrl);
+        const repo = new PostgresIdentityRepository(apiUrl, {
+          deploymentId: status.deploymentId,
+          admissionEpoch: status.admissionEpoch,
+        });
+        const otherRepo = new PostgresIdentityRepository(apiUrl, {
+          deploymentId: status.deploymentId,
+          admissionEpoch: status.admissionEpoch,
+        });
         const admin = postgres(status.DB_URL, { max: 1, onnotice: () => undefined });
         const continuity = new PostgresIdentityContinuityService(repo, Buffer.alloc(32), 'ci');
         try {
