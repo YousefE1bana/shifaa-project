@@ -5676,6 +5676,7 @@ async function runRoster(db, probe) {
     ...observedSql(db, bytes),
   };
   assert.equal(roster.preflight.exit, 0, 'T014 roster SQL preflight');
+  stage = 'T015 synthetic admission and generation seed';
   const deployment = writerFixtureDeployment;
   const epoch = writerFixtureEpoch;
   seedWriterAdmission(db);
@@ -5686,6 +5687,7 @@ async function runRoster(db, probe) {
       (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
     VALUES ('${deployment}', '${epoch}', 'f012_reviewer_roster', 'deployment', '1', 1);`,
   );
+  stage = 'T015 committed roster fixture staging';
   roster.sourceSha256 = stageLinkedCoreApi(
     probe,
     ['tools/feature-012-roster-installed.test.mjs', 'tools/provision-feature-012-roster.mjs'],
@@ -5693,16 +5695,40 @@ async function runRoster(db, probe) {
   );
   const target = '/tmp/f012-core-api';
   exec(probe, ['ln', '-s', '/opt/deps/node_modules', target + '/node_modules']);
+  stage = 'T015 installed roster cases';
   const runCases = `
     import { spawnSync } from 'node:child_process';
+    import { existsSync, readFileSync } from 'node:fs';
     const env = { ...process.env, F012_ROSTER_SYSTEM: process.argv[1] };
+    const output = '/tmp/roster-vitest.json';
     const run = spawnSync(process.execPath, [
       '/opt/deps/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1',
-      '--reporter=verbose', 'tools/feature-012-roster-installed.test.mjs',
-    ], { cwd: '/tmp/f012-core-api', env, stdio: 'inherit' });
-    process.exitCode = run.status ?? 1;
+      '--reporter=json', '--outputFile=' + output, 'tools/feature-012-roster-installed.test.mjs',
+    ], { cwd: '/tmp/f012-core-api', env, encoding: 'utf8' });
+    const report = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : {};
+    console.log(JSON.stringify({ exit: run.status ?? 1, report, stdout: run.stdout, stderr: run.stderr }));
   `;
-  roster.cases = exec(probe, ['node', '--input-type=module', '-e', runCases, db.system]);
+  const result = JSON.parse(
+    exec(probe, ['node', '--input-type=module', '-e', runCases, db.system]),
+  );
+  roster.caseDiagnostics = result;
+  roster.cases = {
+    exit: result.exit,
+    passed: result.report.numPassedTests ?? 0,
+    failed: result.report.numFailedTests ?? 0,
+    skipped: (result.report.numPendingTests ?? 0) + (result.report.numTodoTests ?? 0),
+    suiteErrors: (result.report.testResults ?? []).filter(
+      (suite) => suite.status === 'failed' && suite.assertionResults.length === 0,
+    ).length,
+    failedCasePositions: (result.report.testResults ?? []).flatMap((suite) =>
+      suite.assertionResults.flatMap((test, position) =>
+        test.status === 'failed' ? [position + 1] : [],
+      ),
+    ),
+  };
+  assert.equal(roster.cases.exit, 0);
+  assert.equal(roster.cases.passed, 21, 'T014 authored and supplementary installed cases');
+  assert.equal(roster.cases.skipped, 0);
 }
 
 async function admit() {

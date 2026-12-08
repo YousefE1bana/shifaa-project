@@ -68,8 +68,7 @@ jobs:
             preservation: r.preservation?.matches,
             migrations: r.roster?.migrations.map(({ path, sha256, exit }) => ({ path, sha256, exit })),
             sqlPreflight: r.roster?.preflight?.exit,
-            cases: r.roster?.cases?.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/)
-              .filter((line) => /^\s*(Test Files|Tests)\s/.test(line)).map((line) => line.trim()),
+            cases: r.roster?.cases,
           }, null, 2));
           NODE
           cat .tmp/f012-candidate-evidence/roster-summary.json
