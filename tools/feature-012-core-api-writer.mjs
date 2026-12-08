@@ -9,7 +9,8 @@ import { linkProbeWorkspaces } from './feature-012-probe-workspaces.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 assert.equal(root, '/tmp/f012-core-api');
-const [subject, signingProfile, ...workspaces] = process.argv.slice(2);
+const [subject, signingProfile, deploymentId, admissionEpoch, ...workspaces] =
+  process.argv.slice(2);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 assert.match(subject, uuid);
 const authenticated = signingProfile !== 'local-fixture';
@@ -31,6 +32,9 @@ const config = loadConfig({
   AUTH_ADAPTER: authenticated ? 'supabase' : 'local',
   REPOSITORY_ADAPTER: 'postgres',
   DATABASE_URL: `postgresql://shifaa_api:${password}@db:5432/postgres`,
+  ...(deploymentId || admissionEpoch
+    ? { F012_WRITER_DEPLOYMENT_ID: deploymentId, F012_WRITER_ADMISSION_EPOCH: admissionEpoch }
+    : {}),
   ...(authenticated
     ? {
         SUPABASE_URL: issuer,

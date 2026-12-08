@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import postgres, { type TransactionSql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createPostgresFeature012Coordinator } from '../src/adapters/postgres/feature-012-receipts.js';
+import { readCurrentReviewerDesignation } from '../src/adapters/postgres/feature-012-roster.js';
 import { PostgresIdempotencyStore } from '../src/adapters/postgres/idempotency-store.js';
 import { PostgresIdentityContinuityService } from '../src/adapters/postgres/identity-continuity-service.js';
 import { PostgresIdentityRepository } from '../src/adapters/postgres/identity-repository.js';
@@ -64,7 +66,7 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
       database: 'postgres',
       username: 'supabase_admin',
       password: required('F012_COORDINATOR_OWNER'),
-      max: 1,
+      max: 2,
       connect_timeout: 5,
     });
     const [database] = await owner<{ system: string }[]>`
@@ -127,14 +129,19 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
     await Promise.all([owner?.end(), repository?.close()]);
   });
 
-  function context(fixture: Fixture, action = 'syntheticMutation', personId = fixture.person) {
+  function context(
+    fixture: Fixture,
+    action = 'syntheticMutation',
+    personId = fixture.person,
+    epoch = admissionEpoch,
+  ) {
     return verifyNativeAuthorityContext(
       auth,
       fixture.token,
       {
         personId,
         deploymentId,
-        admissionEpoch,
+        admissionEpoch: epoch,
         instanceId: fixture.instance,
         facilityId,
         caseId,
@@ -568,6 +575,216 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
     expect(test.trail).toEqual([]);
     expect(await test.inspect()).toEqual(none);
   });
+
+  if (process.env['F012_RUN_FOUNDATION_CHECKPOINT'] === '1') {
+    async function blockedSession(blocker: number, waiter?: number) {
+      const deadline = performance.now() + 1_500;
+      while (performance.now() < deadline) {
+        const [observed] = await owner<{ pid: number; xid: string; wait: string }[]>`
+          select pid, backend_xid::text as xid, wait_event_type as wait
+          from pg_stat_activity
+          where ${blocker} = any(pg_blocking_pids(pid))
+            and (${waiter ?? null}::int is null or pid = ${waiter ?? null}::int)
+            and wait_event_type = 'Lock'`;
+        if (observed) return observed;
+        await delay(20);
+      }
+      throw new Error('Expected PostgreSQL lock wait was not observed');
+    }
+
+    it('denies a verified native actor configured for an unadmitted epoch', async () => {
+      const test = await attempt();
+      const stale = await context(participants[0]!, undefined, undefined, randomUUID());
+      await expect(coordinator.execute({ ...test.mutation, context: stale })).rejects.toMatchObject(
+        { status: 403 },
+      );
+      expect(test.trail).toEqual([]);
+      expect(await test.inspect()).toEqual(none);
+    });
+
+    it('denies an unadmitted source without creating effects or a receipt', async () => {
+      const test = await attempt();
+      const before = await generation();
+      await expect(
+        coordinator.execute({
+          ...test.mutation,
+          sources: [
+            ...test.mutation.sources,
+            { producer: 'f012_projection_policy', scope: 'deployment' },
+          ],
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(test.trail).toEqual([]);
+      expect(await test.inspect()).toEqual(none);
+      expect(await generation()).toBe(before);
+    });
+
+    it('retries the original key in a fresh transaction after an actual inverse native lock deadlock', async () => {
+      const fixture = participants[0]!;
+      const test = await attempt(fixture);
+      const before = await generation();
+      const ready = Promise.withResolvers<number>();
+      const continueWriter = Promise.withResolvers<void>();
+      const nativeWriter = owner.begin(async (tx) => {
+        await tx`set local statement_timeout = '4500ms'`;
+        await tx`set local deadlock_timeout = '4s'`;
+        await tx`select id from auth.sessions where id = ${fixture.session}::uuid for update`;
+        const [row] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+        ready.resolve(row!.pid);
+        await continueWriter.promise;
+        await tx`select id from auth.users where id = ${fixture.subject}::uuid for update`;
+      });
+
+      const transact = repository.withRawTransaction.bind(repository);
+      let abort = '';
+      const first = vi
+        .spyOn(repository, 'withRawTransaction')
+        .mockImplementationOnce(async (work) => {
+          try {
+            return await transact(work);
+          } catch (error) {
+            if (error instanceof postgres.PostgresError) abort = error.code;
+            expect(await test.inspect()).toEqual(none);
+            expect(await generation()).toBe(before);
+            throw error;
+          }
+        });
+
+      let retry: ReturnType<Coordinator['execute']> | undefined;
+      try {
+        const holder = await Promise.race([ready.promise, nativeWriter.then(() => 0)]);
+        expect(holder).toBeGreaterThan(0);
+        retry = coordinator.execute(test.mutation);
+        void retry.catch(() => {});
+        const wait = await blockedSession(holder);
+        expect(wait.pid).not.toBe(holder);
+        continueWriter.resolve();
+        await nativeWriter;
+        const committedReceipt = await retry;
+        expect(abort).toBe('40P01');
+        expect(wait.xid).toMatch(/^\d+$/);
+        expect(new Set(test.transactions).size).toBe(1);
+        const finalXid = test.transactions[0]!.split('/')[1];
+        expect(finalXid).not.toBe(wait.xid);
+        expect(await coordinator.reconcile(test.mutation)).toEqual(committedReceipt);
+        expect(await test.inspect()).toEqual(committed);
+        expect(await generation()).toBe(before + 1n);
+        console.info(
+          'T021_FOUNDATION_TRACE ' +
+            JSON.stringify({ case: 'native-deadlock', holder, wait, abort, finalXid }),
+        );
+      } finally {
+        continueWriter.resolve();
+        await Promise.allSettled([nativeWriter, retry]);
+        first.mockRestore();
+      }
+    }, 12_000);
+
+    it('serializes a guarded designation effect with offline revocation and denies later replay', async () => {
+      const fixture = participants[0]!;
+      const attending = participants[1]!;
+      const versionId = randomUUID();
+      const designationId = randomUUID();
+      const test = await attempt(fixture);
+      const readRosterGeneration = async (tx: TransactionSql) => {
+        const [row] = await tx<{ generation: string }[]>`
+          select platform.f012_roster_writer_v1(${deploymentId}::uuid, ${admissionEpoch}::uuid)::text as generation`;
+        if (!row) throw new Error('Missing retained roster generation');
+        return row.generation;
+      };
+      await owner.begin(async (tx) => {
+        const prior = await readRosterGeneration(tx);
+        await tx`insert into identity.facilities
+          (id, facility_type, name_ar, name_en, facility_status, governorate_code, city, district, address_line, created_by_person_id)
+          values (${facilityId}::uuid, 'clinic', 'عيادة اختبار', 'Synthetic foundation clinic', 'active',
+                  'C', 'Cairo', 'Test', 'Synthetic address', ${fixture.person}::uuid)`;
+        await tx`update identity.people set profile_status = 'active' where id = ${fixture.person}::uuid`;
+        await tx`insert into clinical.f012_reviewer_roster_versions
+          (id, deployment_id, admission_epoch, revision, manifest_digest, approved_by_ref)
+          values (${versionId}::uuid, ${deploymentId}::uuid, ${admissionEpoch}::uuid, 2, repeat('a',64), ${attending.person}::uuid)`;
+        await tx`insert into clinical.f012_reviewer_designations
+          (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
+          values (${designationId}::uuid, ${versionId}::uuid, ${fixture.person}::uuid, ${fixture.subject}::uuid,
+                  ${facilityId}::uuid, 'second_physician', 1,
+                  statement_timestamp() - interval '1 day', statement_timestamp() + interval '1 day')`;
+        await tx`select platform.f012_roster_writer_v1(${deploymentId}::uuid, ${admissionEpoch}::uuid, ${prior}::bigint)`;
+      });
+
+      const effectReady = Promise.withResolvers<number>();
+      const finishEffect = Promise.withResolvers<void>();
+      let revision: number | undefined;
+      const requireCurrent: Operation['requireCurrent'] = async (tx, phase, at, replay) => {
+        await test.mutation.requireCurrent(tx, phase, at, replay);
+        const designation = await readCurrentReviewerDesignation(tx, {
+          deploymentId,
+          admissionEpoch,
+          personId: fixture.person,
+          userId: fixture.subject,
+          facilityId,
+          lane: 'second_physician',
+          attendingPersonId: attending.person,
+          otherReviewerPersonId: null,
+          actionAt: at,
+        });
+        if (!designation)
+          throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
+        revision = designation.rosterRevision;
+        if (phase === 'effect') {
+          const [row] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+          effectReady.resolve(row!.pid);
+          await finishEffect.promise;
+        }
+      };
+      const mutation: Mutation = {
+        ...test.mutation,
+        requireCurrent,
+        async apply(tx, at, advance) {
+          const effect = await test.mutation.apply(tx, at, advance);
+          if (revision !== 2) throw new Error('Unexpected current roster revision');
+          return { ...effect, rosterRevision: revision };
+        },
+      };
+
+      const pending = coordinator.execute(mutation);
+      let revocation: Promise<unknown> | undefined;
+      try {
+        const holder = await Promise.race([effectReady.promise, pending.then(() => 0)]);
+        expect(holder).toBeGreaterThan(0);
+        const writerReady = Promise.withResolvers<number>();
+        revocation = owner.begin(async (tx) => {
+          await tx`set local statement_timeout = '4s'`;
+          const [row] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+          writerReady.resolve(row!.pid);
+          const prior = await readRosterGeneration(tx);
+          await tx`update clinical.f012_reviewer_designations set revoked_at = clock_timestamp()
+            where id = ${designationId}::uuid`;
+          await tx`select platform.f012_roster_writer_v1(${deploymentId}::uuid, ${admissionEpoch}::uuid, ${prior}::bigint)`;
+        });
+        const writer = await Promise.race([writerReady.promise, revocation.then(() => 0)]);
+        const wait = await blockedSession(holder, writer);
+        expect(wait.pid).not.toBe(holder);
+        finishEffect.resolve();
+        const receipt = await pending;
+        await revocation;
+        expect(receipt.binding.rosterRevision).toBe(2);
+        await expect(coordinator.reconcile(mutation)).rejects.toMatchObject({ status: 403 });
+        const fresh = await attempt(fixture);
+        await expect(
+          coordinator.execute({ ...fresh.mutation, requireCurrent }),
+        ).rejects.toMatchObject({ status: 403 });
+        expect(await fresh.inspect()).toEqual(none);
+        expect(await test.inspect()).toEqual(committed);
+        expect(test.trail.filter((phase) => phase === 'apply')).toHaveLength(1);
+        console.info(
+          'T021_FOUNDATION_TRACE ' +
+            JSON.stringify({ case: 'roster-revocation', holder, wait, replayDenied: true }),
+        );
+      } finally {
+        finishEffect.resolve();
+        await Promise.allSettled([pending, revocation]);
+      }
+    }, 12_000);
+  }
 
   it('denies original-key reconciliation after native logout', async () => {
     const fixture = participants[1]!;

@@ -13,6 +13,8 @@ on:
       - 'infra/db/tests/feature-012-foundation-rls.sql'
       - 'packages/test-kit/src/feature-012-roster.test.ts'
       - 'services/api/src/adapters/postgres/feature-012-roster.ts'
+      - 'services/api/test/feature-012-coordinator.installed.test.ts'
+      - 'tools/feature-012-core-api-writer.mjs'
       - 'tools/feature-012-roster-installed.test.mjs'
       - 'tools/provision-feature-012-roster.mjs'
       - 'tools/verify-feature-012-harness.mjs'
@@ -86,10 +88,10 @@ jobs:
           cat .tmp/f012-candidate-evidence/roster-summary.json
           exit "$result"
 
-      - name: Verify installed native authority and foundation RLS
+      - name: Verify installed native authority, foundation RLS, and checkpoint composition
         run: |
           docker pull public.ecr.aws/supabase/gotrue@sha256:362659ca70eaa75ba05bbaf963caa84c1c5afe5e8fbf0777e17b830dd5f0f60a
-          for mode in native-retained-guard foundation-rls; do
+          for mode in native-retained-guard foundation-rls foundation-checkpoint; do
             set +e
             node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
             result=$?
