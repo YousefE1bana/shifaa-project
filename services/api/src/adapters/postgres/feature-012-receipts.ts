@@ -138,6 +138,19 @@ function commitMayHaveSucceeded(error: unknown): boolean {
   return error.code.startsWith('08') || error.code === '40003' || error.severity !== 'ERROR';
 }
 
+function transactionUnavailable(error: unknown): boolean {
+  if (error instanceof postgres.PostgresError) {
+    return error.code.startsWith('08') || ['55P03', '57014', '25P04'].includes(error.code);
+  }
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    ['CONNECTION_CLOSED', 'CONNECTION_DESTROYED', 'CONNECTION_ENDED', 'CONNECT_TIMEOUT'].some(
+      (code) => code === error.code,
+    )
+  );
+}
+
 export function createPostgresFeature012Coordinator(input: {
   repository: PostgresIdentityRepository;
   continuity: PostgresIdentityContinuityService;
@@ -152,6 +165,7 @@ export function createPostgresFeature012Coordinator(input: {
       let callbackCompleted = false;
       try {
         return await repository.withFreshRawTransaction(async (tx) => {
+          remaining();
           await tx`set transaction isolation level read committed`;
           const budget = remaining();
           await tx`select set_config('transaction_timeout', ${String(budget)}, true),
@@ -168,10 +182,7 @@ export function createPostgresFeature012Coordinator(input: {
         if (error instanceof postgres.PostgresError && error.code === '42501') {
           throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
         }
-        if (
-          error instanceof postgres.PostgresError &&
-          ['55P03', '57014', '25P04'].includes(error.code)
-        ) {
+        if (transactionUnavailable(error)) {
           throw new ApiPolicyError(
             'vendor-unavailable',
             503,

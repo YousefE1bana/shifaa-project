@@ -171,9 +171,9 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
         body: { test: 1 },
       },
       sources: [roster, content],
-      async retainF011(tx, sources) {
+      async retainF011(tx, sources, replay) {
         expect(sources.map(({ source }) => source)).toEqual([content, roster]);
-        await observe(tx, 'f011');
+        await observe(tx, replay ? 'replay-f011' : 'f011');
       },
       retainAggregates: (tx, replay) => observe(tx, replay ? 'replay-aggregates' : 'aggregates'),
       retainAuthority: (tx, replay) => observe(tx, replay ? 'replay-authority' : 'authority'),
@@ -351,6 +351,7 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
       etag: '"1"',
     });
     expect(test.trail).toEqual([
+      'replay-f011',
       'replay-aggregates',
       'replay-authority',
       'replay-projection',
@@ -457,8 +458,8 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
   it('retries a changed lower-rank dependency in a fresh transaction', async () => {
     const test = await attempt();
     let attempts = 0;
-    const retainF011: Operation['retainF011'] = async (tx, sources) => {
-      await test.mutation.retainF011(tx, sources);
+    const retainF011: Operation['retainF011'] = async (tx, sources, replay) => {
+      await test.mutation.retainF011(tx, sources, replay);
       if (++attempts === 1) throw new Feature012DependencyChanged();
     };
     await coordinator.execute({ ...test.mutation, retainF011 });

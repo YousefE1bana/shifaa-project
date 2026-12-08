@@ -77,7 +77,7 @@ export interface Feature012Mutation<Tx, Source extends Feature012Source> {
   sources: readonly Source[];
   // These ports use only the supplied transaction. The owning use case retains
   // its subranks in order and checks its own resource, source, and CAS predicates.
-  retainF011(tx: Tx, generations: Feature012Generations<Source>): Promise<void>;
+  retainF011(tx: Tx, generations: Feature012Generations<Source>, replay: boolean): Promise<void>;
   retainAggregates(tx: Tx, replay: boolean): Promise<void>;
   retainAuthority(tx: Tx, replay: boolean): Promise<void>;
   retainProjection(tx: Tx, replay: boolean): Promise<void>;
@@ -256,12 +256,10 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
     await this.ports.retainNative(tx, context);
     const replay = reservation?.completed ?? mode === 'reconcile';
     const generations = [];
-    if (!replay) {
-      for (const source of sources) {
-        generations.push({ source, generation: await admission.lockGeneration(source) });
-      }
-      await mutation.retainF011(tx, generations);
+    for (const source of sources) {
+      generations.push({ source, generation: await admission.lockGeneration(source) });
     }
+    await mutation.retainF011(tx, generations, replay);
     await mutation.retainAggregates(tx, replay);
     await mutation.retainAuthority(tx, replay);
     await mutation.retainProjection(tx, replay);
