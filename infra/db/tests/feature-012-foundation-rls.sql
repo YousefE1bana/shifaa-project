@@ -53,9 +53,6 @@ VALUES
   (:'fixture_foreign_facility', 'clinic', 'عيادة اختبار', 'Foreign synthetic T020 clinic',
    'active', 'C', 'Cairo', 'Test', 'Synthetic address', :'fixture_person');
 
-INSERT INTO platform.f012_source_admission (deployment_id, admission_epoch)
-VALUES (:'fixture_foreign_deployment', :'fixture_foreign_epoch');
-
 SELECT platform.f012_roster_writer_v1(:'fixture_deployment', :'fixture_epoch') AS generation
 \gset
 INSERT INTO clinical.f012_reviewer_roster_versions (
@@ -188,7 +185,7 @@ SET SESSION AUTHORIZATION shifaa_api;
 SELECT pg_temp.t020_check('api-is-non-owner', session_user = 'shifaa_api' AND current_user = session_user);
 SELECT pg_temp.t020_check('api-foreign-admission-denied',
   pg_temp.t020_denied(format('SELECT platform.f012_lock_admission_v1(%L,%L,false)',
-    :'fixture_foreign_deployment', :'fixture_epoch')));
+    :'fixture_foreign_deployment', :'fixture_foreign_epoch')));
 SELECT platform.f012_lock_admission_v1(:'fixture_deployment', :'fixture_epoch', false);
 SELECT set_config('shifaa.person_id', :'fixture_person', true),
        set_config('shifaa.principal', :'fixture_subject', true),
