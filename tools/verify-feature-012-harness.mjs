@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { publicationScenario } from './feature-012-publication-scenario.mjs';
+import { additivePaths, readCandidateMigration } from './verify-feature-012-migration-chain.mjs';
 import {
   dependencyInputs,
   excluded,
@@ -1177,16 +1178,20 @@ async function nativeDeadlineTrials(db, { subject, session }) {
 function applySealedF011(db, coreApiPeers) {
   if (coreApiPeers) {
     const [auth, probe, gateway, mail] = coreApiPeers;
-    const peers = mail
-      ? [db, mail, auth, gateway, probe]
-      : [db, auth, ...(gateway ? [gateway] : []), probe];
+    const peers = !auth
+      ? [db, probe]
+      : mail
+        ? [db, mail, auth, gateway, probe]
+        : [db, auth, ...(gateway ? [gateway] : []), probe];
     assert.deepEqual(
       peers.map(({ role }) => role),
-      mail
-        ? ['db', 'mailpit', 'auth', 'kong', 'probe']
-        : gateway
-          ? ['db', 'auth', 'kong', 'probe']
-          : ['db', 'auth', 'probe'],
+      !auth
+        ? ['db', 'probe']
+        : mail
+          ? ['db', 'mailpit', 'auth', 'kong', 'probe']
+          : gateway
+            ? ['db', 'auth', 'kong', 'probe']
+            : ['db', 'auth', 'probe'],
     );
     assert.deepEqual(
       receipt.containers.map(({ id }) => id),
@@ -5650,6 +5655,82 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   });
 }
 
+async function runRoster(db, probe) {
+  applySealedF011(db, [null, probe]);
+  const roster = (receipt.roster = { migrations: [] });
+  for (const path of additivePaths) {
+    const bytes = readCandidateMigration(root, path);
+    const observed = observedSql(db, bytes);
+    roster.migrations.push({
+      path,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      ...observed,
+    });
+    assert.equal(observed.exit, 0, path);
+  }
+  const preflight = 'infra/db/tests/feature-012-roster.sql';
+  const bytes = readFileSync(safeSource(root, preflight));
+  roster.preflight = {
+    path: preflight,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...observedSql(db, bytes),
+  };
+  assert.equal(roster.preflight.exit, 0, 'T014 roster SQL preflight');
+  stage = 'T015 synthetic admission and generation seed';
+  const deployment = writerFixtureDeployment;
+  const epoch = writerFixtureEpoch;
+  seedWriterAdmission(db);
+  sql(
+    db,
+    `ALTER ROLE shifaa_api PASSWORD '${coreApiPassword}';
+    INSERT INTO clinical.safety_source_generations
+      (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+    VALUES ('${deployment}', '${epoch}', 'f012_reviewer_roster', 'deployment', '1', 1);`,
+  );
+  stage = 'T015 committed roster fixture staging';
+  roster.sourceSha256 = stageLinkedCoreApi(
+    probe,
+    ['tools/feature-012-roster-installed.test.mjs', 'tools/provision-feature-012-roster.mjs'],
+    ['packages/test-kit'],
+  );
+  const target = '/tmp/f012-core-api';
+  exec(probe, ['ln', '-s', '/opt/deps/node_modules', target + '/node_modules']);
+  stage = 'T015 installed roster cases';
+  const runCases = `
+    import { spawnSync } from 'node:child_process';
+    import { existsSync, readFileSync } from 'node:fs';
+    const env = { ...process.env, F012_ROSTER_SYSTEM: process.argv[1] };
+    const output = '/tmp/roster-vitest.json';
+    const run = spawnSync(process.execPath, [
+      '/opt/deps/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1',
+      '--reporter=json', '--outputFile=' + output, 'tools/feature-012-roster-installed.test.mjs',
+    ], { cwd: '/tmp/f012-core-api', env, encoding: 'utf8' });
+    const report = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : {};
+    console.log(JSON.stringify({ exit: run.status ?? 1, report, stdout: run.stdout, stderr: run.stderr }));
+  `;
+  const result = JSON.parse(
+    exec(probe, ['node', '--input-type=module', '-e', runCases, db.system]),
+  );
+  roster.caseDiagnostics = result;
+  roster.cases = {
+    exit: result.exit,
+    passed: result.report.numPassedTests ?? 0,
+    failed: result.report.numFailedTests ?? 0,
+    skipped: (result.report.numPendingTests ?? 0) + (result.report.numTodoTests ?? 0),
+    suiteErrors: (result.report.testResults ?? []).filter(
+      (suite) => suite.status === 'failed' && suite.assertionResults.length === 0,
+    ).length,
+    failedCasePositions: (result.report.testResults ?? []).flatMap((suite) =>
+      suite.assertionResults.flatMap((test, position) =>
+        test.status === 'failed' ? [position + 1] : [],
+      ),
+    ),
+  };
+  assert.equal(roster.cases.exit, 0);
+  assert.equal(roster.cases.passed, 21, 'T014 authored and supplementary installed cases');
+  assert.equal(roster.cases.skipped, 0);
+}
+
 async function admit() {
   const argumentsList = process.argv.slice(2);
   const nativeBaseline =
@@ -5669,6 +5750,7 @@ async function admit() {
     ]).get(argumentsList[0]);
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
+  const roster = onlyArgument === '--roster';
   const writerCatalog = onlyArgument === '--participating-writer-catalog';
   const predecessorSql = new Map([
     [
@@ -5779,7 +5861,8 @@ async function admit() {
     upgrade ||
     (argumentsList.length === 1 && argumentsList[0] === '--source-fence');
   assert.deepEqual(
-    sqlOnly ||
+    roster ||
+      sqlOnly ||
       nativeBaseline ||
       nativeRefresh ||
       nativeDeadlines ||
@@ -5808,7 +5891,7 @@ async function admit() {
   receipt.engineId = docker(['info', '--format', '{{.ID}}']).trim();
   receipt.images = {
     postgres: pinnedImage(dbImage),
-    ...(sqlOnly ? {} : { auth: pinnedImage(authImage) }),
+    ...(sqlOnly || roster ? {} : { auth: pinnedImage(authImage) }),
     ...(sqlOnly ? {} : { probe: pinnedImage('shifaa/verify:' + inputs, inputs) }),
     ...(['recovery-api', 'recovery-mail-api'].includes(predecessorNative)
       ? { kong: pinnedImage(kongImage) }
@@ -5834,6 +5917,36 @@ async function admit() {
   assert.ok(before.containers.every((c) => !c.networks.includes(networkId)));
   receipt.networkId = networkId;
   checkNetwork();
+  if (roster) {
+    stage = 'T015 roster in the disposable PostgreSQL and application-probe topology';
+    try {
+      const db = startDatabase('db', networkId);
+      receipt.databaseSystems = { source: db.system };
+      const probe = create('probe', receipt.images.probe, {
+        env: {
+          F012_ROSTER_PROBE: '1',
+          F012_ROSTER_OWNER: dbPassword,
+          F012_ROSTER_API: coreApiPassword,
+          F012_ROSTER_DEPLOYMENT: writerFixtureDeployment,
+          F012_ROSTER_EPOCH: writerFixtureEpoch,
+        },
+        tmpfs: { '/tmp': 'rw,nosuid,nodev,size=48m' },
+        flags: ['--read-only', '--cap-drop=ALL', '--user=1000:1000', '--entrypoint=node'],
+        command: ['-e', 'setTimeout(() => {}, 180000)'],
+      });
+      await runRoster(db, probe);
+    } finally {
+      teardown();
+      assert.deepEqual(inventory(), before);
+      receipt.preservation = {
+        containers: before.containers.length,
+        volumes: before.volumes.length,
+        matches: true,
+      };
+    }
+    receipt.status = 'PASS_T015_ROSTER';
+    return;
+  }
   if (sqlOnly) {
     stage = predecessorAllergy
       ? 'isolated PostgreSQL predecessor allergy writers'

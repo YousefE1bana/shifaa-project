@@ -119,6 +119,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 - [ ] T015 [FR-SAFE-006, FR-SAFE-007, NFR-SEC-001, NFR-SEC-004, NFR-DATA-001] Implement restricted offline deployment roster import/revocation and immutable trusted revision binding, using existing people/accounts and explicit facility/lane synthetic designations; add no online administration operation — `supabase/migrations/20261112001203_f012_roster.sql`, `tools/provision-feature-012-roster.mjs`, `services/api/src/adapters/postgres/feature-012-roster.ts`
   - Depends on: `T013, T014`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t015.json` — Roster tests pass for monotonic trusted versions, immediate revocation and current identity resolution; no credential claim/document stored; source admission and generation protect every import/revoke. Provisioner has dry-run/manifest readback and cannot create live users; AC-05, AC-06, AC-08, AC-10.
+  - [Installed engineering evidence](evidence/implementation/t015.json) records 21 passing cases and the SQL preflight on the tested implementation. T015 remains open pending protected integration.
 
   Verbatim model constraints for this task (accepted resolutions above prevail):
 

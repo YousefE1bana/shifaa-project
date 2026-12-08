@@ -104,4 +104,4 @@ export function defineFeature012RosterCases(
   });
 }
 
-defineFeature012RosterCases();
+if (process.env['F012_ROSTER_PROBE'] !== '1') defineFeature012RosterCases();

@@ -6,7 +6,13 @@ on:
       - '.github/workflows/ci.yml'
       - 'supabase/migrations/20261112001200_f012_source_admission.sql'
       - 'supabase/migrations/20261112001201_f012_native_guard.sql'
+      - 'supabase/migrations/20261112001203_f012_roster.sql'
       - 'infra/db/tests/feature-012-source-fence.sql'
+      - 'infra/db/tests/feature-012-roster.sql'
+      - 'packages/test-kit/src/feature-012-roster.test.ts'
+      - 'services/api/src/adapters/postgres/feature-012-roster.ts'
+      - 'tools/feature-012-roster-installed.test.mjs'
+      - 'tools/provision-feature-012-roster.mjs'
       - 'tools/verify-feature-012-harness.mjs'
       - 'tools/verify-feature-012-migration-chain.mjs'
       - 'tools/verify-feature-012-migration-chain.test.mjs'
@@ -44,10 +50,33 @@ jobs:
           docker pull public.ecr.aws/supabase/postgres@sha256:99b1729aeb0bac314445024fc149fbd39306170b61dd50800ccf180327ab3459
           node tools/verify-feature-012-harness.mjs --source-fence > .tmp/f012-candidate-evidence/fresh.json
           node tools/verify-feature-012-harness.mjs --source-fence-upgrade > .tmp/f012-candidate-evidence/upgrade.json
+      - name: Prepare the pinned disposable dependency image
+        run: node tools/verify.mjs prepare
+      - name: Verify the installed T015 roster in the disposable harness
+        run: |
+          set +e
+          node tools/verify-feature-012-harness.mjs --roster > "$RUNNER_TEMP/f012-roster.json"
+          result=$?
+          set -e
+          node --input-type=module - "$RUNNER_TEMP/f012-roster.json" <<'NODE' > .tmp/f012-candidate-evidence/roster-summary.json
+          import { readFileSync } from 'node:fs';
+          const r = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          console.log(JSON.stringify({
+            base: r.base,
+            status: r.status,
+            stage: r.stage,
+            preservation: r.preservation?.matches,
+            migrations: r.roster?.migrations.map(({ path, sha256, exit }) => ({ path, sha256, exit })),
+            sqlPreflight: r.roster?.preflight?.exit,
+            cases: r.roster?.cases,
+          }, null, 2));
+          NODE
+          cat .tmp/f012-candidate-evidence/roster-summary.json
+          exit "$result"
+
       - name: Verify the installed guard with pinned Auth in the disposable harness
         run: |
           docker pull public.ecr.aws/supabase/gotrue@sha256:362659ca70eaa75ba05bbaf963caa84c1c5afe5e8fbf0777e17b830dd5f0f60a
-          node tools/verify.mjs prepare
           node tools/verify-feature-012-harness.mjs --native-retained-guard > .tmp/f012-candidate-evidence/native-guard.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
