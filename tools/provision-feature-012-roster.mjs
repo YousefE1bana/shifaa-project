@@ -112,11 +112,46 @@ async function current(tx, { deploymentId, admissionEpoch }) {
   return row ?? null;
 }
 
+async function readTrustedManifest(tx, config, roster) {
+  const rows = await tx`
+    select person_id as "personId", user_id as "userId", facility_id as "facilityId", lane,
+           designation_version as "designationVersion",
+           valid_from as "validFrom", valid_until as "validUntil", revoked_at as "revokedAt",
+           revocation_ref as "revocationRef", revocation_manifest_digest as "revocationManifestDigest"
+    from clinical.f012_reviewer_designations
+    where roster_version_id = ${roster.id}::uuid
+    order by person_id, user_id, facility_id, lane
+  `;
+  const designations = rows.map(({ validFrom, validUntil, revokedAt, ...row }) => ({
+    ...row,
+    validFrom: validFrom.toISOString(),
+    validUntil: validUntil.toISOString(),
+    revokedAt: revokedAt?.toISOString() ?? null,
+  }));
+  const approved = designations.map((item) => ({
+    ...scope(item),
+    validFrom: item.validFrom,
+    validUntil: item.validUntil,
+  }));
+  if (
+    digestFeature012Roster(config, {
+      kind: 'import',
+      revision: roster.revision,
+      designations: approved,
+    }) !== roster.manifestDigest
+  )
+    deny();
+  return { ...roster, designations };
+}
+
 export async function readFeature012Roster(config, session) {
   const deployment = binding(config);
-  return session.pool.begin(async (tx) => {
+  if (!session?.authorize) deny();
+  await session.authorize('read', structuredClone(deployment));
+  return session.pool.begin('isolation level repeatable read read only', async (tx) => {
     await owner(tx);
-    return current(tx, deployment);
+    const roster = await current(tx, deployment);
+    return roster ? readTrustedManifest(tx, config, roster) : null;
   });
 }
 
@@ -242,6 +277,11 @@ export async function provisionFeature012Roster(
     let resourceId;
     if (value.kind === 'import') {
       resourceId = await importDesignations(tx, deployment, value, digest, actor);
+      await readTrustedManifest(tx, config, {
+        id: resourceId,
+        revision: value.revision,
+        manifestDigest: digest,
+      });
     } else {
       resourceId = target;
       await tx`

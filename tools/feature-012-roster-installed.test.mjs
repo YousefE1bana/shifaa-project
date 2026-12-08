@@ -135,7 +135,7 @@ defineFeature012RosterCases(async (input, actionAt) => {
     await assert.rejects(inTransaction, { code: '42501' });
     return null;
   };
-  last = { read, personId, userId, applyRevision };
+  last = { read, personId, userId, designation: initial };
   return {
     async hasDesignation(request) {
       const found = await read({
@@ -153,8 +153,24 @@ defineFeature012RosterCases(async (input, actionAt) => {
       assert.equal(at, actionAt);
       const { validFrom, validUntil, ...designation } = initial;
       const before = await generation();
-      await apply({ kind: 'revoke', revision: input.rosterRevision + offset, designation });
+      const revocation = { kind: 'revoke', revision: input.rosterRevision + offset, designation };
+      await apply(revocation);
       assert.equal(await generation(), before + 1n);
+      const roster = await readFeature012Roster(config, session);
+      assert.equal(
+        roster.manifestDigest,
+        digestFeature012Roster(config, payload(input.rosterRevision)),
+      );
+      const [revoked] = roster.designations;
+      assert.ok(revoked.revokedAt);
+      assert.equal(revoked.revocationRef, actorPersonId);
+      assert.equal(revoked.revocationManifestDigest, digestFeature012Roster(config, revocation));
+      const [audit] = await owner`
+        select count(*)::int as count from audit.events
+        where action_code = 'f012_roster.revoke' and actor_person_id = ${actorPersonId}::uuid
+          and resource_version = ${revocation.revision}
+      `;
+      assert.equal(audit.count, 1);
     },
     async approvedManifest(revision) {
       return {
@@ -212,6 +228,15 @@ it('denies a manifest with an unrecognized facility or an invalid designation la
 
 it('dry-runs a trusted empty manifest and commits only when explicitly requested', async () => {
   const baseline = await readFeature012Roster(config, session);
+  assert.equal(baseline.approvedByRef, actorPersonId);
+  assert.deepEqual(baseline.designations, [
+    {
+      ...last.designation,
+      revokedAt: null,
+      revocationRef: null,
+      revocationManifestDigest: null,
+    },
+  ]);
   const before = await generation();
   const empty = { kind: 'import', revision: baseline.revision + 1, designations: [] };
   const dry = await apply(empty, { dryRun: true });
@@ -223,7 +248,9 @@ it('dry-runs a trusted empty manifest and commits only when explicitly requested
   assert.equal((await readFeature012Roster(config, session)).revision, baseline.revision);
   assert.equal(await generation(), before);
   await apply(empty);
-  assert.equal((await readFeature012Roster(config, session)).manifestDigest, dry.digest);
+  const readback = await readFeature012Roster(config, session);
+  assert.equal(readback.manifestDigest, dry.digest);
+  assert.deepEqual(readback.designations, []);
   assert.equal(await generation(), before + 1n);
   assert.equal(await last.read(), null);
 });
