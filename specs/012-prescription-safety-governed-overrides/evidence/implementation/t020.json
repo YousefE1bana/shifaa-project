@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "task": "T020",
+  "issue": 531,
+  "pullRequest": 681,
+  "status": "INTEGRATED_ENGINEERING_ACCEPTED",
+  "baseline": "4b940885fd623b3469fbd4bf3b42d247f1352896",
+  "prerequisites": ["T011", "T013", "T015", "T017", "T019"],
+  "scope": "Installed forced RLS for deployment admission, reviewer designations, protected receipts, native authority, cross-scope isolation, restricted helpers and forged-context denial.",
+  "verification": {
+    "installed": {
+      "command": "node tools/verify-feature-012-harness.mjs --foundation-rls",
+      "result": "PASS_T020_FOUNDATION_RLS",
+      "sqlExit": 0,
+      "sqlSha256": "8bb4f212bd8f6567105fdc2f92d6c43a03c9c6b19ccf178c15ab646877468fc1",
+      "passed": 55,
+      "failed": 0,
+      "skipped": 0,
+      "coordinator": {
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0
+      },
+      "appliedBaseline": 38,
+      "appliedAdditive": 6,
+      "retainedResourcesPreserved": true,
+      "receiptSha256": "e712e24fa681ee4b252397e7cbab8015071c7518e0a25d73ebd7723e1a1245cb"
+    },
+    "migrationInventory": {
+      "historical": "PASS",
+      "extended": "SOURCE_INVENTORY_PASS",
+      "additiveMigration": "supabase/migrations/20261112001210_f012_receipt_executor_isolation.sql",
+      "additiveSha256": "de37e91b4b2b6296fe472ba0f1eae8c84f0a3a57a94429b5884e5b92395910f2",
+      "verifierPassed": 10,
+      "appliedAndMatched": 44
+    },
+    "earlierAttempts": [
+      "The first run stopped at fixture preflight because a second active topology lay outside the admitted single deployment. It executed no T020 observations.",
+      "The pre-fix run passed 49 of 52 observations. It confirmed unauthorized F011 reads and writes against a protected F012 receipt and identified one inactive positive fixture. The policy and fixture were corrected before the final run."
+    ],
+    "ordinaryOffline": {
+      "checksPassed": 9,
+      "sourcePreserved": true,
+      "comprehensive": false
+    },
+    "hostedCandidate": {
+      "run": 48089310864,
+      "forcedRlsPassed": 55,
+      "coordinatorPassed": 16,
+      "rosterPassed": 21,
+      "sourceFenceFreshInstall": "PASS_SOURCE_FENCE_SQL",
+      "sourceFenceSealedUpgrade": "PASS_SOURCE_FENCE_SQL",
+      "nativeRetainedAuthority": "PASS_NATIVE_GUARD_CONTEXT"
+    },
+    "requiredCi": {
+      "run": 48089310733,
+      "attempt": 1,
+      "protectedContextsPassed": 6,
+      "freshMetadataRun": 48089310767,
+      "successfulCheckRuns": 17
+    }
+  },
+  "independentAssuranceIssue": 658,
+  "readiness": "NOT_APPROVED",
+  "recordedAt": "2026-12-08",
+  "integratedHead": "53f6bb3594ae7d15ede641749fdc4192ee14d832",
+  "review": {
+    "record": "https://github.com/YousefE1bana/shifaa-project/pull/681#pullrequestreview-6243319966",
+    "actor": "AmiraSaad747",
+    "provenance": "Codex-assisted source and role-policy review recorded as a GitHub review comment.",
+    "blockingFindingsAtMerge": 0,
+    "unresolvedThreadsAtMerge": 0,
+    "independentAssuranceIssue": 658
+  },
+  "integration": {
+    "class": "Major Event",
+    "authorization": "https://github.com/YousefE1bana/shifaa-project/pull/681#issuecomment-7522172442",
+    "authorizationProvenance": "AmiraSaad747 recorded Yousef Osama's exact-head decision from the SHIFAA assignment chat on 2026-12-08.",
+    "mergedAt": "2026-12-08T15:41:22Z",
+    "squashCommit": "9434c2b61bf826b13014ce981b7e5cdac7ca4763",
+    "reviewedTreeMatchesIntegratedTree": true,
+    "primaryCheckout": "SYNCED"
+  },
+  "artifactFinalization": {
+    "status": "PASS",
+    "scope": "Revision-bound engineering evidence. Restricted raw receipts and earlier attempts are retained in a hashed workstation index."
+  },
+  "remaining": [
+    "The integrated T021 foundation checkpoint is required before story mutation.",
+    "Independent assurance remains open under issue #658. Clinical and production readiness remain NOT_APPROVED."
+  ]
+}
