@@ -756,9 +756,13 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
           const [row] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
           writerReady.resolve(row!.pid);
           const prior = await readRosterGeneration(tx);
-          await tx`update clinical.f012_reviewer_designations set revoked_at = clock_timestamp()
+          await tx`update clinical.f012_reviewer_designations
+            set revoked_at = clock_timestamp(), revocation_ref = ${attending.person}::uuid,
+                revocation_manifest_digest = repeat('b', 64)
             where id = ${designationId}::uuid`;
-          await tx`select platform.f012_roster_writer_v1(${deploymentId}::uuid, ${admissionEpoch}::uuid, ${prior}::bigint)`;
+          const [advanced] = await tx<{ generation: string }[]>`
+            select platform.f012_roster_writer_v1(${deploymentId}::uuid, ${admissionEpoch}::uuid, ${prior}::bigint)::text as generation`;
+          expect(advanced?.generation).toBe((BigInt(prior) + 1n).toString());
         });
         const writer = await Promise.race([writerReady.promise, revocation.then(() => 0)]);
         const wait = await blockedSession(holder, writer);
