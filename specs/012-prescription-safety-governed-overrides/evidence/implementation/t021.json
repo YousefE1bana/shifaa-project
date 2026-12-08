@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "task": "T021",
+  "issue": 532,
+  "status": "INTEGRATED_ENGINEERING_ACCEPTED",
+  "recordedAt": "2026-12-08",
+  "prerequisites": ["T008", "T010", "T012", "T014", "T016", "T018", "T020"],
+  "startingMain": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+  "reviewedCandidate": "904ec5d26b68e32cda31af2fa83df7a7b159af47",
+  "integratedSource": "63a6db082b92d68fbc639fc7d727fecad07e5571",
+  "pullRequest": 683,
+  "checkpoint": "foundation-checkpoint.json",
+  "tests": {
+    "installedCoordinator": {
+      "executed": 20,
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0
+    },
+    "independentNonOwnerRls": {
+      "executed": 55,
+      "passed": 55,
+      "failed": 0,
+      "skipped": 0
+    },
+    "installedRoster": {
+      "executed": 21,
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0
+    },
+    "nativeRetainedAuthority": {
+      "executed": 43,
+      "passed": 43,
+      "failed": 0,
+      "skipped": 0,
+      "additionalExpiryAfterWait": true
+    },
+    "focusedWriterOrderings": {
+      "executed": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    "boundCoreApiOnboardingOrderings": {
+      "executed": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "nativeRefreshOrderings": {
+      "executed": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "nativeDeadlineAssertions": {
+      "executed": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "migrationChain": {
+      "applied": 44,
+      "failed": 0
+    },
+    "migrationVerifier": {
+      "executed": 10,
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "integration": {
+    "class": "Routine, verification-only changes within approved F012 scope",
+    "mergeMethod": "protected squash",
+    "exactCandidateTreeMatch": true,
+    "exactHeadTechnicalReview": "https://github.com/YousefE1bana/shifaa-project/pull/683#pullrequestreview-6246423868",
+    "currentHeadRequiredContexts": 6,
+    "allObservedCurrentHeadChecks": 14,
+    "currentHeadCi": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48124783186",
+    "metadata": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48124783189",
+    "hostedCheckpoint": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48124783208"
+  },
+  "statusBoundaries": {
+    "independentSpecialistAssurance": {
+      "issue": 658,
+      "status": "OPEN"
+    },
+    "parentFeature": {
+      "issue": 493,
+      "status": "OPEN"
+    },
+    "clinicalAssessment": "not_fully_checked",
+    "clinicalReadiness": "NOT_APPROVED",
+    "productionReadiness": "NOT_APPROVED"
+  },
+  "next": {
+    "task": "T022",
+    "issue": 533,
+    "handoff": "us1-t022-handoff-2026-12-08.md"
+  }
+}

@@ -77,6 +77,12 @@
     "acceptedScope": "Synthetic local protection, envelope and retention-class binding, byte fidelity and payload-free local errors, canonical evidence and reliance vectors, aggregate CAS separation, and the public core package export.",
     "activation": "Disabled. The T019 dependency is satisfied for implementation planning. T020 also requires accepted T011, T013, T015 and T017. T021 gates enabling any story mutation. Each affected protected relation and mutation must pass its own installed checks before exposure, with current implemented-head review at T077 and applicable OPEN gates retained."
   },
+  "foundationFollowup": {
+    "t020": "t020.json",
+    "t021": "foundation-checkpoint.json",
+    "observed": "Installed F011/F012 executor isolation and the encrypted canonical F012 receipt, with atomic effects, protected replay and no generic receipt expiry.",
+    "laterScope": "Product route output, observability and protected clinical persistence across validity transitions remain with the owning later tasks. Independent specialist assurance remains open under #658."
+  },
   "remainingInstalledCases": [
     {
       "case": "F011 executor denied access to persisted F012 protected record",
