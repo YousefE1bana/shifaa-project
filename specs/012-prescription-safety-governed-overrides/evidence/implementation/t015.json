@@ -3,10 +3,11 @@
   "task": "T015",
   "issue": 526,
   "pullRequest": 677,
-  "status": "OPEN_INSTALLED_PASS_PENDING_INTEGRATION",
+  "status": "INTEGRATED_ENGINEERING_ACCEPTED",
   "recordedAt": "2026-12-08",
   "baseline": "1b79c9df0934cce6a2e9f29366e714b382c6ba8d",
   "testedImplementation": "4bbb1f82b9778c31d92aea197a82e7c542cea141",
+  "integratedHead": "c648f872666458559e8f72a451146ec1a12afd17",
   "prerequisites": ["T013", "T014"],
   "scope": "Restricted offline synthetic roster import, immutable manifest binding, monotonic revisions, owner readback, immediate revocation, audit provenance and atomic roster generation. The caller-owned designation read binds the current existing person/account, originating facility, lane and validity interval.",
   "verification": {
@@ -37,6 +38,23 @@
       "passingContexts": 6,
       "scope": "Includes TypeScript, PostgreSQL migration and forced-RLS matrix, and the native Supabase CI context. Protected integration requires fresh checks on the current PR head."
     },
+    "integrationHead": {
+      "revision": "c648f872666458559e8f72a451146ec1a12afd17",
+      "installedRun": 48016008833,
+      "installedSummarySha256": "af5e1d2d8dfaf86ea2765d150d831cc084b298861bd083e017ff56146083e797",
+      "installedPassed": 21,
+      "installedFailed": 0,
+      "installedSkipped": 0,
+      "sqlPreflight": "PASS",
+      "retainedResourcesPreserved": true,
+      "ciRun": 48016009023,
+      "ciAttempt": 2,
+      "protectedContextsPassed": 6,
+      "metadataRun": 48016122234,
+      "successfulCheckRuns": 15,
+      "distinctSuccessfulCheckNames": 14,
+      "initialCiAttempt": "The native Supabase job stopped during disposable service startup. The second attempt passed."
+    },
     "earlierRuns": [
       {
         "revision": "a390fac06d2daf7c98271a7bdda3f5ebac869958",
@@ -63,11 +81,31 @@
   },
   "review": {
     "engineering": "Advisory source review identified incomplete designation readback. The tested revision verifies the complete persisted manifest and original digest, with revocation actor, timestamp, digest and audit readback. Source re-review found the readback gap resolved.",
-    "integration": "OPEN: exact-head Product Owner Major Event authorization and applicable code review and thread resolution.",
+    "currentHeadTechnicalReview": {
+      "record": "https://github.com/YousefE1bana/shifaa-project/pull/677#pullrequestreview-6240646237",
+      "actor": "AmiraSaad747",
+      "provenance": "Codex-assisted engineering source review recorded as a GitHub review comment.",
+      "blockingFindings": 0,
+      "unresolvedThreadsAtMerge": 0,
+      "scope": "The calling transaction supplies authoritative facility scope and admission. The deployment supplies the offline trusted approval source."
+    },
     "independentAssuranceIssue": 658
   },
+  "integration": {
+    "class": "Major Event",
+    "authorization": "https://github.com/YousefE1bana/shifaa-project/pull/677#issuecomment-7517216244",
+    "authorizationProvenance": "AmiraSaad747 transcribed the Product Owner's exact-head decision from the SHIFAA assignment chat on 2026-12-08.",
+    "mergedAt": "2026-12-08T12:40:45Z",
+    "squashCommit": "9a62a089751f5c4187b1dcfb3f6ef5405973b024",
+    "reviewedTreeMatchesIntegratedTree": true,
+    "primaryCheckout": "SYNCED"
+  },
+  "artifactFinalization": {
+    "status": "PASS",
+    "scope": "T015 engineering records and evidence preservation. The published candidate, reviewed tree, installed result and protected squash are traceable. Amira retained and checked private receipts in the workstation evidence index. Worktrees and branches were preserved."
+  },
   "remaining": [
-    "Complete the authorized protected integration and primary checkout reconciliation before closing T015 or beginning T017.",
+    "Independent assurance remains open under issue #658.",
     "T020 retains the complete independent non-owner forced-RLS checkpoint. T021 retains complete integrated foundation execution."
   ],
   "readiness": "NOT_APPROVED"
