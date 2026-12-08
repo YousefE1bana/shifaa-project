@@ -34,6 +34,10 @@ const additions = new Map([
     'c0f6b303b9c5f142400b2ba9a0680dce36c9b90db0cfc8f9e5b9193418c73c71',
   ],
   [
+    `${directory}/20261112001204_f012_prescribing.sql`,
+    'cf5c25598ea558c0db2766ad9ad0b1a75a7318312308c5f9865f0f203865f3bb',
+  ],
+  [
     `${directory}/20261112001209_f003_workforce_eligibility.sql`,
     'dc5130a7288e77584d3c049f5be36076ec0456baca27065632ca116980a25cb4',
   ],

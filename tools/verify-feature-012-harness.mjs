@@ -5842,6 +5842,48 @@ function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signing
   assert.equal(result.cases.skipped, 0);
 }
 
+function runPrescribingSchema(db, upgrade) {
+  applySealedF011(db);
+  const migration = additivePaths.find((path) => path.endsWith('_f012_prescribing.sql'));
+  assert.ok(migration, 'T023 migration is outside the candidate inventory');
+  const paths = upgrade
+    ? [...additivePaths.filter((path) => path !== migration), migration]
+    : additivePaths;
+  const result = (receipt.prescribingSchema = { upgrade, migrations: [] });
+  for (const path of paths) {
+    const bytes = readCandidateMigration(root, path);
+    const observed = observedSql(db, bytes);
+    result.migrations.push({
+      path,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      ...observed,
+    });
+    assert.equal(observed.exit, 0, path);
+  }
+  seedWriterAdmission(db);
+  const path = 'infra/db/tests/feature-012-prescribing-schema.sql';
+  const bytes = readFileSync(safeSource(root, path));
+  result.assertions = observedSql(db, bytes);
+  result.assertions.sha256 = createHash('sha256').update(bytes).digest('hex');
+  const cases = [
+    ...result.assertions.stdout.matchAll(/^T023[|]([a-z0-9_-]+)[|](pass|fail)\r?$/gm),
+  ].map((match) => ({ name: match[1], result: match[2] }));
+  result.cases = cases;
+  assert.equal(result.assertions.exit, 0, 'Prescribing schema SQL did not complete');
+  assert.ok(
+    result.assertions.stdout.split(/\r?\n/).includes('T023_COMPLETE'),
+    'Incomplete T023 transcript',
+  );
+  assert.equal(cases.length, 48, 'Expected every contracted T023 observation');
+  assert.equal(
+    new Set(cases.map(({ name }) => name)).size,
+    cases.length,
+    'Duplicate T023 observation',
+  );
+  const failed = cases.filter(({ result }) => result === 'fail');
+  assert.deepEqual(failed, [], 'Prescribing schema assertions failed');
+}
+
 function runFoundationRls(db) {
   stage = 'T020 foundation RLS against installed non-owner roles';
   const path = 'infra/db/tests/feature-012-foundation-rls.sql';
@@ -5888,6 +5930,8 @@ async function admit() {
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
+  const prescribingSchema =
+    onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
   const foundationRls = onlyArgument === '--foundation-rls';
   const foundationCheckpoint = onlyArgument === '--foundation-checkpoint';
   const coordinator = foundationRls || foundationCheckpoint || onlyArgument === '--coordinator';
@@ -5992,6 +6036,7 @@ async function admit() {
   const redOnly = argumentsList.length === 1 && argumentsList[0] === '--source-fence-red';
   const upgrade = argumentsList.length === 1 && argumentsList[0] === '--source-fence-upgrade';
   const sqlOnly =
+    prescribingSchema ||
     atomicity ||
     writerCatalog ||
     Boolean(predecessorSql) ||
@@ -6115,7 +6160,10 @@ async function admit() {
           /Retained container denied/,
         );
       }
-      if (atomicity) {
+      if (prescribingSchema) {
+        stage = 'T023 schema and non-owner controls in the disposable PostgreSQL database';
+        runPrescribingSchema(source, onlyArgument === '--prescribing-schema-upgrade');
+      } else if (atomicity) {
         runAtomicity(source);
       } else if (predecessorAllergy) {
         runPredecessorAllergyWriters(source, predecessorAllergy);
@@ -6158,6 +6206,10 @@ async function admit() {
         writers: 'PASS_T012_PREDECESSOR_ALLERGY_WRITERS',
         'care-predicates': 'PASS_T012_PREDECESSOR_CARE_PREDICATES',
       }[predecessorAllergy];
+      return;
+    }
+    if (prescribingSchema) {
+      receipt.status = 'PASS_T023_PRESCRIBING_SCHEMA';
       return;
     }
     receipt.status = atomicity

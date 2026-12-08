@@ -7,6 +7,8 @@ on:
       - 'supabase/migrations/20261112001200_f012_source_admission.sql'
       - 'supabase/migrations/20261112001201_f012_native_guard.sql'
       - 'supabase/migrations/20261112001203_f012_roster.sql'
+      - 'supabase/migrations/20261112001204_f012_prescribing.sql'
+      - 'infra/db/tests/feature-012-prescribing-schema.sql'
       - 'supabase/migrations/20261112001210_f012_receipt_executor_isolation.sql'
       - 'infra/db/tests/feature-012-source-fence.sql'
       - 'infra/db/tests/feature-012-roster.sql'
@@ -61,6 +63,34 @@ jobs:
           import { readFileSync } from 'node:fs';
           const { base, status, stage, preservation } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
           console.log(JSON.stringify({ base, status, stage, resourcesPreserved: preservation?.matches }, null, 2));
+          NODE
+            test "$result" -eq 0 || exit "$result"
+          done
+      - name: Verify T023 schema on fresh and existing foundation installations
+        run: |
+          for mode in prescribing-schema prescribing-schema-upgrade; do
+            set +e
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
+            result=$?
+            set -e
+            node --input-type=module - "$RUNNER_TEMP/$mode.json" <<'NODE' > ".tmp/f012-candidate-evidence/$mode-summary.json"
+          import { readFileSync } from 'node:fs';
+          const r = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const proof = r.prescribingSchema;
+          const cases = proof?.cases ?? [];
+          console.log(JSON.stringify({
+            base: r.base,
+            status: r.status,
+            stage: r.stage,
+            upgrade: proof?.upgrade,
+            resourcesPreserved: r.preservation?.matches,
+            sealedMigrations: r.predecessor?.migrations.length,
+            migrations: proof?.migrations.map(({ path, sha256, exit }) => ({ path, sha256, exit })),
+            sqlExit: proof?.assertions?.exit,
+            sqlSha256: proof?.assertions?.sha256,
+            passed: cases.filter(({ result }) => result === 'pass').length,
+            failed: cases.filter(({ result }) => result === 'fail').map(({ name }) => name),
+          }, null, 2));
           NODE
             test "$result" -eq 0 || exit "$result"
           done
