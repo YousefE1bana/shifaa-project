@@ -121,19 +121,20 @@ defineFeature012RosterCases(async (input, actionAt) => {
     otherReviewerPersonId: id(input.otherReviewerPerson),
     actionAt,
   };
-  const read = (candidate = actorScope) =>
-    api.begin(async (tx) => {
-      if (candidate.deploymentId !== config.deploymentId) {
-        await assert.rejects(retainSourceCapture(tx, candidate), { code: '42501' });
-        return null;
-      }
-      const capture = await retainSourceCapture(tx, config);
-      await capture.generation(scope);
-      await tx`select set_config('shifaa.person_id', ${personId}, true),
+  const read = async (candidate = actorScope) => {
+    const inTransaction = () =>
+      api.begin(async (tx) => {
+        const capture = await retainSourceCapture(tx, candidate);
+        await capture.generation(scope);
+        await tx`select set_config('shifaa.person_id', ${personId}, true),
                     set_config('shifaa.principal', ${userId}, true),
                     set_config('shifaa.facility_id', ${facilityId}, true)`;
-      return readCurrentReviewerDesignation(tx, candidate);
-    });
+        return readCurrentReviewerDesignation(tx, candidate);
+      });
+    if (candidate.deploymentId === config.deploymentId) return inTransaction();
+    await assert.rejects(inTransaction, { code: '42501' });
+    return null;
+  };
   last = { read, personId, userId, applyRevision };
   return {
     async hasDesignation(request) {
