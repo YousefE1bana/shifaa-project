@@ -213,7 +213,10 @@ export function createPostgresFeature012Coordinator(input: {
     },
     async lockIdempotency(tx, scope, mode) {
       const lock = await idempotency.lockFeature012(tx, scope, mode);
-      return lock ? { lock, completed: lock.state === 'completed' } : undefined;
+      if (!lock) return undefined;
+      if (lock.state !== 'completed') return { lock, replayTarget: undefined };
+      if (!lock.targetId) throw missingReceipt();
+      return { lock, replayTarget: { targetId: lock.targetId } };
     },
     checkRequest: (lock, scope) => idempotency.checkFeature012Request(lock, scope),
     openReceipt: (lock) => open(protection, lock),

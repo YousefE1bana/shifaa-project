@@ -11,6 +11,7 @@ const maxScopeMembers = 10_000;
 
 export type Feature012Source = { producer: string; scope: string };
 export type Feature012Generations<Source> = readonly { source: Source; generation: bigint }[];
+type ReplayTarget = Readonly<{ targetId: string }> | undefined;
 
 export interface Feature012IdempotencyScope {
   actor: string;
@@ -77,12 +78,23 @@ export interface Feature012Mutation<Tx, Source extends Feature012Source> {
   sources: readonly Source[];
   // These ports use only the supplied transaction. The owning use case retains
   // its subranks in order and checks its own resource, source, and CAS predicates.
-  retainF011(tx: Tx, generations: Feature012Generations<Source>, replay: boolean): Promise<void>;
-  retainAggregates(tx: Tx, replay: boolean): Promise<void>;
-  retainAuthority(tx: Tx, replay: boolean): Promise<void>;
-  retainProjection(tx: Tx, replay: boolean): Promise<void>;
+  // The locked original target identifies the rows to retain for replay.
+  // Its receipt still needs to be authenticated and cleared for disclosure.
+  retainF011(
+    tx: Tx,
+    generations: Feature012Generations<Source>,
+    replay: ReplayTarget,
+  ): Promise<void>;
+  retainAggregates(tx: Tx, replay: ReplayTarget): Promise<void>;
+  retainAuthority(tx: Tx, replay: ReplayTarget): Promise<void>;
+  retainProjection(tx: Tx, replay: ReplayTarget): Promise<void>;
   capture(tx: Tx, generations: Feature012Generations<Source>): Promise<readonly Capture<Source>[]>;
-  requireCurrent(tx: Tx, phase: CurrentnessPhase, actionAt: string): Promise<void>;
+  requireCurrent(
+    tx: Tx,
+    phase: CurrentnessPhase,
+    actionAt: string,
+    replay: ReplayTarget,
+  ): Promise<void>;
   authorizeReplay(
     tx: Tx,
     receipt: Pick<Feature012Receipt, 'targetId' | 'targetVersion' | 'binding'>,
@@ -115,7 +127,7 @@ export interface Feature012CoordinatorPorts<Tx, Source extends Feature012Source,
     tx: Tx,
     scope: Feature012IdempotencyScope,
     mode: Mode,
-  ): Promise<{ lock: Lock; completed: boolean } | undefined>;
+  ): Promise<{ lock: Lock; replayTarget: ReplayTarget } | undefined>;
   checkRequest(lock: Lock, scope: Feature012IdempotencyScope): void;
   openReceipt(lock: Lock): Feature012Receipt;
   complete(tx: Tx, lock: Lock, receipt: Feature012Receipt): Promise<void>;
@@ -254,31 +266,32 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
     const admission = await this.ports.retainAdmission(tx, context);
     const reservation = await this.ports.lockIdempotency(tx, scope, mode);
     await this.ports.retainNative(tx, context);
-    const replay = reservation?.completed ?? mode === 'reconcile';
+    if (!reservation) throw unavailable();
+    const { lock, replayTarget } = reservation;
     const generations = [];
     for (const source of sources) {
       generations.push({ source, generation: await admission.lockGeneration(source) });
     }
-    await mutation.retainF011(tx, generations, replay);
-    await mutation.retainAggregates(tx, replay);
-    await mutation.retainAuthority(tx, replay);
-    await mutation.retainProjection(tx, replay);
+    await mutation.retainF011(tx, generations, replayTarget);
+    await mutation.retainAggregates(tx, replayTarget);
+    await mutation.retainAuthority(tx, replayTarget);
+    await mutation.retainProjection(tx, replayTarget);
 
     const current = async (phase: CurrentnessPhase) => {
       remaining();
       await this.ports.retainNative(tx, context);
       const actionAt = await this.ports.databaseTime(tx);
-      await mutation.requireCurrent(tx, phase, actionAt);
+      await mutation.requireCurrent(tx, phase, actionAt, replayTarget);
       remaining();
       return actionAt;
     };
-    if (replay) {
+    if (replayTarget) {
       const actionAt = await current('replay');
-      if (!reservation) throw unavailable();
-      this.ports.checkRequest(reservation.lock, scope);
-      const receipt = this.ports.openReceipt(reservation.lock);
+      this.ports.checkRequest(lock, scope);
+      const receipt = this.ports.openReceipt(lock);
       const { targetId, targetVersion, binding } = receipt;
       if (
+        targetId !== replayTarget.targetId ||
         binding.personId !== context.personId ||
         binding.deploymentId !== context.deploymentId ||
         binding.facilityId !== context.facilityId ||
@@ -291,8 +304,12 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
       await current('replay');
       return receipt;
     }
-    if (!reservation || mode === 'reconcile') throw unavailable();
-    this.ports.checkRequest(reservation.lock, scope);
+    if (mode === 'reconcile') {
+      await current('replay');
+      this.ports.checkRequest(lock, scope);
+      throw unavailable();
+    }
+    this.ports.checkRequest(lock, scope);
     assertCompleteCapture(sources, await mutation.capture(tx, generations));
 
     const effect = await mutation.apply(tx, await current('effect'), (source) =>
@@ -317,7 +334,7 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
         rosterRevision,
       },
     };
-    await this.ports.complete(tx, reservation.lock, receipt);
+    await this.ports.complete(tx, lock, receipt);
     remaining();
     return receipt;
   }

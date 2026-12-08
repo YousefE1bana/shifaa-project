@@ -5782,7 +5782,7 @@ function runCoordinator(db, auth, probe, fixtures) {
     const output = '/tmp/coordinator-vitest.json';
     const run = spawnSync(process.execPath, [
       '/opt/deps/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1',
-      '--reporter=json', '--outputFile=' + output, entry,
+      '--reporter=default', '--reporter=json', '--outputFile=' + output, entry,
     ], {
       cwd: '/tmp/f012-core-api',
       env: { ...process.env, F012_COORDINATOR_SYSTEM: system },

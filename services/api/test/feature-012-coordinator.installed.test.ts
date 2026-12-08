@@ -147,6 +147,7 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
   async function attempt(fixture = participants[0]!) {
     const bound = await context(fixture);
     const targetId = randomUUID();
+    const requestScope = randomUUID();
     const requestId = randomUUID();
     const key = randomUUID();
     const assignment = randomUUID();
@@ -160,12 +161,20 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
       trail.push(phase);
       transactions.push(row.transaction);
     };
+    const retain = (
+      tx: TransactionSql,
+      phase: string,
+      replay: { targetId: string } | undefined,
+    ) => {
+      if (replay) expect(replay.targetId).toBe(targetId);
+      return observe(tx, replay ? 'replay-' + phase : phase);
+    };
     const mutation: Mutation = {
       context: bound,
       request: {
         method: 'POST',
         route,
-        resourceId: targetId,
+        resourceId: requestScope,
         key,
         action: bound.action,
         body: { test: 1 },
@@ -173,16 +182,17 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
       sources: [roster, content],
       async retainF011(tx, sources, replay) {
         expect(sources.map(({ source }) => source)).toEqual([content, roster]);
-        await observe(tx, replay ? 'replay-f011' : 'f011');
+        await retain(tx, 'f011', replay);
       },
-      retainAggregates: (tx, replay) => observe(tx, replay ? 'replay-aggregates' : 'aggregates'),
-      retainAuthority: (tx, replay) => observe(tx, replay ? 'replay-authority' : 'authority'),
-      retainProjection: (tx, replay) => observe(tx, replay ? 'replay-projection' : 'projection'),
+      retainAggregates: (tx, replay) => retain(tx, 'aggregates', replay),
+      retainAuthority: (tx, replay) => retain(tx, 'authority', replay),
+      retainProjection: (tx, replay) => retain(tx, 'projection', replay),
       async capture(tx, sources) {
         await observe(tx, 'capture');
         return sources.map(({ source }) => ({ source, memberCount: 0, complete: true }));
       },
-      async requireCurrent(tx, phase, actionAt) {
+      async requireCurrent(tx, phase, actionAt, replay) {
+        if (phase === 'replay') expect(replay?.targetId).toBe(targetId);
         await observe(tx, phase);
         times.push(actionAt);
         const [row] = await tx<{ allowed: boolean }[]>`
@@ -243,7 +253,7 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
       },
     };
     async function inspect() {
-      const hashedKey = idempotencyScopeHash('f012-key', JSON.stringify([targetId, key]));
+      const hashedKey = idempotencyScopeHash('f012-key', JSON.stringify([requestScope, key]));
       const [counts] = await owner`
         select (select count(*)::int from f012_admission.coordinator_effects where id = ${targetId}::uuid) as effect,
           (select count(*)::int from audit.events where request_id = ${requestId}::uuid) as audit,
@@ -310,8 +320,8 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
   it('rolls back all effects when PostgreSQL fails before commit', async () => {
     const test = await attempt();
     const prior = await generation();
-    const requireCurrent: Operation['requireCurrent'] = async (tx, phase, at) => {
-      await test.mutation.requireCurrent(tx, phase, at);
+    const requireCurrent: Operation['requireCurrent'] = async (tx, phase, at, replay) => {
+      await test.mutation.requireCurrent(tx, phase, at, replay);
       if (phase === 'receipt') await tx`select 1 / 0`;
     };
     await expect(coordinator.execute({ ...test.mutation, requireCurrent })).rejects.toMatchObject({
@@ -472,8 +482,8 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
     const test = await attempt();
     const prior = await generation();
     let attempts = 0;
-    const requireCurrent: Operation['requireCurrent'] = async (tx, phase, at) => {
-      await test.mutation.requireCurrent(tx, phase, at);
+    const requireCurrent: Operation['requireCurrent'] = async (tx, phase, at, replay) => {
+      await test.mutation.requireCurrent(tx, phase, at, replay);
       if (phase === 'receipt') {
         attempts++;
         await tx`do $$ begin raise exception 'synthetic transient failure' using errcode = '40001'; end $$`;
