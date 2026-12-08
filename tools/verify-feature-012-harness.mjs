@@ -5731,6 +5731,81 @@ async function runRoster(db, probe) {
   assert.equal(roster.cases.skipped, 0);
 }
 
+function runCoordinator(db, auth, probe, fixtures) {
+  applySealedF011(db, [auth, probe]);
+  const result = (receipt.coordinator = { migrations: [] });
+  for (const path of additivePaths) {
+    const bytes = readCandidateMigration(root, path);
+    const observed = observedSql(db, bytes);
+    result.migrations.push({
+      path,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      ...observed,
+    });
+    assert.equal(observed.exit, 0, path);
+  }
+  seedWriterAdmission(db);
+  sql(
+    db,
+    `ALTER ROLE shifaa_api PASSWORD '${coreApiPassword}';
+      INSERT INTO clinical.safety_source_generations
+        (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+      VALUES
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1),
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_reviewer_roster', 'deployment', '1', 1);
+      CREATE TABLE f012_admission.coordinator_authority (
+        person uuid PRIMARY KEY, facility uuid NOT NULL, allowed boolean NOT NULL
+      );
+      CREATE TABLE f012_admission.coordinator_effects (id uuid PRIMARY KEY, person uuid NOT NULL);
+      GRANT USAGE ON SCHEMA f012_admission TO shifaa_api;
+      GRANT SELECT ON f012_admission.coordinator_authority TO shifaa_api;
+      GRANT INSERT ON f012_admission.coordinator_effects TO shifaa_api;
+      SET SESSION AUTHORIZATION shifaa_api;
+      ${fixtures
+        .slice(0, 2)
+        .map(
+          ({ subject }) => `SELECT person_id FROM platform.register_identity_onboarding(
+        '${subject}', 'coordinator-${subject}', 'en-EG'
+      );`,
+        )
+        .join('\n')}
+      RESET SESSION AUTHORIZATION;`,
+  );
+  const entry = 'services/api/test/feature-012-coordinator.installed.test.ts';
+  result.sourceArchiveSha256 = stageLinkedCoreApi(probe, [entry]);
+  const target = '/tmp/f012-core-api';
+  exec(probe, ['ln', '-s', '/opt/deps/node_modules', target + '/node_modules']);
+  const launch = `
+    import { spawnSync } from 'node:child_process';
+    import { existsSync, readFileSync } from 'node:fs';
+    const [system, entry] = process.argv.slice(1);
+    const output = '/tmp/coordinator-vitest.json';
+    const run = spawnSync(process.execPath, [
+      '/opt/deps/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1',
+      '--reporter=json', '--outputFile=' + output, entry,
+    ], {
+      cwd: '/tmp/f012-core-api',
+      env: { ...process.env, F012_COORDINATOR_SYSTEM: system },
+      encoding: 'utf8',
+      timeout: 90000,
+    });
+    const report = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : {};
+    console.log(JSON.stringify({ exit: run.status ?? 1, report, stdout: run.stdout, stderr: run.stderr }));
+  `;
+  const observed = JSON.parse(
+    exec(probe, ['node', '--input-type=module', '-e', launch, db.system, entry]),
+  );
+  result.diagnostics = observed;
+  result.cases = {
+    passed: observed.report.numPassedTests ?? 0,
+    failed: observed.report.numFailedTests ?? 0,
+    skipped: (observed.report.numPendingTests ?? 0) + (observed.report.numTodoTests ?? 0),
+  };
+  assert.equal(observed.exit, 0, 'Installed T017 suite failed');
+  assert.ok(result.cases.passed > 0, 'Installed T017 suite did not execute');
+  assert.equal(result.cases.skipped, 0);
+}
+
 async function admit() {
   const argumentsList = process.argv.slice(2);
   const nativeBaseline =
@@ -5751,6 +5826,7 @@ async function admit() {
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
+  const coordinator = onlyArgument === '--coordinator';
   const writerCatalog = onlyArgument === '--participating-writer-catalog';
   const predecessorSql = new Map([
     [
@@ -5862,6 +5938,7 @@ async function admit() {
     (argumentsList.length === 1 && argumentsList[0] === '--source-fence');
   assert.deepEqual(
     roster ||
+      coordinator ||
       sqlOnly ||
       nativeBaseline ||
       nativeRefresh ||
@@ -6034,6 +6111,7 @@ async function admit() {
   }
   try {
     await runNativeAdmission({
+      coordinator,
       nativeBaseline,
       nativeRefresh,
       nativeDeadlines,
@@ -6059,6 +6137,7 @@ async function admit() {
   if (nativeDeadlines) receipt.status = 'PASS_NATIVE_DEADLINE_PRIMITIVES';
   if (nativeLogoutFirst) receipt.status = 'PASS_NATIVE_LOGOUT_FIRST';
   if (nativeRetainedGuard) receipt.status = 'PASS_NATIVE_GUARD_CONTEXT';
+  if (coordinator) receipt.status = 'PASS_T017_COORDINATOR';
   if (nativeMutation) receipt.status = 'PASS_NATIVE_MUTATION_ORDERING';
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
@@ -6076,6 +6155,7 @@ async function admit() {
 }
 
 async function runNativeAdmission({
+  coordinator,
   nativeBaseline,
   nativeRefresh,
   nativeDeadlines,
@@ -6096,7 +6176,8 @@ async function runNativeAdmission({
     nativeLogoutFirst ||
     nativeRetainedGuard ||
     nativeMutation ||
-    applicationWriter
+    applicationWriter ||
+    coordinator
       ? null
       : startDatabase('restore', 'none');
   if (restore) {
@@ -6123,9 +6204,10 @@ async function runNativeAdmission({
     nativeLogoutFirst ||
     nativeRetainedGuard ||
     nativeMutation ||
-    applicationWriter;
+    applicationWriter ||
+    coordinator;
   const signingKey =
-    authenticatedWriter || publication || predecessorNative
+    authenticatedWriter || publication || predecessorNative || coordinator
       ? {
           ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
             format: 'jwk',
@@ -6158,6 +6240,15 @@ async function runNativeAdmission({
         : {}),
       ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
       ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
+      ...(coordinator
+        ? {
+            F012_COORDINATOR_OWNER: dbPassword,
+            F012_CORE_API_PASSWORD: coreApiPassword,
+            F012_COORDINATOR_DEPLOYMENT: writerFixtureDeployment,
+            F012_COORDINATOR_EPOCH: writerFixtureEpoch,
+            F012_COORDINATOR_SIGNER: signingKey.kid,
+          }
+        : {}),
       ...(useRecoveryGateway ? { F012_RECOVERY_ANON_KEY: recoveryAnonKey } : {}),
       ...(mail ? { F012_RECOVERY_MAIL: 'true' } : {}),
       ...(nativeMutation === 'ban' || nativeMutation === 'recovery'
@@ -6185,11 +6276,16 @@ async function runNativeAdmission({
     readyRecoveryGateway(gateway, probe);
   }
   receipt.probeSha256 = createHash('sha256').update(source).digest('hex');
-  const nativeClinicalFixture = publication || predecessorNative;
+  const nativeClinicalFixture = publication || predecessorNative || coordinator;
   const phase = nativeClinicalFixture ? 'clinical-fixtures' : 'fixtures';
   const fixtures = JSON.parse(exec(probe, ['node', '-', phase], { input: source }));
   bindFixtures(db, fixtures, nativeClinicalFixture ? 4 : 2);
   receipt.syntheticSessions = fixtures;
+  if (coordinator) {
+    stage = 'T017 installed coordinator in the disposable PostgreSQL and Auth topology';
+    runCoordinator(db, auth, probe, fixtures);
+    return;
+  }
   if (nativeRetainedGuard) {
     stage = 'T011 installed NAC-1 context and privileges';
     await nativeRetainedGuardTrials(db, auth, probe, source, fixtures);

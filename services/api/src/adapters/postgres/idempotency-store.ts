@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import type { TransactionSql } from 'postgres';
+import type { JSONValue, TransactionSql } from 'postgres';
 
 import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
+import type { Feature012IdempotencyScope } from '../../modules/feature-012/coordinator.js';
 import {
   hashRequest,
   idempotencyPrincipalType,
@@ -34,6 +35,20 @@ interface IdempotencyRow {
   response_body: unknown;
   resource_type: string | null;
 }
+
+export interface LockedFeature012Idempotency {
+  readonly tx: TransactionSql;
+  readonly id: string;
+  readonly principalHash: string;
+  readonly requestHash: string;
+  readonly inserted: boolean;
+  readonly state: IdempotencyRow['state'];
+  readonly targetId: string | null;
+  readonly status: number | null;
+  readonly envelope: unknown;
+}
+
+const feature012ReceiptType = 'f012-canonical-receipt';
 
 export class PostgresIdempotencyStore implements IdempotencyStore {
   public constructor(
@@ -113,6 +128,103 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
       return this.unprotect<Record<string, string | string[]>>(value);
     }
     return value as Record<string, string | string[]>;
+  }
+
+  // Rank one of an already admitted transaction. No generic expiry sweep, nested
+  // transaction, transient staging, or cached authorization applies to this path.
+  public async lockFeature012(
+    tx: TransactionSql,
+    input: Feature012IdempotencyScope,
+    mode: 'execute' | 'reconcile',
+  ): Promise<LockedFeature012Idempotency | undefined> {
+    const scope = persistedScope({
+      principal: input.actor,
+      method: input.method,
+      route: input.route,
+      key: JSON.stringify(['f012', input.resourceId, input.key]),
+    });
+    await tx`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
+    let inserted = false;
+    if (mode === 'execute') {
+      const rows = await tx`
+        insert into platform.idempotency_records
+          (principal_type, principal_hash, method, route_template, key_hash,
+           request_hash, state, resource_type, expires_at)
+        values (${idempotencyPrincipalType}, ${scope.principalHash}, ${scope.method},
+                ${scope.routeTemplate}, ${scope.keyHash}, ${input.requestHash}, 'processing',
+                ${feature012ReceiptType}, 'infinity'::timestamptz)
+        on conflict (principal_type, principal_hash, method, route_template, key_hash) do nothing
+        returning id`;
+      inserted = rows.length === 1;
+    }
+    const [row] = await tx<(IdempotencyRow & { resource_id: string | null })[]>`
+      select id, request_hash, state, response_status, response_body, resource_type, resource_id
+      from platform.idempotency_records
+      where principal_type=${idempotencyPrincipalType} and principal_hash=${scope.principalHash}
+        and method=${scope.method} and route_template=${scope.routeTemplate} and key_hash=${scope.keyHash}
+      for update`;
+    if (!row && mode === 'reconcile') return undefined;
+    if (row?.resource_type !== feature012ReceiptType) {
+      throw new ApiPolicyError('vendor-unavailable', 503, 'The protected receipt is unavailable.');
+    }
+    return {
+      tx,
+      id: row.id,
+      principalHash: scope.principalHash,
+      requestHash: row.request_hash,
+      inserted,
+      state: row.state,
+      targetId: row.resource_id,
+      status: row.response_status,
+      envelope: row.response_body,
+    };
+  }
+
+  public checkFeature012Request(
+    lock: LockedFeature012Idempotency,
+    input: Feature012IdempotencyScope,
+  ): void {
+    if (lock.requestHash !== input.requestHash) {
+      throw new ApiPolicyError(
+        'idempotency-key-reused',
+        409,
+        'Use a new Idempotency-Key when the request changes.',
+      );
+    }
+    if (lock.state !== 'completed' && !lock.inserted) {
+      throw new ApiPolicyError(
+        'idempotency-in-progress',
+        409,
+        'The original request is still processing.',
+      );
+    }
+  }
+
+  public async completeFeature012(
+    tx: TransactionSql,
+    lock: LockedFeature012Idempotency,
+    targetId: string,
+    status: number,
+    envelope: JSONValue,
+  ): Promise<void> {
+    if (lock.tx !== tx || !lock.inserted || lock.state !== 'processing') {
+      throw new Error('F012 receipt requires its original transaction and reservation');
+    }
+    await tx`select set_config('shifaa.principal_hash',${lock.principalHash},true)`;
+    const completed = await tx`
+      update platform.idempotency_records
+      set state='completed', resource_id=${targetId}::uuid, response_status=${status},
+          response_body=${tx.json(envelope)}, updated_at=clock_timestamp()
+      where id=${lock.id}::uuid and state='processing'
+        and request_hash=${lock.requestHash} and resource_type=${feature012ReceiptType}
+      returning id`;
+    if (completed.length !== 1) {
+      throw new ApiPolicyError(
+        'vendor-unavailable',
+        503,
+        'The protected receipt could not be recorded.',
+      );
+    }
   }
 
   public async execute<T, P = undefined>(
