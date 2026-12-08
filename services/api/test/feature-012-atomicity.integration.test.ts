@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 
 const root = resolve(import.meta.dirname, '../../..');
 const explicitlyRequested = process.env['SHIFAA_RUN_F012_ATOMICITY'] === 'true';
+const installedCoordinator = process.env['SHIFAA_RUN_F012_COORDINATOR'] === 'true';
 
 it.skipIf(!explicitlyRequested)(
   'proves rollback, original-key reconciliation and current receipt authorization',
@@ -70,6 +71,25 @@ it.skipIf(!explicitlyRequested)(
     expect(records.get('changed-action')).toEqual(['42501']);
     expect(records.get('revoked')).toEqual(['42501']);
     expect(readState('after-replays', '00000')).toEqual(committed);
+  },
+  190_000,
+);
+
+it.skipIf(!installedCoordinator)(
+  'binds the atomicity scenarios to the installed guarded coordinator',
+  () => {
+    const result = spawnSync(
+      process.execPath,
+      ['tools/verify-feature-012-harness.mjs', '--coordinator'],
+      { cwd: root, encoding: 'utf8', timeout: 180_000, windowsHide: true },
+    );
+    const receipt = JSON.parse(result.stdout);
+    expect(result.status, receipt.stage).toBe(0);
+    expect(receipt.status).toBe('PASS_T017_COORDINATOR');
+    expect(receipt.preservation.matches).toBe(true);
+    expect(receipt.predecessor.migrations).toHaveLength(38);
+    expect(receipt.coordinator.migrations).toHaveLength(5);
+    expect(receipt.coordinator.cases).toEqual({ passed: 16, failed: 0, skipped: 0 });
   },
   190_000,
 );
