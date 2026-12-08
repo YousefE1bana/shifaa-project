@@ -7,6 +7,7 @@ import {
   matchesApprovedUnsignedInput,
   type PrescribingEvidence,
   type PrescribingFixtureInput,
+  type PrescribingSourceProof,
 } from './index.js';
 
 const catalog = JSON.parse(
@@ -27,7 +28,7 @@ const catalog = JSON.parse(
   }[];
 };
 
-const sources: PrescribingEvidence['sources'] = [
+const sources: readonly PrescribingSourceProof[] = [
   { kind: 'allergy', state: 'present', required: true, freshness: 'current', complete: true },
   { kind: 'medication', state: 'present', required: true, freshness: 'current', complete: true },
   { kind: 'mechanism', state: 'present', required: true, freshness: 'current', complete: true },

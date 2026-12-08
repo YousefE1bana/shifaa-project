@@ -59,12 +59,16 @@ type DraftScenario = {
 
 const actions = ['create', 'update', 'check'] as const;
 
+function bindAdmittedDraftScenario(): DraftScenario {
+  throw new Error('T026/T027 must bind the admitted draft route fixture');
+}
+
 // T026/T027 own the installed scenario bindings. Keep these assertions visible as skipped
 // until the real route and database fixture are available in the admitted harness.
 describe.skip('installed US1 draft and safety contracts (requires T026/T027)', () => {
   let scenario: DraftScenario;
   beforeEach(() => {
-    throw new Error('T026/T027 must bind the admitted draft route fixture');
+    scenario = bindAdmittedDraftScenario();
   });
 
   async function safetyResult(response: Response, action: Action): Promise<Feature012SafetyResult> {
