@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "task": "T015",
+  "issue": 526,
+  "pullRequest": 677,
+  "status": "OPEN_INSTALLED_PASS_PENDING_INTEGRATION",
+  "recordedAt": "2026-12-08",
+  "baseline": "1b79c9df0934cce6a2e9f29366e714b382c6ba8d",
+  "testedImplementation": "4bbb1f82b9778c31d92aea197a82e7c542cea141",
+  "prerequisites": ["T013", "T014"],
+  "scope": "Restricted offline synthetic roster import, immutable manifest binding, monotonic revisions, owner readback, immediate revocation, audit provenance and atomic roster generation. The caller-owned designation read binds the current existing person/account, originating facility, lane and validity interval.",
+  "verification": {
+    "hostedInstalled": {
+      "run": 48015053852,
+      "artifact": "f012-migration-chain-candidate/roster-summary.json",
+      "summarySha256": "726383e01d8144707785e855d327b17a4ba366812a19627de3e1c2b72c524b12",
+      "result": "PASS_T015_ROSTER",
+      "authoredPassed": 16,
+      "supplementaryPassed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "sqlPreflight": "PASS",
+      "retainedResourcesPreserved": true,
+      "scope": "Disposable PostgreSQL and application probe. Existing offline owner session used for import and revoke. Non-owner shifaa_api session used for designation reads, substituted deployment/person/account/facility/lane denials and independent-session retention."
+    },
+    "migrationChain": {
+      "verifierPassed": 10,
+      "failed": 0,
+      "skipped": 0,
+      "sealedMigrationsApplied": 38,
+      "additiveMigrationsApplied": 5,
+      "sourceInventory": "PASS",
+      "rosterMigrationSha256": "c0f6b303b9c5f142400b2ba9a0680dce36c9b90db0cfc8f9e5b9193418c73c71"
+    },
+    "requiredCi": {
+      "run": 48015053826,
+      "passingContexts": 6,
+      "scope": "Includes TypeScript, PostgreSQL migration and forced-RLS matrix, and the native Supabase CI context. Protected integration requires fresh checks on the current PR head."
+    },
+    "earlierRuns": [
+      {
+        "revision": "a390fac06d2daf7c98271a7bdda3f5ebac869958",
+        "run": 48013199296,
+        "result": "Roster SQL preflight passed; installed job stopped before case counts were recorded."
+      },
+      {
+        "revision": "fbdfd8bafe716a7eff8ac76d10fbd2ec1d29a811",
+        "run": 48013896592,
+        "passed": 20,
+        "failed": 1,
+        "skipped": 0,
+        "result": "The foreign-deployment denial propagated at transaction exit. The fixture was corrected to assert the whole-transaction error."
+      },
+      {
+        "revision": "d15c76399d69105ca2254bfab8a8e148d405faf9",
+        "run": 48014391779,
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0,
+        "result": "Installed behavior passed before the manifest-readback review finding was corrected and verified on the tested implementation above."
+      }
+    ]
+  },
+  "review": {
+    "engineering": "Advisory source review identified incomplete designation readback. The tested revision verifies the complete persisted manifest and original digest, with revocation actor, timestamp, digest and audit readback. Source re-review found the readback gap resolved.",
+    "integration": "OPEN: exact-head Product Owner Major Event authorization and applicable code review and thread resolution.",
+    "independentAssuranceIssue": 658
+  },
+  "remaining": [
+    "Complete the authorized protected integration and primary checkout reconciliation before closing T015 or beginning T017.",
+    "T020 retains the complete independent non-owner forced-RLS checkpoint. T021 retains complete integrated foundation execution."
+  ],
+  "readiness": "NOT_APPROVED"
+}
