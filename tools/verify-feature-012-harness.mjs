@@ -3566,7 +3566,7 @@ function stageCoreApi(probe, workspaces, sources, base = receipt.base) {
   return createHash('sha256').update(archive).digest('hex');
 }
 
-function coreApiWriter(db, probe, fixture, signingKeyId) {
+function coreApiWriter(db, probe, fixture, signingKeyId, admission) {
   const api = 'services/api';
   const workspaces = [
     api,
@@ -3589,6 +3589,8 @@ function coreApiWriter(db, probe, fixture, signingKeyId) {
       `${target}/${entry}`,
       fixture.subject,
       signingKeyId ?? 'local-fixture',
+      admission?.deploymentId ?? '',
+      admission?.admissionEpoch ?? '',
       ...workspaces,
     ]),
   );
@@ -3619,6 +3621,24 @@ function coreApiWriter(db, probe, fixture, signingKeyId) {
   };
   assert.equal(effect.exit, 0, effect.stderr);
   assert.equal(effect.stdout, '1|1|1|1\n');
+  if (admission) {
+    const { writerFirst, admissionFirst, rolledBackRequestId } = outcome.ordering;
+    for (const { holderPid, wait } of [writerFirst, admissionFirst]) {
+      assert.ok(Number.isInteger(holderPid) && holderPid > 0);
+      assert.ok(Number.isInteger(wait.pid) && wait.pid > 0);
+      assert.notEqual(wait.pid, holderPid);
+      assert.equal(wait.waitType, 'Lock');
+    }
+    assert.match(rolledBackRequestId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+    const rollback = observedSql(
+      db,
+      `SELECT count(*) FROM audit.events
+      WHERE request_id = '${rolledBackRequestId}' AND action_code = 'identity.registration.created';`,
+    );
+    receipt.coreApiWriter.rollback = rollback;
+    assert.equal(rollback.exit, 0, rollback.stderr);
+    assert.equal(rollback.stdout, '0\n');
+  }
   if (signingKeyId) {
     assert.equal(outcome.authenticated?.session, fixture.session);
     assert.equal(outcome.authenticated.keyId, signingKeyId);
@@ -5731,7 +5751,7 @@ async function runRoster(db, probe) {
   assert.equal(roster.cases.skipped, 0);
 }
 
-function runCoordinator(db, auth, probe, fixtures) {
+function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signingKeyId) {
   applySealedF011(db, [auth, probe]);
   const result = (receipt.coordinator = { migrations: [] });
   for (const path of additivePaths) {
@@ -5771,6 +5791,14 @@ function runCoordinator(db, auth, probe, fixtures) {
         .join('\n')}
       RESET SESSION AUTHORIZATION;`,
   );
+  if (foundationCheckpoint) {
+    stage = 'T021 current authenticated Core API writer on the full foundation';
+    coreApiWriter(db, probe, fixtures[2], signingKeyId, {
+      deploymentId: writerFixtureDeployment,
+      admissionEpoch: writerFixtureEpoch,
+    });
+    stage = 'T021 installed coordinator composition and retry matrix';
+  }
   const entry = 'services/api/test/feature-012-coordinator.installed.test.ts';
   result.sourceArchiveSha256 = stageLinkedCoreApi(probe, [entry]);
   const target = '/tmp/f012-core-api';
@@ -5778,14 +5806,14 @@ function runCoordinator(db, auth, probe, fixtures) {
   const launch = `
     import { spawnSync } from 'node:child_process';
     import { existsSync, readFileSync } from 'node:fs';
-    const [system, entry] = process.argv.slice(1);
+    const [system, entry, checkpoint] = process.argv.slice(1);
     const output = '/tmp/coordinator-vitest.json';
     const run = spawnSync(process.execPath, [
       '/opt/deps/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1',
       '--reporter=default', '--reporter=json', '--outputFile=' + output, entry,
     ], {
       cwd: '/tmp/f012-core-api',
-      env: { ...process.env, F012_COORDINATOR_SYSTEM: system },
+      env: { ...process.env, F012_COORDINATOR_SYSTEM: system, F012_RUN_FOUNDATION_CHECKPOINT: checkpoint },
       encoding: 'utf8',
       timeout: 90000,
     });
@@ -5793,7 +5821,15 @@ function runCoordinator(db, auth, probe, fixtures) {
     console.log(JSON.stringify({ exit: run.status ?? 1, report, stdout: run.stdout, stderr: run.stderr }));
   `;
   const observed = JSON.parse(
-    exec(probe, ['node', '--input-type=module', '-e', launch, db.system, entry]),
+    exec(probe, [
+      'node',
+      '--input-type=module',
+      '-e',
+      launch,
+      db.system,
+      entry,
+      foundationCheckpoint ? '1' : '0',
+    ]),
   );
   result.diagnostics = observed;
   result.cases = {
@@ -5802,7 +5838,7 @@ function runCoordinator(db, auth, probe, fixtures) {
     skipped: (observed.report.numPendingTests ?? 0) + (observed.report.numTodoTests ?? 0),
   };
   assert.equal(observed.exit, 0, 'Installed T017 suite failed');
-  assert.ok(result.cases.passed > 0, 'Installed T017 suite did not execute');
+  assert.equal(result.cases.passed, foundationCheckpoint ? 20 : 16, 'Installed coordinator cases');
   assert.equal(result.cases.skipped, 0);
 }
 
@@ -5853,7 +5889,8 @@ async function admit() {
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
   const foundationRls = onlyArgument === '--foundation-rls';
-  const coordinator = foundationRls || onlyArgument === '--coordinator';
+  const foundationCheckpoint = onlyArgument === '--foundation-checkpoint';
+  const coordinator = foundationRls || foundationCheckpoint || onlyArgument === '--coordinator';
   const writerCatalog = onlyArgument === '--participating-writer-catalog';
   const predecessorSql = new Map([
     [
@@ -6140,6 +6177,7 @@ async function admit() {
     await runNativeAdmission({
       coordinator,
       foundationRls,
+      foundationCheckpoint,
       nativeBaseline,
       nativeRefresh,
       nativeDeadlines,
@@ -6167,6 +6205,7 @@ async function admit() {
   if (nativeRetainedGuard) receipt.status = 'PASS_NATIVE_GUARD_CONTEXT';
   if (coordinator) receipt.status = 'PASS_T017_COORDINATOR';
   if (foundationRls) receipt.status = 'PASS_T020_FOUNDATION_RLS';
+  if (foundationCheckpoint) receipt.status = 'PASS_T021_FOUNDATION_CHECKPOINT';
   if (nativeMutation) receipt.status = 'PASS_NATIVE_MUTATION_ORDERING';
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
@@ -6186,6 +6225,7 @@ async function admit() {
 async function runNativeAdmission({
   coordinator,
   foundationRls,
+  foundationCheckpoint,
   nativeBaseline,
   nativeRefresh,
   nativeDeadlines,
@@ -6313,7 +6353,7 @@ async function runNativeAdmission({
   receipt.syntheticSessions = fixtures;
   if (coordinator) {
     stage = 'T017 installed coordinator in the disposable PostgreSQL and Auth topology';
-    runCoordinator(db, auth, probe, fixtures);
+    runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signingKey?.kid);
     if (foundationRls) runFoundationRls(db);
     return;
   }
