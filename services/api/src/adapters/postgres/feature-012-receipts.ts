@@ -168,20 +168,29 @@ export function createPostgresFeature012Coordinator(input: {
   const { repository, continuity, idempotency, protection, role } = input;
   return new Feature012Coordinator({
     async begin<T>(work: (tx: TransactionSql) => Promise<T>, remaining: () => number): Promise<T> {
+      // The existing scope probe does no SQL. Its callback cannot fail.
+      const nested = await repository
+        .withExistingRawTransaction(async () => true)
+        .catch(() => false);
+      if (nested) throw new Error('The operation requires an outermost transaction');
       let callbackCompleted = false;
       try {
-        return await repository.withFreshRawTransaction(async (tx) => {
-          remaining();
-          await tx`set transaction isolation level read committed`;
-          const budget = remaining();
-          await tx`select set_config('transaction_timeout', ${String(budget)}, true),
-                          set_config('statement_timeout', ${statementBudget(budget)}, true),
-                          set_config('lock_timeout', ${String(Math.min(2_000, budget))}, true)`;
-          const receipt = await continuity.withNativeAuthorityTransaction(work);
-          remaining();
-          callbackCompleted = true;
-          return receipt;
-        });
+        // The native transaction guard also rejects an inherited, expired
+        // repository scope before the first SQL statement in the callback.
+        return await repository.withRawTransaction(() =>
+          continuity.withNativeAuthorityTransaction(async (tx) => {
+            remaining();
+            await tx`set transaction isolation level read committed`;
+            const budget = remaining();
+            await tx`select set_config('transaction_timeout', ${String(budget)}, true),
+                            set_config('statement_timeout', ${statementBudget(budget)}, true),
+                            set_config('lock_timeout', ${String(Math.min(2_000, budget))}, true)`;
+            const receipt = await work(tx);
+            remaining();
+            callbackCompleted = true;
+            return receipt;
+          }),
+        );
       } catch (error) {
         if (callbackCompleted && commitMayHaveSucceeded(error))
           throw new Feature012CommitUncertain();

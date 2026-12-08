@@ -80,11 +80,6 @@ export class PostgresIdentityRepository implements IdentityRepository {
     ) as Promise<T>;
   }
 
-  public withFreshRawTransaction<T>(work: (sql: TransactionSql) => Promise<T>): Promise<T> {
-    if (this.scope.getStore()) throw new Error('The operation requires an outermost transaction');
-    return this.withRawTransaction(work);
-  }
-
   public async withExistingRawTransaction<T>(
     work: (sql: TransactionSql) => Promise<T>,
   ): Promise<T> {

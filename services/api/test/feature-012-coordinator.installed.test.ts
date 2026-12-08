@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import postgres, { type TransactionSql } from 'postgres';
@@ -334,13 +335,11 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
 
   it('preserves a commit after response loss and reconciles exactly the original request', async () => {
     const test = await attempt();
-    const transact = repository.withFreshRawTransaction.bind(repository);
-    const lost = vi
-      .spyOn(repository, 'withFreshRawTransaction')
-      .mockImplementationOnce(async (work) => {
-        await transact(work);
-        throw new Error('Synthetic post-commit response loss');
-      });
+    const transact = repository.withRawTransaction.bind(repository);
+    const lost = vi.spyOn(repository, 'withRawTransaction').mockImplementationOnce(async (work) => {
+      await transact(work);
+      throw new Error('Synthetic post-commit response loss');
+    });
     try {
       await expect(coordinator.execute(test.mutation)).rejects.toBeInstanceOf(
         Feature012CommitUncertain,
@@ -559,9 +558,13 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
 
   it('rejects entry inside another transaction so it cannot commit out of order', async () => {
     const test = await attempt();
-    await repository.withRawTransaction(async () => {
+    const expired = await repository.withRawTransaction(async () => {
       await expect(coordinator.execute(test.mutation)).rejects.toThrow('outermost transaction');
+      return AsyncLocalStorage.snapshot();
     });
+    await expired(() =>
+      expect(coordinator.execute(test.mutation)).rejects.toThrow('active repository transaction'),
+    );
     expect(test.trail).toEqual([]);
     expect(await test.inspect()).toEqual(none);
   });
