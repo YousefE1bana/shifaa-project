@@ -5822,6 +5822,7 @@ function runFoundationRls(db) {
   };
   assert.equal(result.exit, 0, 'Foundation RLS SQL did not complete');
   assert.ok(result.stdout.split(/\r?\n/).includes('T020_COMPLETE'), 'Incomplete RLS transcript');
+  assert.equal(cases.length, 55, 'Expected every contracted T020 observation');
   assert.equal(cases.length, new Set(cases.map(({ name }) => name)).size, 'Duplicate case IDs');
   const failed = cases.filter((observed) => observed.result === 'fail');
   assert.equal(

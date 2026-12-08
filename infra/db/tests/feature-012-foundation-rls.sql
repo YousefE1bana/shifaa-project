@@ -38,7 +38,7 @@ SELECT person AS attending FROM f012_admission.coordinator_authority
 WHERE person <> :'fixture_person'::uuid ORDER BY person LIMIT 1
 \gset fixture_
 SELECT gen_random_uuid() AS facility, gen_random_uuid() AS foreign_facility,
-       gen_random_uuid() AS roster, gen_random_uuid() AS case_id,
+       gen_random_uuid() AS roster, gen_random_uuid() AS case_id, gen_random_uuid() AS shared_record,
        gen_random_uuid() AS foreign_deployment, gen_random_uuid() AS foreign_epoch
 \gset fixture_
 
@@ -52,6 +52,15 @@ VALUES
    'active', 'C', 'Cairo', 'Test', 'Synthetic address', :'fixture_person'),
   (:'fixture_foreign_facility', 'clinic', 'عيادة اختبار', 'Foreign synthetic T020 clinic',
    'active', 'C', 'Cairo', 'Test', 'Synthetic address', :'fixture_person');
+
+UPDATE identity.people SET profile_status = 'active' WHERE id = :'fixture_person';
+INSERT INTO platform.idempotency_records (
+  id, principal_type, principal_hash, method, route_template, key_hash, request_hash,
+  state, expires_at
+)
+VALUES (:'fixture_shared_record', 'sha256-v1', :'fixture_principal_hash', 'POST',
+        '/synthetic-ordinary-idempotency', repeat('d',64), repeat('e',64),
+        'processing', statement_timestamp() + interval '1 day');
 
 SELECT platform.f012_roster_writer_v1(:'fixture_deployment', :'fixture_epoch') AS generation
 \gset
@@ -274,6 +283,16 @@ RESET SESSION AUTHORIZATION;
 BEGIN;
 SET SESSION AUTHORIZATION shifaa_f011_executor;
 SELECT set_config('shifaa.person_id', :'fixture_person', true) \g /dev/null
+SELECT pg_temp.t020_check('f011-same-person-ordinary-record-visible', count(*) = 1)
+FROM platform.idempotency_records WHERE id = :'fixture_shared_record';
+WITH changed AS (
+  UPDATE platform.idempotency_records SET updated_at = statement_timestamp()
+  WHERE id = :'fixture_shared_record' RETURNING 1
+)
+SELECT pg_temp.t020_check('f011-same-person-ordinary-write-permitted', count(*) = 1) FROM changed;
+SELECT pg_temp.t020_check('f011-cannot-relabel-ordinary-record-as-f012-receipt',
+  pg_temp.t020_denied(format('UPDATE platform.idempotency_records SET resource_type=%L WHERE id=%L',
+    'f012-canonical-receipt', :'fixture_shared_record')));
 SELECT pg_temp.t020_check('f011-same-person-protected-receipt-hidden', count(*) = 0)
 FROM platform.idempotency_records WHERE id = :'fixture_receipt';
 WITH changed AS (
