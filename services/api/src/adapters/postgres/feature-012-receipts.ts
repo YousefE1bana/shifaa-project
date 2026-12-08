@@ -151,6 +151,12 @@ function transactionUnavailable(error: unknown): boolean {
   );
 }
 
+function statementBudget(remainingMs: number): string {
+  // Cancel active SQL early enough for PostgreSQL to acknowledge a rollback
+  // before the hard transaction timeout closes the connection.
+  return String(Math.max(1, remainingMs - 150));
+}
+
 export function createPostgresFeature012Coordinator(input: {
   repository: PostgresIdentityRepository;
   continuity: PostgresIdentityContinuityService;
@@ -169,7 +175,7 @@ export function createPostgresFeature012Coordinator(input: {
           await tx`set transaction isolation level read committed`;
           const budget = remaining();
           await tx`select set_config('transaction_timeout', ${String(budget)}, true),
-                          set_config('statement_timeout', ${String(budget)}, true),
+                          set_config('statement_timeout', ${statementBudget(budget)}, true),
                           set_config('lock_timeout', ${String(Math.min(2_000, budget))}, true)`;
           const receipt = await continuity.withNativeAuthorityTransaction(work);
           remaining();
@@ -193,6 +199,9 @@ export function createPostgresFeature012Coordinator(input: {
       }
     },
     isConfirmedRetryableAbort: confirmedRetryableAbort,
+    async limitStatement(tx, remainingMs) {
+      await tx`select set_config('statement_timeout', ${statementBudget(remainingMs)}, true)`;
+    },
     retainAdmission: retainSourceWriter,
     async retainNative(tx, context) {
       await tx`select set_config('shifaa.person_id', ${context.personId}, true),
@@ -213,10 +222,7 @@ export function createPostgresFeature012Coordinator(input: {
     },
     async lockIdempotency(tx, scope, mode) {
       const lock = await idempotency.lockFeature012(tx, scope, mode);
-      if (!lock) return undefined;
-      if (lock.state !== 'completed') return { lock, replayTarget: undefined };
-      if (!lock.targetId) throw missingReceipt();
-      return { lock, replayTarget: { targetId: lock.targetId } };
+      return lock ? { lock, completed: lock.state === 'completed' } : undefined;
     },
     checkRequest: (lock, scope) => idempotency.checkFeature012Request(lock, scope),
     openReceipt: (lock) => open(protection, lock),

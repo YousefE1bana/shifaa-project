@@ -435,14 +435,22 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
     expect(await test.inspect()).toEqual(committed);
   });
 
-  it('rejects tampered protected receipt bytes under an otherwise current session', async () => {
-    const test = await attempt();
-    await coordinator.execute(test.mutation);
+  it('rejects tampered protected receipt bytes and targets before retaining replay rows', async () => {
+    const invalidEnvelope = await attempt();
+    const invalidTarget = await attempt();
+    await coordinator.execute(invalidEnvelope.mutation);
+    await coordinator.execute(invalidTarget.mutation);
     await owner`update platform.idempotency_records
       set response_body = jsonb_set(response_body, '{authTag}', '"AAAAAAAAAAAAAAAAAAAAAA"')
-      where resource_id = ${test.targetId}::uuid`;
-    await expect(coordinator.reconcile(test.mutation)).rejects.toMatchObject({ status: 503 });
-    expect(await test.inspect()).toEqual(committed);
+      where resource_id = ${invalidEnvelope.targetId}::uuid`;
+    await owner`update platform.idempotency_records
+      set resource_id = ${randomUUID()}::uuid where resource_id = ${invalidTarget.targetId}::uuid`;
+    for (const stored of [invalidEnvelope, invalidTarget]) {
+      stored.trail.length = 0;
+      await expect(coordinator.reconcile(stored.mutation)).rejects.toMatchObject({ status: 503 });
+      expect(stored.trail).toEqual([]);
+      expect(await stored.inspect()).toEqual(committed);
+    }
   });
 
   it('rejects incomplete and oversized captures and leaves no effect', async () => {

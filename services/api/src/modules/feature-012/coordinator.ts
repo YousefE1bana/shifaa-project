@@ -78,8 +78,8 @@ export interface Feature012Mutation<Tx, Source extends Feature012Source> {
   sources: readonly Source[];
   // These ports use only the supplied transaction. The owning use case retains
   // its subranks in order and checks its own resource, source, and CAS predicates.
-  // The locked original target identifies the rows to retain for replay.
-  // Its receipt still needs to be authenticated and cleared for disclosure.
+  // Replay uses the authenticated original target for retention. Only the
+  // opaque target is exposed to these ports before disclosure is authorized.
   retainF011(
     tx: Tx,
     generations: Feature012Generations<Source>,
@@ -114,6 +114,7 @@ export interface Feature012CoordinatorPorts<Tx, Source extends Feature012Source,
   // Reject only after its rollback or commit attempt settles.
   begin<T>(work: (tx: Tx) => Promise<T>, remaining: () => number): Promise<T>;
   isConfirmedRetryableAbort(error: unknown): boolean;
+  limitStatement(tx: Tx, remainingMs: number): Promise<void>;
   retainAdmission(
     tx: Tx,
     context: ServerVerifiedNativeContext,
@@ -127,7 +128,7 @@ export interface Feature012CoordinatorPorts<Tx, Source extends Feature012Source,
     tx: Tx,
     scope: Feature012IdempotencyScope,
     mode: Mode,
-  ): Promise<{ lock: Lock; replayTarget: ReplayTarget } | undefined>;
+  ): Promise<{ lock: Lock; completed: boolean } | undefined>;
   checkRequest(lock: Lock, scope: Feature012IdempotencyScope): void;
   openReceipt(lock: Lock): Feature012Receipt;
   complete(tx: Tx, lock: Lock, receipt: Feature012Receipt): Promise<void>;
@@ -263,46 +264,57 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
     remaining: () => number,
   ): Promise<Feature012Receipt> {
     const { context } = mutation;
+    const limit = () => this.ports.limitStatement(tx, remaining());
     const admission = await this.ports.retainAdmission(tx, context);
     const reservation = await this.ports.lockIdempotency(tx, scope, mode);
+    await limit();
     await this.ports.retainNative(tx, context);
     if (!reservation) throw unavailable();
-    const { lock, replayTarget } = reservation;
+    const { lock } = reservation;
+    const prior = reservation.completed ? this.ports.openReceipt(lock) : undefined;
+    const replayTarget = prior ? { targetId: prior.targetId } : undefined;
+    if (prior) {
+      const { binding } = prior;
+      if (
+        binding.personId !== context.personId ||
+        binding.deploymentId !== context.deploymentId ||
+        binding.facilityId !== context.facilityId ||
+        binding.caseId !== context.caseId ||
+        binding.purpose !== context.purpose
+      )
+        throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
+    }
     const generations = [];
     for (const source of sources) {
+      await limit();
       generations.push({ source, generation: await admission.lockGeneration(source) });
     }
+    await limit();
     await mutation.retainF011(tx, generations, replayTarget);
+    await limit();
     await mutation.retainAggregates(tx, replayTarget);
+    await limit();
     await mutation.retainAuthority(tx, replayTarget);
+    await limit();
     await mutation.retainProjection(tx, replayTarget);
 
     const current = async (phase: CurrentnessPhase) => {
-      remaining();
+      await limit();
       await this.ports.retainNative(tx, context);
       const actionAt = await this.ports.databaseTime(tx);
       await mutation.requireCurrent(tx, phase, actionAt, replayTarget);
       remaining();
       return actionAt;
     };
-    if (replayTarget) {
+    if (prior) {
       const actionAt = await current('replay');
       this.ports.checkRequest(lock, scope);
-      const receipt = this.ports.openReceipt(lock);
-      const { targetId, targetVersion, binding } = receipt;
-      if (
-        targetId !== replayTarget.targetId ||
-        binding.personId !== context.personId ||
-        binding.deploymentId !== context.deploymentId ||
-        binding.facilityId !== context.facilityId ||
-        binding.caseId !== context.caseId ||
-        binding.action !== context.action ||
-        binding.purpose !== context.purpose
-      )
+      const { targetId, targetVersion, binding } = prior;
+      if (binding.action !== context.action)
         throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
       await mutation.authorizeReplay(tx, { targetId, targetVersion, binding }, actionAt);
       await current('replay');
-      return receipt;
+      return prior;
     }
     if (mode === 'reconcile') {
       await current('replay');
@@ -310,12 +322,15 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
       throw unavailable();
     }
     this.ports.checkRequest(lock, scope);
+    await limit();
     assertCompleteCapture(sources, await mutation.capture(tx, generations));
 
-    const effect = await mutation.apply(tx, await current('effect'), (source) =>
-      admission.advance(source),
-    );
+    const actionAt = await current('effect');
+    await limit();
+    const effect = await mutation.apply(tx, actionAt, (source) => admission.advance(source));
+    await limit();
     await mutation.appendAudit(tx, effect);
+    await limit();
     await mutation.appendOutbox(tx, effect);
     await current('receipt');
     const { evidenceDigest, assignmentId, rosterRevision, ...response } = effect;
@@ -334,6 +349,7 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
         rosterRevision,
       },
     };
+    await limit();
     await this.ports.complete(tx, lock, receipt);
     remaining();
     return receipt;
