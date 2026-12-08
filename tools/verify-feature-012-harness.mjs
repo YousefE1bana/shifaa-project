@@ -3621,6 +3621,24 @@ function coreApiWriter(db, probe, fixture, signingKeyId, admission) {
   };
   assert.equal(effect.exit, 0, effect.stderr);
   assert.equal(effect.stdout, '1|1|1|1\n');
+  if (admission) {
+    const { writerFirst, admissionFirst, rolledBackRequestId } = outcome.ordering;
+    for (const { holderPid, wait } of [writerFirst, admissionFirst]) {
+      assert.ok(Number.isInteger(holderPid) && holderPid > 0);
+      assert.ok(Number.isInteger(wait.pid) && wait.pid > 0);
+      assert.notEqual(wait.pid, holderPid);
+      assert.equal(wait.waitType, 'Lock');
+    }
+    assert.match(rolledBackRequestId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+    const rollback = observedSql(
+      db,
+      `SELECT count(*) FROM audit.events
+      WHERE request_id = '${rolledBackRequestId}' AND action_code = 'identity.registration.created';`,
+    );
+    receipt.coreApiWriter.rollback = rollback;
+    assert.equal(rollback.exit, 0, rollback.stderr);
+    assert.equal(rollback.stdout, '0\n');
+  }
   if (signingKeyId) {
     assert.equal(outcome.authenticated?.session, fixture.session);
     assert.equal(outcome.authenticated.keyId, signingKeyId);
