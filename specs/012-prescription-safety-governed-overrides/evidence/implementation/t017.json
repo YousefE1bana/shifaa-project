@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "task": "T017",
+  "issue": 528,
+  "pullRequest": 679,
+  "status": "INTEGRATED_ENGINEERING_ACCEPTED",
+  "recordedAt": "2026-12-08",
+  "baseline": "66ede87569f0b965124506b50f4538af26573d8e",
+  "integratedHead": "e1fb60c0ab8199135fe157c35871714eb0f7a7e7",
+  "prerequisites": ["T011", "T013", "T015", "T016"],
+  "scope": "Synthetic guarded coordinator with caller-owned transaction boundaries, consolidated lock ordering, fresh authority, bounded retry, atomic effects, canonical protected receipts and original-key reconciliation.",
+  "verification": {
+    "installed": {
+      "profile": "Disposable PostgreSQL and synthetic T016 coordinator probe",
+      "command": "node tools/verify-feature-012-harness.mjs --coordinator",
+      "result": "PASS_T017_COORDINATOR",
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0,
+      "runnerExit": 0,
+      "receiptSha256": "dc098454d28d00175738a7bb03a66f25f310d07fdd14e760691e9b52a4618ae7",
+      "sourceArchiveSha256": "4ca389140e86d2de5e665127b25869e7876adfbc9d644ebd050c06f4e9485c21",
+      "retainedResourcesPreserved": true,
+      "scope": "Atomic commit and rollback, before-commit failure, after-commit response loss, original-key recovery, changed body/action/precondition conflicts, current local and native authority, receipt binding, retry and independent-session ordering.",
+      "earlierAttempt": "All installed assertions passed, but resource inventory comparison failed. The same head was rerun serially and the preservation check passed."
+    },
+    "migrationChain": {
+      "sealedMigrationsApplied": 38,
+      "additiveMigrationsApplied": 5,
+      "pathAndHashMatches": 43,
+      "verifierPassed": 10,
+      "verifierFailed": 0,
+      "verifierSkipped": 0
+    },
+    "ordinaryOffline": {
+      "checksPassed": 9,
+      "sourcePreserved": true,
+      "comprehensive": false
+    },
+    "requiredCi": {
+      "run": 48070996042,
+      "attempt": 1,
+      "protectedContextsPassed": 6,
+      "metadataRuns": [48070996249, 48071085227],
+      "successfulCheckRuns": 15,
+      "distinctSuccessfulCheckNames": 14,
+      "previousHead": "33362badef5cb1e1ca86e6bf5c1eaabfabd21720",
+      "previousHeadDisposition": "CI rejected a change to a sealed T013 file. The approved bytes were restored and the final coordinator composes through existing transaction interfaces."
+    }
+  },
+  "review": {
+    "record": "https://github.com/YousefE1bana/shifaa-project/pull/679#pullrequestreview-6241564007",
+    "actor": "AmiraSaad747",
+    "provenance": "Codex-assisted engineering source review recorded as a GitHub review comment.",
+    "blockingFindingsAtMerge": 0,
+    "unresolvedThreadsAtMerge": 0,
+    "independentAssuranceIssue": 658
+  },
+  "integration": {
+    "class": "Major Event",
+    "authorization": "https://github.com/YousefE1bana/shifaa-project/pull/679#issuecomment-7520537151",
+    "authorizationProvenance": "AmiraSaad747 transcribed Yousef Osama's exact-head decision from the SHIFAA assignment chat on 2026-12-08.",
+    "mergedAt": "2026-12-08T14:44:13Z",
+    "squashCommit": "85f881044e211a5c8036b410abc4b047dbf34c17",
+    "reviewedTreeMatchesIntegratedTree": true,
+    "primaryCheckout": "SYNCED"
+  },
+  "artifactFinalization": {
+    "status": "PASS",
+    "scope": "Revision-bound engineering evidence and preservation. Raw receipts and earlier attempts stay in the hashed private workstation evidence index. Worktrees and branches were preserved."
+  },
+  "remaining": [
+    "Independent assurance remains open under issue #658.",
+    "T020 owns independent non-owner forced-RLS execution. T021 owns execution of the complete integrated foundation checkpoint.",
+    "Product-route acceptance and clinical and production readiness remain outstanding."
+  ],
+  "readiness": "NOT_APPROVED"
+}
