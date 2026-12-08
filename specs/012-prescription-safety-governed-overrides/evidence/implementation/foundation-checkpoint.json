@@ -1,0 +1,360 @@
+{
+  "schemaVersion": 1,
+  "checkpoint": "F012 foundation",
+  "task": "T021",
+  "issue": 532,
+  "pullRequest": 683,
+  "scope": "Integrated synthetic engineering foundation in the approved disposable verification harness",
+  "recordedAt": "2026-12-08",
+  "startingIntegratedMain": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+  "testedCommit": "904ec5d26b68e32cda31af2fa83df7a7b159af47",
+  "integratedCommit": "63a6db082b92d68fbc639fc7d727fecad07e5571",
+  "prerequisites": ["T008", "T010", "T012", "T014", "T016", "T018", "T020"],
+  "source": {
+    "admission": "harness-admission.json",
+    "approvedPlan": "../../plan.md",
+    "foundationConfiguration": "../../contract-amendment/plan-closure-consolidated-v0.2.0.md",
+    "nativeProfile": "../../contract-amendment/native-authority-nac1-successor-v0.1.0.md",
+    "sealedPredecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+    "sealedMigrationsApplied": 38,
+    "additiveMigrationsApplied": 6,
+    "failedMigrations": 0,
+    "coordinatorArchiveSha256": "2a5d839c700548e372a30bf4baa3c798c0fa8fca9cd48cd9606bd6d0bb03eaf4",
+    "coreApiWriterArchiveSha256": "009cf7384fb2a58a1f32f4a39c4c807b82b6792cc154c5d01bd065f7f438e050",
+    "dependencyInputSha256": "2790fbfc4c7a1c67dea3ff6f47285425cb139ff1e947c0b54661613d3e192736",
+    "runtime": "Windows docker-desktop, disposable Linux containers, Node 24.22.1, pnpm 11.13.1",
+    "images": {
+      "postgresSha256": "99b1729aeb0bac314445024fc149fbd39306170b61dd50800ccf180327ab3459",
+      "goTrueSha256": "362659ca70eaa75ba05bbaf963caa84c1c5afe5e8fbf0777e17b830dd5f0f60a",
+      "probeSha256": "5776e8ce41e999c93d85c9afb0f634ce940b433baa6c9a80513a65fa2ea0215d"
+    },
+    "authProfile": {
+      "jwtAlgorithm": "ES256",
+      "jwtExpirySeconds": 900,
+      "inactivityMinutes": 45,
+      "sessionTimebox": "23h45m",
+      "refreshTokenRotation": true,
+      "totp": true,
+      "issuerProfile": "Run-owned disposable GoTrue"
+    },
+    "roles": {
+      "guardedApi": "shifaa_api, non-owner, NOBYPASSRLS",
+      "sqlNegativeMatrix": "Actual isolated roles from T020",
+      "owner": "Independent fixture creation/readback and controlled native/roster test transactions"
+    }
+  },
+  "verification": [
+    {
+      "commit": "904ec5d26b68e32cda31af2fa83df7a7b159af47",
+      "command": "node tools/verify-feature-012-harness.mjs --foundation-checkpoint",
+      "exit": 0,
+      "status": "PASS_T021_FOUNDATION_CHECKPOINT",
+      "receiptSha256": "4f9848ca6aaaaf528c971fd225d830f84a86c40ad236ce50099ca431e87ba7c4",
+      "summary": "One full-chain database hosted the configured Core API onboarding transaction, authenticated consent grant and withdrawal, and guarded coordinator. Rollback, response loss, receipt isolation, original-key recovery, dependency changes, contention, attempt budget, stale epoch, unknown source, native deadlock, revocation and logout were asserted.",
+      "cases": {
+        "executed": 20,
+        "passed": 20,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "commit": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+      "command": "node tools/verify-feature-012-harness.mjs --foundation-rls",
+      "exit": 0,
+      "status": "PASS_T020_FOUNDATION_RLS",
+      "receiptSha256": "dd697fed416c7337c7e2e0b6bfb1a34caf208ca195dd532b12ae8cc3a7cbe297",
+      "summary": "Full 44-file chain. Independently verified 55 non-owner SQL outcomes, including cross-boundary reads, restricted helpers, forged context, and independent F011 and F012 receipt executor access. The additional 16 installed coordinator cases overlap the combined suite.",
+      "cases": {
+        "executed": 55,
+        "passed": 55,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "commit": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+      "command": "node tools/verify-feature-012-harness.mjs --roster",
+      "exit": 0,
+      "status": "PASS_T015_ROSTER",
+      "receiptSha256": "67d892573fb6f0c8cfde703e61f3a072660b074930cd360b6b9deea74b1f42ad",
+      "summary": "Deployed roster adapter and offline provisioning. The mode covers designations, current bindings, effective dates, expiry, stale and monotonic revisions, revocation and generation.",
+      "cases": {
+        "executed": 21,
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "commit": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+      "command": "node tools/verify-feature-012-harness.mjs --native-retained-guard",
+      "exit": 0,
+      "status": "PASS_NATIVE_GUARD_CONTEXT",
+      "receiptSha256": "181be2d512bb94525ec3e3caf9ae68887c088072af77a0271b3d83e830715708",
+      "summary": "Actual GoTrue sessions and the installed native guard verified 11 expected-success and 32 expected-denial or conflict queries, plus independent waits and the additional expiry-after-wait assertion.",
+      "cases": {
+        "executed": 43,
+        "passed": 43,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "commit": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+      "command": "node tools/verify-feature-012-harness.mjs --native-refresh",
+      "exit": 0,
+      "status": "PASS_NATIVE_REFRESH_ORDERING",
+      "receiptSha256": "321c82e14db69d61a006f7c731eea7698c31b5cc7f26a88587e932f2b14d5234",
+      "summary": "Observed both lock orders with native HTTP refresh and fresh retry after release. SQL timeout in refresh-first order was expected.",
+      "cases": {
+        "executed": 2,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "unit": "ordering trials"
+      }
+    },
+    {
+      "commit": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+      "command": "node tools/verify-feature-012-harness.mjs --native-deadlines",
+      "exit": 0,
+      "status": "PASS_NATIVE_DEADLINE_PRIMITIVES",
+      "receiptSha256": "d86998ba7e2345e3c4b3a29815631bd2fa3ea742813bf7dac7c42aa5fa4cc738",
+      "summary": "Verified before/equal/after NotAfter and a fresh deadline check after a confirmed independent PostgreSQL wait.",
+      "cases": {
+        "executed": 4,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "unit": "boundary and wait assertions"
+      }
+    },
+    {
+      "commit": "f8d286030f9e01e73b97566bf464e9d12b27e311",
+      "command": "node tools/verify-feature-012-harness.mjs --participating-recovery-restriction",
+      "exit": 0,
+      "status": "PASS_T012_FOCUSED_WRITER_SQL",
+      "receiptSha256": "239520eecca0a85727b03f2066f22a378f9fbee078d660b9d17b1a020cb2606c",
+      "summary": "Recovery restriction staging participated in both rank-zero lock orders in the approved focused predecessor mode.",
+      "cases": {
+        "executed": 2,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "unit": "ordering trials"
+      }
+    },
+    {
+      "commit": "f8d286030f9e01e73b97566bf464e9d12b27e311",
+      "command": "node tools/verify-feature-012-harness.mjs --participating-family-grant",
+      "exit": 0,
+      "status": "PASS_T012_FOCUSED_WRITER_SQL",
+      "receiptSha256": "2f3412fc05d808c16444954030507383efe118eb5601342f73ca7f0a7bbda35c",
+      "summary": "Pending delegation activation participated in both rank-zero lock orders in the approved focused predecessor mode.",
+      "cases": {
+        "executed": 2,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "unit": "ordering trials"
+      }
+    },
+    {
+      "commit": "f8d286030f9e01e73b97566bf464e9d12b27e311",
+      "command": "node tools/verify-feature-012-harness.mjs --participating-workforce-termination",
+      "exit": 0,
+      "status": "PASS_T012_FOCUSED_WRITER_SQL",
+      "receiptSha256": "96d92ad56be15d785527dafa77ea7f478e3e9358507478be151cea6736b9ee84",
+      "summary": "Clinical workforce membership termination participated in both orders in the approved focused predecessor mode.",
+      "cases": {
+        "executed": 2,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "unit": "ordering trials"
+      }
+    },
+    {
+      "commit": "904ec5d26b68e32cda31af2fa83df7a7b159af47",
+      "command": "node --test tools/verify-feature-012-migration-chain.test.mjs",
+      "exit": 0,
+      "status": "PASS",
+      "receiptSha256": "90207426fc001db632d1aaa93c7e0429b8a9e0b09d18117ced7c710ec5b70fe9",
+      "cases": {
+        "executed": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "independentSessions": {
+    "observedWith": "PostgreSQL pg_blocking_pids and pg_stat_activity wait_event_type=Lock. Numbers are ephemeral disposable backend PIDs and transaction IDs.",
+    "onboardingWriterFirst": {
+      "holderPid": 842,
+      "waiterPid": 844,
+      "rolledBackRegistrationAuditRows": 0
+    },
+    "onboardingAdmissionFirst": {
+      "holderPid": 843,
+      "waiterPid": 842,
+      "committedPersonPatientRelationshipAndAuditCounts": [1, 1, 1, 1]
+    },
+    "nativeRowDeadlock": {
+      "holderPid": 895,
+      "coordinatorWaiterPid": 896,
+      "abortedSqlstate": "40P01",
+      "abortedTransaction": "1512",
+      "freshTransaction": "1513",
+      "effectsBeforeRetry": 0,
+      "committedBundlesAfterRetry": 1,
+      "originalKeyReconciled": true
+    },
+    "rosterRevocation": {
+      "guardedHolderPid": 904,
+      "revocationWaiterPid": 895,
+      "committedRosterRevision": 2,
+      "rosterGenerationIncrement": 1,
+      "originalKeyReplayStatus": 403,
+      "newKeyEffectStatus": 403,
+      "additionalBundles": 0
+    }
+  },
+  "writerHttp": {
+    "noSessionStatus": 401,
+    "grantStatus": 201,
+    "withdrawalStatus": 200,
+    "grantDomainAuditOutboxCounts": [1, 1, 1],
+    "withdrawalDomainAuditOutboxCounts": [1, 1, 1]
+  },
+  "retryMatrix": {
+    "temporaryDependencyChange": "Observed fresh authoritative reads in a new PostgreSQL transaction with the original key.",
+    "confirmedAbortAndBound": "Installed fixture used an actual PostgreSQL 40001 abort and asserted the retry bound. The inverse native row ordering test observed an actual server-selected 40P01 and distinct retry transaction.",
+    "boundedWait": "Independent admission holder and database action budget were exercised. Their configured cap and terminal outcomes are asserted by the installed tests.",
+    "unknownCommit": "A committed response-loss simulation reconciled the original key without another protected effect. Changed body, action and precondition were rejected.",
+    "currentAuthority": "Original-key replay required current native, local and roster authority. Logout or committed roster revocation denied disclosure."
+  },
+  "retainedResourcePreservation": {
+    "matchingHostInventory": true,
+    "containers": 12,
+    "volumes": 4,
+    "rawReceipts": "Restricted workstation custody. Individual SHA-256 hashes above bind the private receipts.",
+    "clinicalOrLiveDeployment": false
+  },
+  "reusedEvidence": [
+    {
+      "task": "T010 and T011",
+      "record": "t010-t011-integration-decision.md",
+      "use": "Native HTTP and equality predecessor cases. Current installed and native refresh modes were executed as separate profiles."
+    },
+    {
+      "task": "T012",
+      "record": "t012-writer-coverage.md",
+      "use": "Writer inventory and owning contract attribution."
+    },
+    {
+      "task": "T013",
+      "record": "foundation-handoff-2026-12-07.md",
+      "use": "Approved predecessor both-order and drain results for the remaining admitted writer paths."
+    },
+    {
+      "task": "T019",
+      "record": "t019.json",
+      "use": "Exact-byte pure digest and envelope vectors. Installed coordinator re-exercised protected receipt encoding, tamper and atomic boundaries. T020/T021 role isolation was executed separately."
+    }
+  ],
+  "earlierRuns": [
+    {
+      "commit": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+      "command": "node tools/verify-feature-012-harness.mjs --participating-writers",
+      "exit": 2,
+      "status": "FAILED_LEGACY_ORDERING_DIAGNOSTIC",
+      "receiptSha256": "66bdc9d73f199ba35fab00e0366f5fcb60009a5a8d99922705ad244ac64f8920",
+      "finding": "The diagnostic invoked the historical onboarding SQL directly without the configured owning Core API writer transaction. Both onboarding orders failed. The independent recovery worker orders passed. The source fence and its wrong/unknown scope expected denials executed before the ordering failure."
+    },
+    {
+      "commit": "e912826d2d81a5cdc501c0501da9905ae2c85270",
+      "command": "node tools/verify-feature-012-harness.mjs --participating-authenticated-core-api-writer",
+      "exit": 2,
+      "status": "FAILED_LEGACY_UNBOUND_WRITER_DIAGNOSTIC",
+      "receiptSha256": "ee055934ee2d8d252d19705140017816ad88327cd169e4cecc269fcb1a656ee0",
+      "finding": "The earlier mode installs the predecessor plus the source fence and leaves the Core API writer unbound. Its native consent-grant assertion failed. The current full-chain configured writer passed grant, withdrawal and the independent onboarding ordering checks."
+    },
+    {
+      "commit": "48bc3ac49dbe74f25d06c24b092deee27bb78fda",
+      "command": "node tools/verify-feature-012-harness.mjs --foundation-checkpoint",
+      "exit": 2,
+      "status": "FAILED_INCOMPLETE_REVOCATION_FIXTURE",
+      "receiptSha256": "2ef75384e3f3096eacfafee1dcf0060cc3690c9ccd136e285d92a57acc143b62",
+      "cases": {
+        "executed": 20,
+        "passed": 19,
+        "failed": 1,
+        "skipped": 0
+      },
+      "finding": "The fixture omitted the required revocation reference and manifest digest. The corrected run supplies both and verifies the committed generation change."
+    }
+  ],
+  "limitations": [
+    "The live native refresh ordering run and the installed coordinator deadlock case use separate admitted runs. The coordinator's inverse native row ordering is induced by an independent disposable fixture transaction.",
+    "The roster revocation race uses the installed roster writer SQL boundary and provenance fields. The offline provisioner import, revocation and manifest readback are also covered by the separate installed roster mode.",
+    "Scheduler, external scanners, future story mutations, restore and fresh epoch readback, deployment resources and live authorization are outside this checkpoint. T084 retains restore acceptance.",
+    "Independent specialist assurance is open under #658. F012 #493 remains open. Clinical and production readiness remain NOT_APPROVED, with clinical assessment not_fully_checked."
+  ],
+  "acceptance": {
+    "status": "INTEGRATED_ENGINEERING_ACCEPTED",
+    "review": "https://github.com/YousefE1bana/shifaa-project/pull/683#pullrequestreview-6246423868",
+    "reviewType": "Codex developer-session technical review comment",
+    "requiredCurrentHeadChecks": {
+      "mandatoryContexts": 6,
+      "ci": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48124783186",
+      "metadata": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48124783189",
+      "technicalReviewUnresolvedThreads": 0,
+      "observedTotal": 14
+    },
+    "verifiedCandidateArtifact": {
+      "workflow": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48124783208",
+      "artifact": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48124783208/artifacts/16194684930",
+      "summaries": {
+        "foundation-checkpoint": {
+          "sha256": "313f5c10f7914feda3f385606f0dab5851d7cfb37f3c4d698ded8fb15bc71c43",
+          "passed": 20,
+          "failed": 0,
+          "skipped": 0
+        },
+        "foundation-rls": {
+          "sha256": "11577e04a8c9eb5e3848c1db4836d0a8922eb290f02a2e3c7ff437297afdb785",
+          "passed": 55,
+          "failed": 0,
+          "skipped": 0
+        },
+        "native-retained-guard": {
+          "sha256": "22c1d3a7d49463c84df084f74d2ae28da45e2e1bb71c52b495f554e8baae9396",
+          "status": "PASS_NATIVE_GUARD_CONTEXT"
+        },
+        "roster": {
+          "sha256": "a7abf7bddb6022a12b09aa54fd826e4241be133ffb1f580fcb72725ae8ae1368",
+          "passed": 21,
+          "failed": 0,
+          "skipped": 0
+        },
+        "source-fence": {
+          "sha256": "d0c5f13899195edce9385d05802cecb9a3eece4f2dfe0f8eb3a13d9742762190",
+          "status": "PASS_SOURCE_FENCE_SQL"
+        },
+        "source-fence-upgrade": {
+          "sha256": "d0c5f13899195edce9385d05802cecb9a3eece4f2dfe0f8eb3a13d9742762190",
+          "status": "PASS_SOURCE_FENCE_SQL"
+        }
+      }
+    },
+    "independentAssurance": "OPEN_658",
+    "clinicalAndProduction": "NOT_APPROVED"
+  },
+  "protectedPayloadReadback": {
+    "staticProtectionAndDigestVectors": "See T019 for exact scope and deferred production surfaces.",
+    "installed": "Canonical tuple stored in AES-256-GCM envelope. No raw request ID, base64 payload, or plain response headers in stored row. Expiry stored as infinity. Before-commit failure leaves zero effect, audit, outbox and idempotency. Altered authentication tag and substituted target were denied before replay; current local, native and roster authority required for disclosure.",
+    "scope": "The test-owned effect and protected receipt exercise foundation composition. Actual protected draft, override, and release payload output/redaction, records surviving clinical validity transitions, and production retention remain assigned to subsequent owning tasks and OPEN-LEGAL-002."
+  }
+}

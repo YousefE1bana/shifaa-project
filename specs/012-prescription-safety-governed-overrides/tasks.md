@@ -145,7 +145,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 - [X] T019 [NFR-SEC-002, NFR-PRIV-002, NFR-PRIV-004, NFR-DATA-002, NFR-PORT-001] Implement F012 payload protection port/local adapter and canonical evidence/reliance encoding with separate aggregate CAS; bind retention classes without inventing durations or production key custody and expose the new feature entry point without vendor imports — `services/api/src/modules/feature-012/protection.ts`, `packages/core/src/feature-012/digests.ts`, `packages/core/src/feature-012/index.ts`, `packages/core/src/index.ts`, `packages/core/package.json`
   - Depends on: `T018`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t019.json` — Protection/golden-vector tests pass; all field constraints quoted below preserved; clinicalEvidenceDigest excludes request CAS, relianceDigest binds own lane/assignment/designation, opposite-lane CAS does not change clinical evidence; AC-02, AC-08, AC-14, AC-15.
-  - [Local implementation acceptance and installed-case prerequisites](evidence/implementation/t019.json) for Issue #530. PR #620 integrated the verified local protection and digest implementation. Installed executor separation, application output redaction and persisted retention remain open under T020/T021, the owning schema and mutation checkpoints, and T077.
+  - [Local implementation acceptance and installed-case prerequisites](evidence/implementation/t019.json) for Issue #530. PR #620 integrated the verified local protection and digest implementation. T020 and T021 verified executor isolation and protected receipts in the disposable foundation. Actual route output redaction and clinical validity transitions remain with their owning schema and mutation checkpoints and T077.
 
   Verbatim model constraints for this task (accepted resolutions above prevail):
 
@@ -160,9 +160,10 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t020.json` — Inspect raw SQL identity/role/policy outcomes, ENABLE+FORCE RLS/default deny, owner/worker/direct-role rejection and no broad Auth/F011 executor privilege; tester success alone is not security acceptance; AC-06, AC-10, AC-14.
   - [Engineering acceptance and integration evidence](evidence/implementation/t020.json) records 55 installed non-owner forced-RLS passes, 16 installed coordinator passes, the additive F011/F012 receipt isolation policy and the protected squash of PR #681. Independent assurance remains open under #658.
 
-- [ ] T021 [NFR-SEC-001, NFR-SEC-003, NFR-SEC-005, NFR-QUALITY-001] Execute foundational admission/native/writer/roster/protection/idempotency/RLS checkpoint on the separately admitted harness before enabling any story mutation — `specs/012-prescription-safety-governed-overrides/evidence/implementation/foundation-checkpoint.json`
+- [X] T021 [NFR-SEC-001, NFR-SEC-003, NFR-SEC-005, NFR-QUALITY-001] Execute foundational admission/native/writer/roster/protection/idempotency/RLS checkpoint on the separately admitted harness before enabling any story mutation — `specs/012-prescription-safety-governed-overrides/evidence/implementation/foundation-checkpoint.json`
   - Depends on: `T008, T010, T012, T014, T016, T018, T020`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t021.json` — Attach commit, source/config/profile, actual commands/exits, independent sessions, raw lock/wait/rollback/receipt evidence and omissions. All applicable foundation tests green; unknown writer/configuration keeps dependent effects disabled, not a mock PASS; AC-06, AC-09, AC-10, AC-12, AC-14.
+  - [Integrated checkpoint](evidence/implementation/foundation-checkpoint.json) and [engineering receipt](evidence/implementation/t021.json) record the installed coordinator, non-owner RLS, roster, writer ordering and native profiles. Independent assurance remains open under #658.
 
 ## Phase 3 — US1 / J-01: prepare, check and correct
 
