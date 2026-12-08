@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08",
+  "startingMain": "8b5d7cfc0519cfdb353e890c4b5de1922cb3f510",
+  "scope": "Synthetic engineering only",
+  "task": "T023",
+  "issue": 534,
+  "status": "SCHEMA_ENGINEERING_ACCEPTANCE",
+  "testedSource": "60c4e4d137d8bae9731cc202d5820d4d21a10480",
+  "prerequisites": ["T022"],
+  "migration": "supabase/migrations/20261112001204_f012_prescribing.sql",
+  "migrationSha256": "cf5c25598ea558c0db2766ad9ad0b1a75a7318312308c5f9865f0f203865f3bb",
+  "assertionSuite": "infra/db/tests/feature-012-prescribing-schema.sql",
+  "assertionSha256": "b8785c0cb8348b3834887b68e69d464ab72f18134e7355cbade8bbcd640979a5",
+  "profile": "Pinned disposable PostgreSQL without external networking or retained mounts",
+  "runs": [
+    {
+      "mode": "fresh",
+      "command": "node tools/verify-feature-012-harness.mjs --prescribing-schema",
+      "exit": 0,
+      "migrationsApplied": 45,
+      "checks": {
+        "executed": 48,
+        "passed": 48,
+        "failed": 0,
+        "skipped": 0
+      },
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t023-prescribing-schema-60c4e4d137d8.json",
+        "sha256": "55c57c44abeef94b4e08935e13d965feb226f0ee7b939d691cfb6e0cb6a553bd"
+      }
+    },
+    {
+      "mode": "upgrade of installed foundation",
+      "command": "node tools/verify-feature-012-harness.mjs --prescribing-schema-upgrade",
+      "exit": 0,
+      "migrationsApplied": 45,
+      "checks": {
+        "executed": 48,
+        "passed": 48,
+        "failed": 0,
+        "skipped": 0
+      },
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t023-prescribing-schema-upgrade-60c4e4d137d8.json",
+        "sha256": "f16cfb56fde60fea8615f0d4aa53463402225d041777a52be9b10515aadff1c5"
+      }
+    }
+  ],
+  "migrationVerifier": {
+    "command": "node --test tools/verify-feature-012-migration-chain.test.mjs",
+    "testedSource": "c894719dc4da32470d366f52313b7bc0a833d284",
+    "exit": 0,
+    "executed": 10,
+    "passed": 10,
+    "failed": 0,
+    "skipped": 0,
+    "privateReceipt": {
+      "id": "migration-verifier-c894719dc4da.log",
+      "sha256": "a2eada1e1ff2a37ae763beb7370fec8bfb2576e439e7225d3c48a19d8dd2fe8c"
+    }
+  },
+  "coverage": [
+    "Seven forced-RLS relations",
+    "Current admitted non-owner Core API context and denials",
+    "Immutable scope, revision, captured evidence and checks",
+    "Sealed item carrier and protected payload shape",
+    "Replacement intent and mechanism binding"
+  ],
+  "deferred": [
+    {
+      "task": "T026",
+      "scope": "Installed guarded mutations and native authority retention on US1 operation paths"
+    },
+    {
+      "task": "T030",
+      "scope": "Integrated US1 checkpoint"
+    }
+  ],
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED"
+}

@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08",
+  "startingMain": "8b5d7cfc0519cfdb353e890c4b5de1922cb3f510",
+  "scope": "Synthetic engineering only",
+  "task": "T022",
+  "issue": 533,
+  "status": "AUTHORING_ACCEPTANCE",
+  "testedSource": "c894719dc4da32470d366f52313b7bc0a833d284",
+  "prerequisites": ["T003", "T005", "T021"],
+  "artifacts": [
+    "packages/core/src/feature-012/prescribing-policy.test.ts",
+    "services/api/test/feature-012-drafts.integration.test.ts"
+  ],
+  "policy": {
+    "executed": 25,
+    "passed": 25,
+    "failed": 0,
+    "skipped": 0,
+    "catalogRows": 15,
+    "exit": 0
+  },
+  "routes": {
+    "executed": 0,
+    "passed": 0,
+    "failed": 0,
+    "skipped": 28,
+    "exit": 0,
+    "executionOwners": ["T026", "T027"],
+    "checkpoint": "T030",
+    "coverage": {
+      "sourceRows": 15,
+      "requiredProducerRollback": 3,
+      "evidenceLevelsAndStale": 3,
+      "replacementIntent": 7
+    }
+  },
+  "staticCatalog": {
+    "command": "node specs/012-prescription-safety-governed-overrides/test-preparation/validate.mjs",
+    "exit": 0,
+    "fixtureSealsMatched": 5,
+    "sha256": "ed52199cf60be11b854ccbfa5835693eaab8019fd318c55e23ea0bfdad9feef1"
+  },
+  "privateReceipt": {
+    "id": "focused-final-c894719dc4da.log",
+    "sha256": "3ffda84b89b401318d41bc42e7a323cf14b7b3ac8e03b368a7a001c91008d17d"
+  },
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED"
+}
