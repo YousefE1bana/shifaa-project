@@ -66,8 +66,8 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
       max: 1,
       connect_timeout: 5,
     });
-    const [database] =
-      await owner`select system_identifier::text as system from pg_catalog.pg_control_system()`;
+    const [database] = await owner<{ system: string }[]>`
+      select system_identifier::text as system from pg_catalog.pg_control_system()`;
     expect(database?.system).toBe(system);
     repository = new PostgresIdentityRepository(
       'postgresql://shifaa_api:' + required('F012_CORE_API_PASSWORD') + '@db:5432/postgres',
@@ -243,7 +243,7 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
       },
     };
     async function inspect() {
-      const hashedKey = idempotencyScopeHash('key', JSON.stringify(['f012', targetId, key]));
+      const hashedKey = idempotencyScopeHash('f012-key', JSON.stringify([targetId, key]));
       const [counts] = await owner`
         select (select count(*)::int from f012_admission.coordinator_effects where id = ${targetId}::uuid) as effect,
           (select count(*)::int from audit.events where request_id = ${requestId}::uuid) as audit,
@@ -256,10 +256,13 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
   }
 
   async function generation() {
-    const [read] = await owner`select generation::text from clinical.safety_source_generations
+    const [read] = await owner<
+      { generation: string }[]
+    >`select generation::text from clinical.safety_source_generations
       where deployment_id = ${deploymentId}::uuid and admission_epoch = ${admissionEpoch}::uuid
         and producer_key = ${content.producer} and scope_key = ${content.scope}`;
-    return BigInt(read?.generation);
+    if (!read) throw new Error('Missing synthetic source generation');
+    return BigInt(read.generation);
   }
 
   const none = { effect: 0, audit: 0, outbox: 0, idempotency: 0, state: null };
@@ -295,8 +298,8 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
     expect(test.times[1]! > test.times[0]!).toBe(true);
     expect(await test.inspect()).toEqual(committed);
     expect(await generation()).toBe(prior + 1n);
-    const [stored] =
-      await owner`select response_body::text as body, response_headers as headers, expires_at::text as expires
+    const [stored] = await owner<{ body: string; headers: unknown; expires: string }[]>`
+        select response_body::text as body, response_headers as headers, expires_at::text as expires
       from platform.idempotency_records where resource_id = ${test.targetId}::uuid`;
     expect(stored?.body).toContain('F012_PAYLOAD_AES_256_GCM_V1');
     expect(stored?.body).not.toContain(test.requestId);
@@ -503,6 +506,46 @@ describe.skipIf(!process.env['F012_COORDINATOR_SYSTEM'])('installed T017 coordin
     }
     expect(await test.inspect()).toEqual(none);
   }, 10_000);
+
+  it('commits only once for concurrent requests using the same key', async () => {
+    const test = await attempt();
+    const before = await generation();
+    const [first, second] = await Promise.all([
+      coordinator.execute(test.mutation),
+      coordinator.execute(test.mutation),
+    ]);
+    expect(first).toEqual(second);
+    expect(test.trail.filter((phase) => phase === 'apply')).toHaveLength(1);
+    expect(test.trail.filter((phase) => phase === 'disclosure')).toHaveLength(1);
+    expect(new Set(test.transactions).size).toBe(2);
+    expect(await generation()).toBe(before + 1n);
+    expect(await test.inspect()).toEqual(committed);
+  });
+
+  it('rolls back when the database transaction reaches the total action budget', async () => {
+    const test = await attempt();
+    const apply: Operation['apply'] = async (tx, at, advance) => {
+      const effect = await test.mutation.apply(tx, at, advance);
+      await tx`select pg_sleep(6)`;
+      return effect;
+    };
+    const before = await generation();
+    await expect(coordinator.execute({ ...test.mutation, apply })).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(test.trail.filter((phase) => phase === 'apply')).toHaveLength(1);
+    expect(await generation()).toBe(before);
+    expect(await test.inspect()).toEqual(none);
+  }, 12_000);
+
+  it('rejects entry inside another transaction so it cannot commit out of order', async () => {
+    const test = await attempt();
+    await repository.withRawTransaction(async () => {
+      await expect(coordinator.execute(test.mutation)).rejects.toThrow('outermost transaction');
+    });
+    expect(test.trail).toEqual([]);
+    expect(await test.inspect()).toEqual(none);
+  });
 
   it('denies original-key reconciliation after native logout', async () => {
     const fixture = participants[1]!;

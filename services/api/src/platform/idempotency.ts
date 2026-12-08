@@ -30,7 +30,10 @@ export function hashRequest(body: unknown): string {
 
 export const idempotencyPrincipalType = 'sha256-v1' as const;
 
-export function idempotencyScopeHash(scope: 'principal' | 'key', value: string): string {
+export function idempotencyScopeHash(
+  scope: 'principal' | 'key' | 'f012-key',
+  value: string,
+): string {
   const valueBytes = Buffer.byteLength(value, 'utf8');
   return createHash('sha256')
     .update(`shifaa:idempotency:${scope}:v1:${valueBytes}:`, 'utf8')

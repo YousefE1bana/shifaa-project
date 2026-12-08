@@ -89,7 +89,7 @@ it.skipIf(!installedCoordinator)(
     expect(receipt.preservation.matches).toBe(true);
     expect(receipt.predecessor.migrations).toHaveLength(38);
     expect(receipt.coordinator.migrations).toHaveLength(5);
-    expect(receipt.coordinator.cases).toEqual({ passed: 13, failed: 0, skipped: 0 });
+    expect(receipt.coordinator.cases).toEqual({ passed: 16, failed: 0, skipped: 0 });
   },
   190_000,
 );

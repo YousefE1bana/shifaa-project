@@ -137,12 +137,12 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     input: Feature012IdempotencyScope,
     mode: 'execute' | 'reconcile',
   ): Promise<LockedFeature012Idempotency | undefined> {
-    const scope = persistedScope({
-      principal: input.actor,
+    const scope = {
+      principalHash: idempotencyScopeHash('principal', input.actor),
       method: input.method,
-      route: input.route,
-      key: JSON.stringify(['f012', input.resourceId, input.key]),
-    });
+      routeTemplate: input.route,
+      keyHash: idempotencyScopeHash('f012-key', JSON.stringify([input.resourceId, input.key])),
+    };
     await tx`select set_config('shifaa.principal_hash',${scope.principalHash},true)`;
     let inserted = false;
     if (mode === 'execute') {
