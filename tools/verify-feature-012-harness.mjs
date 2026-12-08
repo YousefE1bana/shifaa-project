@@ -5806,6 +5806,32 @@ function runCoordinator(db, auth, probe, fixtures) {
   assert.equal(result.cases.skipped, 0);
 }
 
+function runFoundationRls(db) {
+  stage = 'T020 foundation RLS against installed non-owner roles';
+  const path = 'infra/db/tests/feature-012-foundation-rls.sql';
+  const bytes = readFileSync(safeSource(root, path));
+  const result = observedSql(db, bytes);
+  const cases = [...result.stdout.matchAll(/^T020[|]([a-z0-9_-]+)[|](pass|fail)\r?$/gm)].map(
+    (match) => ({ name: match[1], result: match[2] }),
+  );
+  receipt.foundationRls = {
+    path,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...result,
+    cases,
+  };
+  assert.equal(result.exit, 0, 'Foundation RLS SQL did not complete');
+  assert.ok(result.stdout.split(/\r?\n/).includes('T020_COMPLETE'), 'Incomplete RLS transcript');
+  assert.equal(cases.length, 55, 'Expected every contracted T020 observation');
+  assert.equal(cases.length, new Set(cases.map(({ name }) => name)).size, 'Duplicate case IDs');
+  const failed = cases.filter((observed) => observed.result === 'fail');
+  assert.equal(
+    failed.length,
+    0,
+    'Foundation RLS denials failed: ' + failed.map(({ name }) => name).join(', '),
+  );
+}
+
 async function admit() {
   const argumentsList = process.argv.slice(2);
   const nativeBaseline =
@@ -5826,7 +5852,8 @@ async function admit() {
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
-  const coordinator = onlyArgument === '--coordinator';
+  const foundationRls = onlyArgument === '--foundation-rls';
+  const coordinator = foundationRls || onlyArgument === '--coordinator';
   const writerCatalog = onlyArgument === '--participating-writer-catalog';
   const predecessorSql = new Map([
     [
@@ -6112,6 +6139,7 @@ async function admit() {
   try {
     await runNativeAdmission({
       coordinator,
+      foundationRls,
       nativeBaseline,
       nativeRefresh,
       nativeDeadlines,
@@ -6138,6 +6166,7 @@ async function admit() {
   if (nativeLogoutFirst) receipt.status = 'PASS_NATIVE_LOGOUT_FIRST';
   if (nativeRetainedGuard) receipt.status = 'PASS_NATIVE_GUARD_CONTEXT';
   if (coordinator) receipt.status = 'PASS_T017_COORDINATOR';
+  if (foundationRls) receipt.status = 'PASS_T020_FOUNDATION_RLS';
   if (nativeMutation) receipt.status = 'PASS_NATIVE_MUTATION_ORDERING';
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
@@ -6156,6 +6185,7 @@ async function admit() {
 
 async function runNativeAdmission({
   coordinator,
+  foundationRls,
   nativeBaseline,
   nativeRefresh,
   nativeDeadlines,
@@ -6284,6 +6314,7 @@ async function runNativeAdmission({
   if (coordinator) {
     stage = 'T017 installed coordinator in the disposable PostgreSQL and Auth topology';
     runCoordinator(db, auth, probe, fixtures);
+    if (foundationRls) runFoundationRls(db);
     return;
   }
   if (nativeRetainedGuard) {
