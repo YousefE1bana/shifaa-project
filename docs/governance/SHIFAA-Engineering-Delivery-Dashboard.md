@@ -22,7 +22,7 @@ statuses are unchanged.
 | F012 T003 and handoff     | The exact-byte, hard-disabled T003 disposition remains in the owning ledger. The separate recipient handoff issue [#507](https://github.com/YousefE1bana/shifaa-project/issues/507) is closed.                                                                                                                                                                                                                                                                                                                            |
 | F012 T010 and T011        | COMPLETED 2026-12-07. T010 exact internal `NotAfter` equality executed PASS (run `564b6ee3…`); T011 integrated via [PR #618](https://github.com/YousefE1bana/shifaa-project/pull/618) at `2b07cf35` with hosted adapter PASS. Issues #521/#522 closed COMPLETED (academic acceptance + PO-recorded protected acceptance; independent review deferred in #658, not claimed).                                                                                                                                               |
 | F012 T012                 | COMPLETED 2026-12-07. All five rows complete at academic dimension in the [authoritative matrix](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t012-writer-coverage.md) (PR #674 `7cafc77` + #642 integration); issue #523 closed COMPLETED (PO-recorded protected acceptance; independent review deferred in #658).                                                                                                                                                                     |
-| F012 dependent foundation | T001–T021 are complete in the engineering ledger (21/21). The integrated [T021 checkpoint](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/foundation-checkpoint.json) records 20 coordinator cases, 55 non-owner forced-RLS cases and 21 roster cases. [T022 #533](https://github.com/YousefE1bana/shifaa-project/issues/533) is next. [US1 handoff](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/us1-t022-handoff-2026-12-08.md).                      |
+| F012 dependent foundation | T001–T021 are complete in the engineering ledger (21/21). The integrated [T021 checkpoint](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/foundation-checkpoint.json) records 20 coordinator cases, 55 non-owner forced-RLS cases and 21 roster cases. [US1 handoff](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/us1-t022-handoff-2026-12-08.md).                                                                                                      |
 | F012 and later features   | [F012 #493](https://github.com/YousefE1bana/shifaa-project/issues/493) is open. Clinical assessment is `not_fully_checked`. Clinical activation and production release are unauthorized. Spec Kit maintenance [#502](https://github.com/YousefE1bana/shifaa-project/issues/502) is deferred until F012 closes and before F013. Follow the [frozen roadmap](SHIFAA-Remaining-Specs-Roadmap.md) and its approved successors.                                                                                                |
 
 ## F012 foundation update, 2026-12-08
@@ -37,6 +37,18 @@ Clinical and production readiness remains `NOT_APPROVED`.
 [T015 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t015.json)
 · [T017 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t017.json)
 · [T020 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t020.json)
+
+## F012 US1 Batch 1 update, 2026-12-08
+
+T022 completed the draft and safety test authoring milestone. The 28 draft route
+cases are deferred to T026 and T027. T023 passed 48 schema and non-owner checks
+on a fresh install and 48 on an upgrade. T024 passed 25 policy tests, including
+all 15 source matrix rows. T025 is the next task, after the Batch 2 continuation
+decision. Overall clinical assessment remains `not_fully_checked`.
+
+[T022 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t022.json)
+· [T023 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t023.json)
+· [T024 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t024.json)
 
 [F012 task ledger](../../specs/012-prescription-safety-governed-overrides/tasks.md)
 · [Current GitHub PRs](https://github.com/YousefE1bana/shifaa-project/pulls)

@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08",
+  "startingMain": "8b5d7cfc0519cfdb353e890c4b5de1922cb3f510",
+  "scope": "Synthetic engineering only",
+  "task": "T024",
+  "issue": 535,
+  "status": "POLICY_ENGINEERING_ACCEPTANCE",
+  "testedSource": "c894719dc4da32470d366f52313b7bc0a833d284",
+  "prerequisites": ["T022", "T023", "T019"],
+  "policy": {
+    "command": "pnpm exec vitest run src/feature-012/prescribing-policy.test.ts --no-cache",
+    "executed": 25,
+    "passed": 25,
+    "failed": 0,
+    "skipped": 0,
+    "catalogRows": 15,
+    "exit": 0
+  },
+  "typecheck": {
+    "command": "pnpm exec tsc -p tsconfig.json --noEmit",
+    "coreExit": 0,
+    "apiExit": 0
+  },
+  "privateReceipt": {
+    "id": "focused-final-c894719dc4da.log",
+    "sha256": "3ffda84b89b401318d41bc42e7a323cf14b7b3ac8e03b368a7a001c91008d17d"
+  },
+  "coverage": [
+    "Truthful scoped T1 reads and unknown required proof",
+    "Coherent approved synthetic T2 including exact declared zero histories",
+    "Stale and unavailable evidence",
+    "Required producer failure",
+    "Three unchanged synthetic item carriers"
+  ],
+  "deferred": "T025/T026 bind authoritative producer evidence and the caller-owned transaction. The policy test supplies a synthetic approval input without executing a mechanism or signing G.",
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED"
+}

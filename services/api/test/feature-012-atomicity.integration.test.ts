@@ -88,7 +88,7 @@ it.skipIf(!installedCoordinator)(
     expect(receipt.status).toBe('PASS_T017_COORDINATOR');
     expect(receipt.preservation.matches).toBe(true);
     expect(receipt.predecessor.migrations).toHaveLength(38);
-    expect(receipt.coordinator.migrations).toHaveLength(5);
+    expect(receipt.coordinator.migrations).toHaveLength(7);
     expect(receipt.coordinator.cases).toEqual({ passed: 16, failed: 0, skipped: 0 });
   },
   190_000,
