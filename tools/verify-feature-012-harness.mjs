@@ -6197,7 +6197,7 @@ function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signing
   assert.equal(result.cases.skipped, 0);
 }
 
-function runPrescribingRoutes(db, auth, probe, fixtures) {
+function runPrescribingRoutes(db, auth, probe, fixtures, draftCases) {
   applySealedF011(db, [auth, probe]);
   const result = (receipt.prescribingRoutes = { inputs: [], migrations: [] });
   preparePredecessorActors(db, result, fixtures, [2, 3, 5, 6]);
@@ -6223,15 +6223,31 @@ function runPrescribingRoutes(db, auth, probe, fixtures) {
       ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
   `,
   );
-  const entry = 'tools/feature-012-prescribing-probe.mjs';
+  const entry = draftCases
+    ? 'services/api/test/feature-012-drafts.integration.test.ts'
+    : 'tools/feature-012-prescribing-probe.mjs';
+  const spec = 'specs/012-prescription-safety-governed-overrides/';
   result.sourceSha256 = stageLinkedCoreApi(probe, [
     entry,
-    'specs/012-prescription-safety-governed-overrides/readiness/engineering-fixtures.candidate.json',
+    spec + 'readiness/engineering-fixtures.candidate.json',
+    ...(draftCases
+      ? [
+          'services/api/test/support/feature-012-draft-scenario.ts',
+          'packages/test-kit/src/feature-012.ts',
+          spec + 'test-preparation/us1.json',
+          spec + 'evidence/implementation/t003-candidate/manifest.json',
+          spec + 'evidence/implementation/t003-candidate/vectors.json',
+        ]
+      : []),
   ]);
   const actor = fixtures[0].subject;
   assert.match(actor, /^[a-f0-9-]{36}$/);
   const instance = sql(db, "SELECT instance_id FROM auth.users WHERE id='" + actor + "';").trim();
   assert.match(instance, /^[a-f0-9-]{36}$/);
+  if (draftCases) {
+    runPrescribingDraftCases(db, probe, result, instance, entry);
+    return;
+  }
   result.probe = JSON.parse(
     exec(probe, [
       'node',
@@ -6250,6 +6266,38 @@ function runPrescribingRoutes(db, auth, probe, fixtures) {
     result.probe.calls.map(({ version }) => version),
     [1, 2, 2],
   );
+}
+
+function runPrescribingDraftCases(db, probe, result, instance, entry) {
+  exec(probe, ['ln', '-s', '/opt/deps/node_modules', '/tmp/f012-core-api/node_modules']);
+  const launch = `
+    import { spawnSync } from 'node:child_process';
+    import { existsSync, readFileSync } from 'node:fs';
+    const [system, instance, entry] = process.argv.slice(1);
+    const output = '/tmp/prescribing-drafts-vitest.json';
+    const run = spawnSync(process.execPath, [
+      '/opt/deps/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1',
+      '--reporter=default', '--reporter=json', '--outputFile=' + output, entry,
+    ], {
+      cwd: '/tmp/f012-core-api',
+      env: { ...process.env, F012_US1_TEST_SYSTEM: system, F012_US1_TEST_AUTH_INSTANCE: instance },
+      encoding: 'utf8',
+      timeout: 90000,
+    });
+    const report = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : {};
+    console.log(JSON.stringify({ exit: run.status ?? 1, report, stdout: run.stdout, stderr: run.stderr }));
+  `;
+  const observed = JSON.parse(
+    exec(probe, ['node', '--input-type=module', '-e', launch, db.system, instance, entry]),
+  );
+  result.diagnostics = observed;
+  result.cases = {
+    passed: observed.report.numPassedTests ?? 0,
+    failed: observed.report.numFailedTests ?? 0,
+    skipped: (observed.report.numPendingTests ?? 0) + (observed.report.numTodoTests ?? 0),
+  };
+  assert.equal(observed.exit, 0, 'Installed T022 draft route suite failed');
+  assert.deepEqual(result.cases, { passed: 28, failed: 0, skipped: 0 });
 }
 
 function runPrescribingSchema(db, upgrade) {
@@ -6346,7 +6394,8 @@ async function admit() {
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
-  const prescribingRoutes = onlyArgument === '--prescribing-routes';
+  const prescribingDraftCases = onlyArgument === '--prescribing-draft-cases';
+  const prescribingRoutes = prescribingDraftCases || onlyArgument === '--prescribing-routes';
   const prescribingSchema =
     onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
   const foundationRls = onlyArgument === '--foundation-rls';
@@ -6691,6 +6740,7 @@ async function admit() {
   if (nativeMutation) receipt.status = 'PASS_NATIVE_MUTATION_ORDERING';
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
   if (prescribingRoutes) receipt.status = 'PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE';
+  if (prescribingDraftCases) receipt.status = 'PASS_T027_INSTALLED_T022_DRAFT_CASES';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
     receipt.status =
@@ -6805,6 +6855,9 @@ async function runNativeAdmission({
             F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
           }
         : {}),
+      ...(prescribingDraftCases
+        ? { F012_US1_DRAFT_CASES: '1', F012_US1_OWNER_PASSWORD: dbPassword }
+        : {}),
       ...(publication === 'installed' || publication === 'installed-clock'
         ? { F012_T025_CONTENT_WRITERS: '1' }
         : {}),
@@ -6833,7 +6886,7 @@ async function runNativeAdmission({
     ],
     command: [
       '-e',
-      publication === 'installed-clock'
+      publication === 'installed-clock' || prescribingDraftCases
         ? 'setTimeout(() => {}, 300000)'
         : 'setTimeout(() => {}, 180000)',
     ],
@@ -6857,7 +6910,7 @@ async function runNativeAdmission({
   receipt.syntheticSessions = fixtures;
   if (prescribingRoutes) {
     stage = 'T027 App routes on admitted PostgreSQL and native Auth';
-    runPrescribingRoutes(db, auth, probe, fixtures);
+    runPrescribingRoutes(db, auth, probe, fixtures, prescribingDraftCases);
     return;
   }
   if (coordinator) {

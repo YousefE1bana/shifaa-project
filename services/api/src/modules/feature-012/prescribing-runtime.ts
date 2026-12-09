@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { checkFeature012WireSchema, feature012Schemas } from '@shifaa/contracts/feature-012';
 import { encodeFeature012Canonical, type PrescribingFixtureInput } from '@shifaa/core/feature-012';
 import type { ContinuityAuthPort } from '@shifaa/auth';
+import type { TransactionSql } from 'postgres';
 
 import { createPostgresFeature012Coordinator } from '../../adapters/postgres/feature-012-receipts.js';
 import { postgresPrescribingStore } from '../../adapters/postgres/feature-012-prescriptions.js';
@@ -17,7 +18,11 @@ import type { Feature012PrescribingRoutes } from '../../routes/feature-012.js';
 import { verifyNativeAuthorityContext } from './native-authority.js';
 import { createLocalFeature012PayloadProtection } from './protection.js';
 import { createPrescriptionService } from './prescriptions.js';
-import type { PrescribingSource } from './evidence.js';
+import type { PrescribingEvidenceReader, PrescribingSource } from './evidence.js';
+
+export type PrescribingFixtureEvidence = (
+  scenarioRef: string | undefined,
+) => PrescribingEvidenceReader<TransactionSql>;
 
 function readApprovedFixtures() {
   const bytes = readFileSync(
@@ -55,14 +60,16 @@ export function postgresPrescribingRoutes(input: {
   auth: Pick<ContinuityAuthPort, 'verifyAccessToken'>;
   repository: PostgresIdentityRepository;
   continuity: PostgresIdentityContinuityService;
+  fixtureEvidence?: PrescribingFixtureEvidence;
 }): Feature012PrescribingRoutes {
-  const { config, auth, repository, continuity } = input;
+  const { config, auth, repository, continuity, fixtureEvidence } = input;
   const admission = config.f012WriterAdmission;
   const profile = config.f012Us1Synthetic;
   if (
     !profile ||
     !admission ||
     config.environment === 'production' ||
+    (fixtureEvidence && config.environment !== 'test') ||
     !config.syntheticModeExplicitlyEnabled ||
     config.repositoryAdapter !== 'postgres' ||
     config.authAdapter !== 'supabase' ||
@@ -79,9 +86,12 @@ export function postgresPrescribingRoutes(input: {
     role: 'CLN',
     idempotency: new PostgresIdempotencyStore(repository, config.identityEncryptionKey),
   });
+  const store = postgresPrescribingStore(protection);
   const service = createPrescriptionService({
     coordinator,
-    store: postgresPrescribingStore(protection),
+    store: fixtureEvidence
+      ? { ...store, evidence: (_scope, scenarioRef) => fixtureEvidence(scenarioRef) }
+      : store,
     approvedFixtures: readApprovedFixtures(),
   });
 

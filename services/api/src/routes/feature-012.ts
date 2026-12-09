@@ -69,7 +69,7 @@ const problemText = {
 
 function requireBody<S extends TSchema>(schema: S, value: unknown): Static<S> {
   if (!checkFeature012WireSchema(schema, value)) {
-    throw new ApiPolicyError('validation-failed', 422, 'Invalid prescription request.');
+    throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
   }
   return value as Static<S>;
 }
