@@ -65,7 +65,9 @@ try {
   assert.deepEqual(role, { login: 'supabase_admin', effective: 'supabase_admin' });
   if (operation === 'admit') {
     const sourceIdentity = 'synthetic.exact-admission';
-    const lifetimeSeconds = input.clockOnly === true ? 25 : null;
+    // Leave room for the installed API and native-authority reader to sample
+    // the live approval before the scenario waits on the database deadline.
+    const lifetimeSeconds = input.clockOnly === true ? 75 : null;
     const r = await fixtureWrite(async (tx) => {
       const [row] = await tx`INSERT INTO clinical.content_admissibility_evidence
       (id,release_id,artifact_version,artifact_digest,content_type,governed_content_key,effective_scope_key,
