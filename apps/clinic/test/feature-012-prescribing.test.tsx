@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Feature012ApiError, Feature012Client } from '@shifaa/api-client/feature-012';
+import {
+  classifyFailure,
+  sendOriginal,
+  sessionSubject,
+} from '../src/app/prescriptions/prescribing-session';
+
+test('required dependency outage and uncertain outcome remain distinct in both languages', () => {
+  for (const detail of [
+    'The required current state is unavailable.',
+    'الحالة الحالية المطلوبة غير متاحة.',
+  ]) {
+    assert.equal(
+      classifyFailure(new Feature012ApiError(503, { code: 'vendor-unavailable', detail })),
+      'producer_failure',
+    );
+  }
+  for (const detail of [
+    'Reconcile the original request using its original Idempotency-Key.',
+    'تحقّق من نتيجة الطلب الأصلي باستخدام مفتاح الطلب نفسه.',
+    undefined,
+  ]) {
+    assert.equal(
+      classifyFailure(new Feature012ApiError(503, { code: 'vendor-unavailable', detail })),
+      'uncertain',
+    );
+  }
+  assert.equal(classifyFailure(new TypeError('connection lost')), 'uncertain');
+  assert.equal(
+    classifyFailure(new Feature012ApiError(412, { code: 'version-conflict' })),
+    'conflict',
+  );
+  assert.equal(classifyFailure(new Feature012ApiError(403, { code: 'forbidden' })), 'denied');
+  assert.equal(classifyFailure(new Feature012ApiError(403, { code: 'mfa-required' })), 'step_up');
+});
+
+test('recovering the original safety request keeps the same key, action, body and version', async () => {
+  const key = '00000000-0000-4000-8000-000000000009';
+  const resource = '00000000-0000-4000-8000-000000000010';
+  const body = {};
+  const observed: {
+    url: string;
+    method: string | undefined;
+    key: string | null;
+    version: string | null;
+    body: unknown;
+  }[] = [];
+  const client = new Feature012Client({
+    baseUrl: 'http://synthetic.test',
+    purpose: 'care',
+    accessToken: () => 'synthetic',
+    fetch: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      observed.push({
+        url: String(url),
+        method: init?.method,
+        key: headers.get('Idempotency-Key'),
+        version: headers.get('If-Match'),
+        body: JSON.parse(String(init?.body)),
+      });
+      throw new TypeError('response lost');
+    },
+  });
+  const original = { kind: 'check', resource, body, key, version: 2 } as const;
+  await assert.rejects(sendOriginal(client, original), TypeError);
+  await assert.rejects(sendOriginal(client, original), TypeError);
+  assert.deepEqual(
+    observed,
+    Array.from({ length: 2 }, () => ({
+      url: 'http://synthetic.test/v1/prescriptions/' + resource + '/safety-checks',
+      method: 'POST',
+      key,
+      version: '"2"',
+      body,
+    })),
+  );
+});
+
+test('a malformed success body cannot be treated as a current safety result', async () => {
+  const client = new Feature012Client({
+    baseUrl: 'http://synthetic.test',
+    purpose: 'care',
+    accessToken: () => 'synthetic',
+    fetch: async () =>
+      new Response(JSON.stringify({ prescriptionVersion: 2 }), {
+        headers: { 'cache-control': 'private, no-store', etag: '"2"' },
+      }),
+  });
+  await assert.rejects(
+    sendOriginal(client, {
+      kind: 'check',
+      body: {},
+      version: 2,
+      key: '00000000-0000-4000-8000-000000000009',
+      resource: '00000000-0000-4000-8000-000000000010',
+    }),
+    /Unexpected safety response/,
+  );
+});
+
+test('reauthentication can compare subjects without confusing a malformed token with an account', () => {
+  const token = (sub: string) =>
+    'test.' + Buffer.from(JSON.stringify({ sub })).toString('base64url') + '.signature';
+  assert.equal(sessionSubject(token('account-a')), 'account-a');
+  assert.notEqual(sessionSubject(token('account-a')), sessionSubject(token('account-b')));
+  assert.equal(sessionSubject('test.@@@.signature'), undefined);
+});
