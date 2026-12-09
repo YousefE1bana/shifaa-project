@@ -197,25 +197,6 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
   });
 
   const { app } = await buildApp({ config, feature012FixtureEvidence: fixtureEvidence });
-  app.addHook('onError', (_request, _reply, error, done) => {
-    if (!(error instanceof Error) || !('status' in error) || error.status === 503) {
-      const diagnostics = error as Error & {
-        code?: string;
-        where?: string;
-        constraint_name?: string;
-      };
-      console.error(
-        JSON.stringify({
-          name: diagnostics.name,
-          code: diagnostics.code,
-          diagnostic: diagnostics.message,
-          context: diagnostics.where,
-          constraint: diagnostics.constraint_name,
-        }),
-      );
-    }
-    done();
-  });
   async function readDraft(id: string | undefined) {
     if (!id) return null;
     const [draft] = await owner<

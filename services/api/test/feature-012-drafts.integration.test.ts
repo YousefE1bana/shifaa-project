@@ -179,7 +179,7 @@ describe.skipIf(process.env['F012_US1_DRAFT_CASES'] !== '1')(
       const response = await current.invoke('create', key);
       expect(response.status).toBe(403);
       const problem = await response.json();
-      expect(problem.code).toBe('forbidden');
+      expect(problem).toHaveProperty('code', 'forbidden');
       expect(problem).not.toHaveProperty('safetyResult');
       expect(await current.savedDraft()).toEqual(saved);
       expect(await current.protectedEffects()).toEqual(effects);
