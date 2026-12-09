@@ -6718,6 +6718,7 @@ async function admit() {
       authenticatedWriter,
       publication,
       prescribingRoutes,
+      prescribingDraftCases,
       predecessorNative,
     });
   } finally {
@@ -6773,6 +6774,7 @@ async function runNativeAdmission({
   authenticatedWriter,
   publication,
   prescribingRoutes,
+  prescribingDraftCases,
   predecessorNative,
 }) {
   const db = startDatabase('db', networkId);
