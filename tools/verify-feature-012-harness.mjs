@@ -5640,11 +5640,20 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
       ).trim(),
     );
   if (installed) {
-    const path = 'supabase/migrations/20261112001211_f012_f011_source_writers.sql';
-    const bytes = readCandidateMigration(root, path);
-    const result = observedSql(db, bytes);
-    report.inputs.push({ path, sha256: createHash('sha256').update(bytes).digest('hex'), result });
-    assert.equal(result.exit, 0, result.stderr);
+    for (const path of [
+      'supabase/migrations/20261112001201_f012_native_guard.sql',
+      'supabase/migrations/20261112001211_f012_f011_source_writers.sql',
+      'supabase/migrations/20261112001212_f012_f011_evidence_projection.sql',
+    ]) {
+      const bytes = readCandidateMigration(root, path);
+      const result = observedSql(db, bytes);
+      report.inputs.push({
+        path,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        result,
+      });
+      assert.equal(result.exit, 0, path + ': ' + result.stderr);
+    }
     sql(
       db,
       `BEGIN;
@@ -5656,6 +5665,60 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     );
     assert.equal(generation(), 1);
     report.generations = [];
+    report.projection = [];
+  }
+  const captureMetadata = (
+    producer,
+    { patient = 'f0110000-0000-4000-8000-000000000001', role = 'shifaa_api' } = {},
+  ) => {
+    const { subject, session } = fixtures[0];
+    for (const id of [subject, session, patient]) assert.match(id, /^[a-f0-9-]{36}$/);
+    return observedSql(
+      db,
+      `\\set VERBOSITY verbose
+      BEGIN;
+      SET SESSION AUTHORIZATION ${role};
+      SET LOCAL shifaa.actor_role = 'CLN';
+      SET LOCAL shifaa.aal = '2';
+      SET LOCAL shifaa.purposes = 'care';
+      SET LOCAL shifaa.action = 'createPrescription';
+      SET LOCAL shifaa.principal = '${subject}';
+      SET LOCAL shifaa.session_id = '${session}';
+      SET LOCAL shifaa.person_id = 'f0110000-0000-4000-8000-000000000002';
+      SET LOCAL shifaa.facility_id = 'f0110000-0000-4000-8200-000000000001';
+      SET LOCAL shifaa.case_id = 'f0110000-0000-4000-8400-000000000001';
+      ${role === 'shifaa_api' ? `SELECT platform.f012_lock_admission_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}', false);` : ''}
+      SELECT 'evidence', pg_backend_pid(), session_user, clinical.f012_f011_evidence_batch_v1(
+        '${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f0110000-0000-4000-8400-000000000001',
+        '${patient}', 'f0110000-0000-4000-8100-000000000001', '${producer}', NULL);
+      ROLLBACK;`,
+    );
+  };
+  const inspectMetadata = (producer) => {
+    const observed = captureMetadata(producer);
+    assert.equal(observed.exit, 0, observed.stderr);
+    const line = observed.stdout.split(/\r?\n/).find((row) => row.startsWith('evidence|'));
+    assert.ok(line);
+    const [, pid, role, json] = line.split('|');
+    assert.equal(role, 'shifaa_api');
+    assert.match(pid, /^\d+$/);
+    const result = JSON.parse(json);
+    assert.equal(result.state, 'scanned');
+    assert.ok(Array.isArray(result.members));
+    report.projection.push({ producer, pid: Number(pid), role, count: result.members.length });
+    return result.members;
+  };
+  if (installed) {
+    assert.deepEqual(inspectMetadata('f011_allergy'), []);
+    for (const options of [
+      { patient: 'f0110000-0000-4000-8000-000000000004' },
+      { role: 'authenticated' },
+    ]) {
+      const denied = captureMetadata('f011_allergy', options);
+      assert.equal(denied.exit, 3);
+      assert.match(denied.stderr, /42501:/);
+      report.projection.push({ producer: 'f011_allergy', denied: options, sqlState: '42501' });
+    }
   }
   const onlineEntry = 'tools/feature-012-publication-api.mjs';
   const offlineEntry = 'tools/feature-012-publication-offline.mjs';
@@ -5734,6 +5797,21 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
         const after = generation();
         assert.equal(after, before + Number(Boolean(committed)), action);
         report.generations.push({ action, before, after, status: observed.status });
+        if (action === 'status') {
+          const members = inspectMetadata('f011_content_status');
+          assert.deepEqual(members.map(({ id }) => id).sort(), [...observed.current].sort());
+          for (const member of members) {
+            assert.deepEqual(Object.keys(member).sort(), [
+              'digest',
+              'id',
+              'revisionId',
+              'state',
+              'updatedAt',
+              'version',
+            ]);
+            assert.equal(member.state, 'effective');
+          }
+        }
       }
       return observed;
     },
