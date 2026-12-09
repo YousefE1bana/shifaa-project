@@ -11,6 +11,7 @@ import {
 
 const subject = {
   patientId: '30000000-0000-4000-8000-000000000001',
+  managedPatientId: '30000000-0000-4000-8000-000000000005',
   deploymentId: '30000000-0000-4000-8000-000000000002',
   admissionEpoch: '30000000-0000-4000-8000-000000000003',
 };
@@ -18,7 +19,7 @@ const actionAt = '2026-05-01T10:00:00.000Z';
 const afterWait = '2026-05-01T10:00:01.000Z';
 const fingerprint = 'a'.repeat(64);
 const revision = { items: [], substitutionAllowed: false, expiresAt: '2026-05-01T11:00:00.000Z' };
-const generations = prescribingSources(subject.patientId).map((source) => ({
+const generations = prescribingSources(subject).map((source) => ({
   source,
   generation: 2n,
 }));
@@ -95,6 +96,41 @@ function readWith(...options: Parameters<typeof captureArgs>) {
 }
 
 describe('F012 authoritative evidence declaration', () => {
+  it('binds the allergy and prescription producers to their respective patient identifiers', async () => {
+    const capture = await readWith();
+    expect(capture.declarations.map(({ source }) => source)).toEqual([
+      { producer: 'f011_allergy', scope: subject.managedPatientId },
+      { producer: 'f011_content_status', scope: 'deployment' },
+      { producer: 'f012_prescribed_statements', scope: subject.patientId },
+    ]);
+    await expect(
+      readWith(
+        undefined,
+        actionAt,
+        generations.map((entry) =>
+          entry.source.producer === 'f011_allergy'
+            ? { ...entry, source: { ...entry.source, scope: subject.patientId } }
+            : entry,
+        ),
+      ),
+    ).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('preserves a complete empty set without asserting an unknown source time is current', async () => {
+    const capture = await readWith((source) => ({
+      kind: 'authoritative',
+      declaration: declared(source, { sourceUpdatedAt: null, freshness: 'unknown' }),
+    }));
+    expect(evaluateUnsignedSafety(capture.policyEvidence)).toMatchObject({
+      technicalLevel: 'T1',
+      sources: [
+        { kind: 'allergy', state: 'verified_empty', currentReadTier: 'T0' },
+        { kind: 'mechanism', state: 'verified_empty', currentReadTier: 'T1' },
+        { kind: 'medication', state: 'missing', currentReadTier: 'T0' },
+      ],
+    });
+  });
+
   it('distinguishes scoped zero membership from missing medication evidence', async () => {
     const capture = await readWith();
     expect(evaluateUnsignedSafety(capture.policyEvidence)).toMatchObject({

@@ -22,6 +22,7 @@ type Subject = Readonly<{
   deploymentId: string;
   admissionEpoch: string;
   patientId: string;
+  managedPatientId: string;
 }>;
 
 type Member = Readonly<{
@@ -77,9 +78,12 @@ const sourceKind: Record<Producer, SourceBinding['sourceKind']> = {
 const sha256 = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-export function prescribingSources(patientId: string): readonly PrescribingSource[] {
+export function prescribingSources({
+  patientId,
+  managedPatientId,
+}: Pick<Subject, 'patientId' | 'managedPatientId'>): readonly PrescribingSource[] {
   return [
-    { producer: 'f011_allergy', scope: patientId },
+    { producer: 'f011_allergy', scope: managedPatientId },
     { producer: 'f011_content_status', scope: 'deployment' },
     { producer: 'f012_prescribed_statements', scope: patientId },
   ];
@@ -174,7 +178,7 @@ function normalizedDeclaration(
     (declaration.sourceUpdatedAt !== null && !hasSourceTime(declaration.sourceUpdatedAt)) ||
     (current && !hasSourceTime(declaration.sourceUpdatedAt)) ||
     (complete && state !== 'present' && state !== 'verified_empty') ||
-    (state === 'verified_empty' && (!complete || !current || members.length !== 0)) ||
+    (state === 'verified_empty' && (!complete || freshness === 'stale' || members.length !== 0)) ||
     (state === 'present' && (!complete || members.length === 0)) ||
     (state === 'stale' && freshness !== 'stale') ||
     ((state === 'missing' || state === 'unavailable') &&
@@ -229,8 +233,14 @@ export async function capturePrescribingEvidence<Tx>(
   revision: Feature012ClinicalEvidence['prescriptionRevision'],
   actionAt: string,
 ) {
-  const sources = prescribingSources(subject.patientId);
-  if (!hasSourceTime(actionAt) || retained.length !== sources.length) unavailable();
+  const sources = prescribingSources(subject);
+  if (
+    !hasSourceTime(actionAt) ||
+    !uuid.test(subject.patientId) ||
+    !uuid.test(subject.managedPatientId) ||
+    retained.length !== sources.length
+  )
+    unavailable();
   const declarations = [];
   for (const source of sources) {
     const binding = retained.find(
