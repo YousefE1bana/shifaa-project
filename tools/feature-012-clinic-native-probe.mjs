@@ -111,6 +111,9 @@ async function invoke(input) {
     const claims = await auth.verifyAccessToken(body.access_token);
     assert.ok(claims?.aal === 2);
     assert.equal(body.aal, 2);
+    assert.equal(request.headers.origin, config.corsOrigins[0]);
+    assert.equal(request.headers['sec-fetch-site'], 'same-origin');
+    assert.equal(body.refresh_token, undefined);
     const totp = claims.amr.find(({ method }) => method === 'totp');
     const age = Math.floor(Date.now() / 1000) - totp?.timestamp;
     assert.ok(Number.isInteger(age) && age >= 0 && age <= 300);

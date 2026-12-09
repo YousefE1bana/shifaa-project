@@ -10,6 +10,7 @@ import {
   type NativeTotpEnrollment,
   type VerifiedContinuitySession,
 } from '@shifaa/auth';
+import { hasFreshQualifyingMfa } from '@shifaa/core';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 import { ApiPolicyError } from '../modules/identity-onboarding/errors.js';
@@ -96,31 +97,12 @@ export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
     const subjectId = passwordResult.data.user.id;
     const factorId = this.options.totpFactors?.get(subjectId);
     if (factorId) {
-      const accessToken = passwordResult.data.session?.access_token;
-      const claims = accessToken ? await this.verifyAccessToken(accessToken) : undefined;
-      if (!accessToken || !claims || claims.subjectId !== subjectId) {
-        throw new ApiPolicyError('authentication-failed', 401, 'Native authentication failed.');
-      }
-      const factors = await this.listFactors(accessToken);
-      if (!factors.some((factor) => factor.id === factorId)) {
-        throw new ApiPolicyError('mfa-required', 403, 'Complete the required verification.');
-      }
-      const pending = await client.auth.mfa.challenge({ factorId });
-      if (pending.error || !pending.data.id) {
-        throw new ApiPolicyError('vendor-unavailable', 503, 'Native verification is unavailable.');
-      }
-      return {
+      return this.startTotpChallenge(
+        client,
         subjectId,
-        challengeId: this.createChallenge({
-          type: 'totp',
-          subjectId,
-          sessionId: claims.sessionId,
-          factorId,
-          providerChallengeId: pending.data.id,
-          accessToken,
-          exp: Math.min(pending.data.expires_at, claims.expiresAt) * 1000,
-        }),
-      };
+        factorId,
+        passwordResult.data.session?.access_token,
+      );
     }
     const otpResult = await this.createUserClient().auth.signInWithOtp({
       email: handle,
@@ -135,6 +117,45 @@ export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
         subjectId: passwordResult.data.user.id,
         type: 'email',
         exp: Date.now() + 10 * 60_000,
+      }),
+    };
+  }
+
+  private async startTotpChallenge(
+    client: SupabaseClient,
+    subjectId: string,
+    factorId: string,
+    accessToken: string | undefined,
+  ): Promise<{ subjectId: string; challengeId: string }> {
+    const claims = accessToken ? await this.verifyAccessToken(accessToken) : undefined;
+    if (!accessToken || !claims || claims.subjectId !== subjectId) {
+      throw new ApiPolicyError('authentication-failed', 401, 'Native authentication failed.');
+    }
+    const factors = await this.listFactors(accessToken);
+    if (!factors.some((factor) => factor.id === factorId)) {
+      throw new ApiPolicyError('mfa-required', 403, 'Complete the required verification.');
+    }
+    const pending = await client.auth.mfa.challenge({ factorId });
+    const expiresAt = pending.data?.expires_at;
+    if (
+      pending.error ||
+      !pending.data?.id ||
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt === undefined ||
+      expiresAt * 1000 <= Date.now()
+    ) {
+      throw new ApiPolicyError('vendor-unavailable', 503, 'Native verification is unavailable.');
+    }
+    return {
+      subjectId,
+      challengeId: this.createChallenge({
+        type: 'totp',
+        subjectId,
+        sessionId: claims.sessionId,
+        factorId,
+        providerChallengeId: pending.data.id,
+        accessToken,
+        exp: Math.min(expiresAt, claims.expiresAt) * 1000,
       }),
     };
   }
@@ -188,8 +209,7 @@ export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
       verified.sessionId !== challenge.sessionId ||
       verified.aal !== 2 ||
       totpAt === undefined ||
-      totpAt > now ||
-      now - totpAt > 300
+      !hasFreshQualifyingMfa(now - totpAt, 'aal2')
     ) {
       throw new ApiPolicyError('session-invalid', 401, 'The issued session could not be verified.');
     }

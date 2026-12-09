@@ -6289,6 +6289,8 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, clini
     receipt.commands.push({ args, exit: result.browser.apiExit });
     assert.equal(result.browser.calls.filter(({ proof }) => proof?.totp).length, 4);
     assert.equal(result.browser.calls.filter(({ status }) => status === 201).length, 1);
+    assert.equal(result.browser.calls.find(({ url }) => url === '/v1/auth/logout')?.status, 200);
+    assert.equal(result.browser.calls.at(-1)?.status, 503);
     const effects = sql(
       db,
       'SELECT (SELECT count(*) FROM clinical.prescriptions),' +
