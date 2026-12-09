@@ -67,10 +67,6 @@ function SafetyPanel({
   return (
     <section className={styles.card} aria-labelledby="rx-safety">
       <h2 id="rx-safety">{c.safety}</h2>
-      <div className={styles.assessment} data-assessment="not_fully_checked">
-        <strong>{copy.safety.assessment}</strong>
-        <span>{copy.safety.assessmentLimit}</span>
-      </div>
       {result ? (
         <>
           <h3>{historical ? c.historical : c.result}</h3>
@@ -520,6 +516,10 @@ function DraftWorkspace({
           <p className={styles.caption}>
             {c.encounter} <bdi dir="ltr">{encounterId}</bdi>
           </p>
+          <div className={styles.assessment} data-assessment="not_fully_checked">
+            <strong>{copy.safety.assessment}</strong>
+            <span>{copy.safety.assessmentLimit}</span>
+          </div>
           <div className={styles.grid}>
             <section className={styles.card} aria-labelledby="rx-draft" ref={outcome} tabIndex={-1}>
               <h2 id="rx-draft">{c.draft}</h2>

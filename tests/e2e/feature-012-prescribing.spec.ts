@@ -230,6 +230,7 @@ for (const locale of locales) {
         await expect(page.locator('html')).toHaveAttribute('lang', locale);
         await expect(main).toHaveCSS('background-color', 'rgb(12, 20, 19)');
         await expect(page.getByRole('button', { name: c.prepare })).toBeDisabled();
+        await expect(main.locator('[data-assessment]')).toBeInViewport();
         await prepare(page, locale);
         await saved(page, locale, 1);
         await expect(page.getByRole('region', { name: c.draft })).toBeFocused();
@@ -256,7 +257,11 @@ for (const locale of locales) {
           body: { substitutionAllowed: true, items: expectedFixtures.slice(0, 2) },
         });
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(size.width);
-        await page.screenshot({ path: info.outputPath('saved-dark.png'), fullPage: true });
+        await page.screenshot({
+          path: info.outputPath('saved-dark.png'),
+          fullPage: true,
+          style: 'nextjs-portal { display: none; }',
+        });
         await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(size.width);
         await expect(page.getByRole('button', { name: c.check, exact: true })).toBeVisible();
@@ -274,7 +279,11 @@ for (const locale of locales) {
       await expect(page.getByText(c.historical, { exact: true })).toBeVisible();
       await expect(page.getByRole('region', { name: c.recheck })).toBeFocused();
       await expect(page.getByRole('button', { name: c.correct })).toBeDisabled();
-      await page.screenshot({ path: info.outputPath('stale.png'), fullPage: true });
+      await page.screenshot({
+        path: info.outputPath('stale.png'),
+        fullPage: true,
+        style: 'nextjs-portal { display: none; }',
+      });
       api.setMode('ok');
       await page.getByRole('button', { name: c.recheck, exact: true }).click();
       await expect(page.getByRole('button', { name: c.check, exact: true })).toBeEnabled();
@@ -317,7 +326,11 @@ for (const locale of locales) {
       api.setMode('lost');
       await page.getByRole('button', { name: c.correct }).click();
       await expect(page.getByRole('region', { name: copy.errors.uncertain.title })).toBeFocused();
-      await page.screenshot({ path: info.outputPath('uncertain.png'), fullPage: true });
+      await page.screenshot({
+        path: info.outputPath('uncertain.png'),
+        fullPage: true,
+        style: 'nextjs-portal { display: none; }',
+      });
       await expect(page.getByRole('button', { name: c.correct })).toBeDisabled();
       await expect(page.getByRole('button', { name: c.signOut })).toBeDisabled();
       await saved(page, locale, 1);
