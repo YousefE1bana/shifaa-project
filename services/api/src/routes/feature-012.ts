@@ -1,0 +1,225 @@
+import {
+  checkFeature012WireSchema,
+  Feature012SafetyCheckRequestSchema,
+  Feature012UpdatePrescriptionDraftSchema,
+  Feature012CreatePrescriptionSchema,
+  feature012Operations,
+  type Feature012Problem,
+} from '@shifaa/contracts/feature-012';
+import type { TSchema, Static } from '@sinclair/typebox';
+import type { FastifyInstance } from 'fastify';
+
+import { Feature012CommitUncertain } from '../modules/feature-012/coordinator.js';
+import type {
+  createPrescriptionService,
+  PrescribingRequest,
+  PrescribingScope,
+} from '../modules/feature-012/prescriptions.js';
+import { ApiPolicyError } from '../modules/identity-onboarding/errors.js';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export const registeredFeature012OperationIds = [
+  'createPrescription',
+  'updatePrescription',
+  'runPrescriptionSafety',
+] as const;
+
+export type Feature012PrescribingAction = (typeof registeredFeature012OperationIds)[number];
+
+export interface Feature012PrescribingRoutes {
+  service: ReturnType<typeof createPrescriptionService>;
+  resolveScope(
+    token: string,
+    action: Feature012PrescribingAction,
+    resourceId: string,
+  ): Promise<PrescribingScope>;
+}
+
+type ProblemCode = Feature012Problem['code'];
+const problemText = {
+  'authentication-required': ['Sign in to continue.', 'سجّل الدخول للمتابعة.'],
+  'mfa-required': ['Complete the required verification.', 'أكمل التحقق المطلوب.'],
+  forbidden: ['Current prescribing authority is required.', 'يلزم توفر صلاحية وصف حالية.'],
+  'purpose-required': ['A current care purpose is required.', 'يلزم تحديد غرض الرعاية الحالي.'],
+  'not-found': ['The requested resource is unavailable.', 'المورد المطلوب غير متاح.'],
+  'validation-failed': ['Review the request and try again.', 'راجع الطلب وحاول مجددًا.'],
+  'state-transition-invalid': [
+    'This action is unavailable for the current draft.',
+    'هذا الإجراء غير متاح للمسودة الحالية.',
+  ],
+  'version-conflict': [
+    'Refresh the current draft before continuing.',
+    'حدّث المسودة الحالية قبل المتابعة.',
+  ],
+  'idempotency-key-reused': [
+    'Use a new request key when the request changes.',
+    'استخدم مفتاح طلب جديد عند تغيير الطلب.',
+  ],
+  'idempotency-in-progress': [
+    'The original request is still being processed.',
+    'الطلب الأصلي قيد المعالجة.',
+  ],
+  'rate-limited': ['Wait before trying again.', 'انتظر قبل المحاولة مجددًا.'],
+  'vendor-unavailable': [
+    'The required current state is unavailable.',
+    'الحالة الحالية المطلوبة غير متاحة.',
+  ],
+} as const satisfies Partial<Record<ProblemCode, readonly [string, string]>>;
+
+function requireBody<S extends TSchema>(schema: S, value: unknown): Static<S> {
+  if (!checkFeature012WireSchema(schema, value)) {
+    throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
+  }
+  return value as Static<S>;
+}
+
+function problemFor(error: unknown): {
+  code: keyof typeof problemText;
+  status: number;
+} {
+  if (error instanceof ApiPolicyError) {
+    if (
+      error.status === 403 &&
+      error.code !== 'purpose-required' &&
+      error.code !== 'mfa-required'
+    ) {
+      return { code: 'forbidden', status: 403 };
+    }
+    if (Object.hasOwn(problemText, error.code)) {
+      return { code: error.code as keyof typeof problemText, status: error.status };
+    }
+  }
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'statusCode' in error &&
+    typeof error.statusCode === 'number' &&
+    error.statusCode >= 400 &&
+    error.statusCode < 500
+  ) {
+    return { code: 'validation-failed', status: 400 };
+  }
+  return { code: 'vendor-unavailable', status: 503 };
+}
+
+export async function registerFeature012PrescribingRoutes(
+  app: FastifyInstance,
+  { resolveScope, service }: Feature012PrescribingRoutes,
+): Promise<void> {
+  await app.register(async (scope) => {
+    scope.setErrorHandler((error, request, reply) => {
+      const { code, status } = problemFor(error);
+      const language = request.headers['accept-language'] === 'en-EG' ? 'en-EG' : 'ar-EG';
+      const text = problemText[code][language === 'en-EG' ? 0 : 1];
+      const detail =
+        error instanceof Feature012CommitUncertain
+          ? language === 'en-EG'
+            ? 'Reconcile the original request using its original Idempotency-Key.'
+            : 'تحقّق من نتيجة الطلب الأصلي باستخدام مفتاح الطلب نفسه.'
+          : text;
+      const problem: Feature012Problem = {
+        type: `https://shifaa.test/problems/${code}`,
+        title: text,
+        status,
+        detail,
+        code,
+        request_id: request.id,
+        instance: request.routeOptions.url ?? '/',
+        errors: [],
+      };
+      return reply
+        .status(status)
+        .headers({
+          'cache-control': 'private, no-store',
+          'content-language': language,
+          'x-request-id': request.id,
+        })
+        .type('application/problem+json')
+        .send(problem);
+    });
+
+    for (const action of registeredFeature012OperationIds) {
+      const operation = feature012Operations.find(({ operationId }) => operationId === action);
+      const parameter = operation?.pathParameters[0]?.name;
+      if (!operation || !parameter) throw new Error('Missing approved prescribing operation');
+      scope.route<{ Params: Record<string, string>; Querystring: Record<string, unknown> }>({
+        method: operation.method,
+        url: '/v1' + operation.path.replace(`{${parameter}}`, `:${parameter}`),
+        async handler(request, reply) {
+          const authorization = request.headers.authorization;
+          const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
+          if (!token)
+            throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
+          if (request.headers['x-purpose'] !== 'care') {
+            throw new ApiPolicyError(
+              'purpose-required',
+              403,
+              'A current care purpose is required.',
+            );
+          }
+
+          const resourceId = request.params[parameter];
+          const key = request.headers['idempotency-key'];
+          const language = request.headers['accept-language'] ?? 'ar-EG';
+          const suppliedRequestId = request.headers['x-request-id'];
+          const ifMatch = request.headers['if-match'];
+          if (
+            !resourceId ||
+            !uuid.test(resourceId) ||
+            typeof key !== 'string' ||
+            key.length < 16 ||
+            key.length > 128 ||
+            (language !== 'en-EG' && language !== 'ar-EG') ||
+            (suppliedRequestId !== undefined &&
+              (typeof suppliedRequestId !== 'string' || !uuid.test(suppliedRequestId))) ||
+            Object.keys(request.query ?? {}).length !== 0 ||
+            (action === 'createPrescription'
+              ? ifMatch !== undefined
+              : typeof ifMatch !== 'string' ||
+                !/^"[1-9][0-9]*"$/.test(ifMatch) ||
+                Number(ifMatch.slice(1, -1)) > 2_147_483_647)
+          )
+            throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
+
+          const current = await resolveScope(token, action, resourceId);
+          const input: PrescribingRequest = {
+            ...current,
+            key,
+            language,
+            requestId: request.id,
+            resourceId,
+          };
+          const receipt =
+            action === 'createPrescription'
+              ? await service.createPrescription(
+                  input,
+                  requireBody(Feature012CreatePrescriptionSchema, request.body),
+                )
+              : action === 'updatePrescription'
+                ? await service.updatePrescription(
+                    input,
+                    requireBody(Feature012UpdatePrescriptionDraftSchema, request.body),
+                    ifMatch!,
+                  )
+                : await service.runPrescriptionSafety(
+                    input,
+                    requireBody(Feature012SafetyCheckRequestSchema, request.body),
+                    ifMatch!,
+                  );
+
+          return reply
+            .status(receipt.status)
+            .headers({
+              'cache-control': 'private, no-store',
+              'content-language': receipt.language,
+              'x-request-id': receipt.requestId,
+              ...(receipt.etag && { etag: receipt.etag }),
+            })
+            .type('application/json')
+            .send(Buffer.from(receipt.body));
+        },
+      });
+    }
+  });
+}

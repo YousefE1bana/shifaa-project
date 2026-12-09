@@ -4,6 +4,10 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { provisionAdmission, provisionGovernance } from './provision-feature-011-evidence.mjs';
+import {
+  provisionAdmittedF011ContentBinding,
+  provisionAdmittedF011Governance,
+} from './provision-feature-012-f011-evidence.mjs';
 import { common } from '../services/api/src/modules/feature-011/evidence-validation.ts';
 
 assert.equal(import.meta.dirname, '/tmp/f012-core-api/tools');
@@ -41,13 +45,31 @@ const neutralSource = (sourceIdentity) => ({
 });
 const input = JSON.parse(readFileSync(0, 'utf8'));
 const evidence = common('f011.governance_provisioner', now());
+const admission =
+  process.env.F012_T025_CONTENT_WRITERS === '1'
+    ? {
+        deploymentId: process.env.F012_WRITER_DEPLOYMENT_ID,
+        admissionEpoch: process.env.F012_WRITER_ADMISSION_EPOCH,
+      }
+    : undefined;
+const fixtureWrite = (work) =>
+  pool.begin(async (tx) => {
+    if (admission) {
+      await tx`SELECT platform.f012_retain_f011_offline_writer_v1(
+        ${admission.deploymentId}::uuid, ${admission.admissionEpoch}::uuid)`;
+    }
+    return work(tx);
+  });
 try {
   const [role] = await pool`SELECT session_user AS login, current_user AS effective`;
   assert.deepEqual(role, { login: 'supabase_admin', effective: 'supabase_admin' });
   if (operation === 'admit') {
     const sourceIdentity = 'synthetic.exact-admission';
-    const lifetimeSeconds = input.clockOnly === true ? 25 : null;
-    const [r] = await pool`INSERT INTO clinical.content_admissibility_evidence
+    // Leave room for the installed API and native-authority reader to sample
+    // the live approval before the scenario waits on the database deadline.
+    const lifetimeSeconds = input.clockOnly === true ? 75 : null;
+    const r = await fixtureWrite(async (tx) => {
+      const [row] = await tx`INSERT INTO clinical.content_admissibility_evidence
       (id,release_id,artifact_version,artifact_digest,content_type,governed_content_key,effective_scope_key,
        policy_ref,policy_version,policy_sha256,source_admission_ref,category_admission_ref,
        code_admission_ref,test_vector_admission_ref,source_identity,source_evidence_identity,
@@ -60,6 +82,8 @@ try {
       FROM clinical.content_releases r JOIN clinical.content_series s ON s.id=r.series_id
       WHERE r.id=${input.releaseId}::uuid AND r.status='draft'
       RETURNING *,encode(artifact_digest,'hex') AS digest,encode(policy_sha256,'hex') AS policy_hash`;
+      return row;
+    });
     assert.ok(r, 'Expected an existing synthetic draft');
     const value = {
       ...evidence,
@@ -85,33 +109,58 @@ try {
       sourceEvidenceSha256: null,
       synthetic: true,
     };
-    await provisionAdmission(
-      { mode: 'isolated-synthetic', sourceIdentity, now },
-      neutralSource(sourceIdentity),
-      session,
-      value,
-    );
+    const config = { mode: 'isolated-synthetic', sourceIdentity, now };
+    const source = neutralSource(sourceIdentity);
+    if (admission)
+      await provisionAdmittedF011ContentBinding({ config, source, session, admission }, value);
+    else await provisionAdmission(config, source, session, value);
     console.log(JSON.stringify({ role, approvalId: r.id, releaseId: r.release_id }));
   } else if (operation === 'revoke-admission') {
     // K17 uses owner DML to model lost upstream evidence.
-    const [revoked] = await pool`UPDATE clinical.content_admissibility_evidence
+    const revoke = async (tx) => {
+      const [row] = await tx`UPDATE clinical.content_admissibility_evidence
       SET status='revoked',version=version+1
       WHERE id=${input.approvalId}::uuid AND synthetic AND status='active' AND version=1
       RETURNING id,version,status`;
-    assert.deepEqual(revoked, { id: input.approvalId, version: 2, status: 'revoked' });
-    console.log(JSON.stringify({ role, ...revoked }));
+      return row;
+    };
+    if (admission && input.rollback === true) {
+      const rollback = new Error('synthetic fixture rollback');
+      let observed;
+      await assert.rejects(
+        fixtureWrite(async (tx) => {
+          const revoked = await revoke(tx);
+          assert.deepEqual(revoked, { id: input.approvalId, version: 2, status: 'revoked' });
+          const [generation] = await tx`SELECT pg_backend_pid() AS pid, generation::text
+            FROM clinical.safety_source_generations
+            WHERE deployment_id=${admission.deploymentId}::uuid
+              AND admission_epoch=${admission.admissionEpoch}::uuid
+              AND producer_key='f011_content_status' AND scope_key='deployment'`;
+          observed = generation;
+          throw rollback;
+        }),
+        (error) => error === rollback,
+      );
+      console.log(JSON.stringify({ role, rollback: observed }));
+    } else {
+      const revoked = await fixtureWrite(revoke);
+      assert.deepEqual(revoked, { id: input.approvalId, version: 2, status: 'revoked' });
+      console.log(JSON.stringify({ role, ...revoked }));
+    }
   } else {
     const current = input.designation;
     const info = { mode: 'isolated-synthetic', sourceIdentity: current.sourceIdentity, now };
     const designationBasis = { ...current, version: current.version + 1 };
-    await provisionGovernance(
-      info,
-      neutralSource(info.sourceIdentity),
-      session,
-      profile,
-      { ...evidence, profile, designationBasis },
-      current.version,
-    );
+    const source = neutralSource(info.sourceIdentity);
+    const value = { ...evidence, profile, designationBasis };
+    if (admission) {
+      await provisionAdmittedF011Governance(
+        { config: info, source, session, admission },
+        profile,
+        value,
+        current.version,
+      );
+    } else await provisionGovernance(info, source, session, profile, value, current.version);
     console.log(
       JSON.stringify({ role, designationId: current.id, version: designationBasis.version }),
     );

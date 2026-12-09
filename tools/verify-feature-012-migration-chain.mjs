@@ -45,6 +45,30 @@ const additions = new Map([
     `${directory}/20261112001210_f012_receipt_executor_isolation.sql`,
     'de37e91b4b2b6296fe472ba0f1eae8c84f0a3a57a94429b5884e5b92395910f2',
   ],
+  [
+    `${directory}/20261112001211_f012_f011_source_writers.sql`,
+    '6a1914ab3fa54a8c440723efe364627cb0e5e39d47b07db6d955cf862c8a78c8',
+  ],
+  [
+    `${directory}/20261112001212_f012_f011_evidence_projection.sql`,
+    'cf8e3e098491a01f5ce4f069801173876cd37b8d60408424c364edd8f4a85846',
+  ],
+  [
+    `${directory}/20261112001213_f012_unsigned_authority.sql`,
+    '9cb03324f81d2a5cec126b9e4b79d3d111ce9d30e2c9ddd161baaed1a20728a4',
+  ],
+  [
+    `${directory}/20261112001214_f012_unsigned_outcome.sql`,
+    '57b7ee86e76d9e5f1b42a6c3f90ddbab68142b44eef53fecb4621c48ae402054',
+  ],
+  [
+    `${directory}/20261112001215_f012_unsigned_effects.sql`,
+    '40596ac8fc1d891e0ec664a0e39159fb236248d70bce8966d4bd43d7094d9038',
+  ],
+  [
+    `${directory}/20261112001216_f012_prescribing_routes.sql`,
+    'b6f521369821d46c4e2ce7a17109dd42a4aefbedd876f85646808f87379b2cf6',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';

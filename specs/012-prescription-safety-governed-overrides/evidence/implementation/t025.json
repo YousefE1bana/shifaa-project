@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "task": "T025",
+  "issue": 536,
+  "startingMain": "76b5878230056c7eb55034d07b9b952cb763a6be",
+  "scope": "Admitted disposable synthetic engineering",
+  "status": "LOCAL_INSTALLED_VERIFICATION_PASSED",
+  "ownerAuthorization": {
+    "owner": "Yousef Osama, Product Owner",
+    "source": "Direct assignment follow-up, SHIFAA — T025 PRODUCT OWNER SCOPE DECISION",
+    "scope": "Additive F011 generation bridge and synthetic allergy/content writer participation under existing US1 integration authorization",
+    "resumedCandidate": "982fe89870f77574571d6f4afb423908901e7afb"
+  },
+  "testedSource": "69eaa42dfb35ce39106e42f1c9ffb5734378e02a",
+  "migrations": [
+    {
+      "path": "supabase/migrations/20261112001211_f012_f011_source_writers.sql",
+      "sha256": "6a1914ab3fa54a8c440723efe364627cb0e5e39d47b07db6d955cf862c8a78c8",
+      "exit": 0
+    },
+    {
+      "path": "supabase/migrations/20261112001212_f012_f011_evidence_projection.sql",
+      "sha256": "cf8e3e098491a01f5ce4f069801173876cd37b8d60408424c364edd8f4a85846",
+      "exit": 0
+    }
+  ],
+  "installedProfile": "Pinned disposable PostgreSQL and Supabase Auth, authoritative same-connection read under shifaa_api. The schema regression uses isolated PostgreSQL.",
+  "installedRuns": [
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--evidence-allergy-create"],
+      "testedSource": "d0c5dd6be8df1ab5b24ecfb231a057afa66e94fa",
+      "exit": 0,
+      "result": "PASS_T025_INSTALLED_ALLERGY_WRITER",
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t025-final-allergy-create.json",
+        "sha256": "07f3a348bd0fac558fc99be245f79a9a202efa19bf33d260adfc2c8e6327eec4"
+      },
+      "cases": {
+        "operations": 1,
+        "independentSessionOrderings": 2,
+        "rollback": 1
+      }
+    },
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--evidence-allergy-verify"],
+      "testedSource": "d0c5dd6be8df1ab5b24ecfb231a057afa66e94fa",
+      "exit": 0,
+      "result": "PASS_T025_INSTALLED_ALLERGY_WRITER",
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t025-final-allergy-verify.json",
+        "sha256": "a4d701370dc2f6fb78e220ca8696bc8028a04e9d9bde8c4dbc14f504528f026b"
+      },
+      "cases": {
+        "operations": 1,
+        "independentSessionOrderings": 2,
+        "rollback": 1
+      }
+    },
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--evidence-content-writers"],
+      "testedSource": "5836838d6940eb7d1682c282e814e4002031756b",
+      "exit": 0,
+      "result": "PASS_T025_INSTALLED_CONTENT_WRITERS",
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t025-installed-concurrent-content.json",
+        "sha256": "bd222987f3a3f1dcf1cfc3afc0ff99209b71dd299271027b843b0c39ba14e56d"
+      },
+      "observations": {
+        "publicationWaits": 2,
+        "revocationWaits": 1,
+        "currentCaptureRevalidations": 6,
+        "rejectedPriorCaptures": 5,
+        "sqlAuthorityDenials": 2,
+        "revocationRollbackPreserved": true
+      }
+    },
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--evidence-content-clock"],
+      "testedSource": "69eaa42dfb35ce39106e42f1c9ffb5734378e02a",
+      "exit": 0,
+      "result": "PASS_T025_INSTALLED_CONTENT_CLOCK",
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t025-final-installed-clock-r3.json",
+        "sha256": "af4854cc818db7bd160d13647cf157f49ea94975026b253d7d7ba9ff41f4a817"
+      },
+      "observations": {
+        "beforeAndAfterCaptures": 2,
+        "generationUnchangedAcrossExpiry": true,
+        "priorCaptureRejectedAfterExpiry": true
+      }
+    },
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--prescribing-schema"],
+      "testedSource": "53b6d0e0ebd2f6daf31a588a0314898835ec6358",
+      "exit": 0,
+      "result": "PASS_T023_PRESCRIBING_SCHEMA",
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t025-final-installed-migration-chain.json",
+        "sha256": "9d45db9a9a620d9355a467591444ce78ab7d15e652bcb2e7488f60f211b52642"
+      },
+      "migrationsApplied": 47,
+      "cases": {
+        "executed": 48,
+        "passed": 48,
+        "failed": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "focusedVerification": [
+    {
+      "testedSource": "ae16fc270e42e83bf0c155440e537ee7bf48920f",
+      "checks": [
+        "packages/core and services/api TypeScript",
+        "17 evidence tests",
+        "25 policy tests"
+      ],
+      "exit": 0,
+      "privateReceipt": {
+        "id": "evidence-native-adapter-check.log",
+        "sha256": "32552865ffa3a92b7a33f46a3e564253d54ca00dc6812449fcda378804fe6e65"
+      }
+    },
+    {
+      "testedSource": "53b6d0e0ebd2f6daf31a588a0314898835ec6358",
+      "checks": ["services/api TypeScript", "4 PostgreSQL adapter page-boundary tests"],
+      "exit": 0,
+      "privateReceipt": {
+        "id": "evidence-pagination-offline-check.log",
+        "sha256": "f1eadb05af9593cd398d75bbeae688a4079ea3742d552071d18770fd1e5d00f3"
+      }
+    }
+  ],
+  "preservedFailures": [
+    {
+      "result": "The 25-second expiry fixture elapsed between sequential status reads.",
+      "privateReceipt": {
+        "id": "t025-final-installed-clock.json",
+        "sha256": "c67549d77c65fbbcd5cf86d2a6a3e5ea543a5ebe96040eba840c83722c40e9ca"
+      }
+    },
+    {
+      "result": "The bounded test reader exited before the post-expiry comparison.",
+      "privateReceipt": {
+        "id": "t025-final-installed-clock-r2.json",
+        "sha256": "cf2b974e57fc9b7bba46b3ee9ac6c22ab3ce01741841c035997071a856e808cf"
+      }
+    }
+  ],
+  "exclusions": [
+    "Raw synthetic session and command evidence remains private.",
+    "The PostgreSQL reader consumes scoped allergy head and content status metadata. No protected F011 body is read.",
+    "The prescribed-statement producer belongs to T039. US1 stores produced missing medication evidence separately from failed required reads.",
+    "The draft services, public route behavior and 28 deferred cases have separate T026/T027 acceptance. T030 owns the integrated US1 checkpoint.",
+    "Independent specialist assurance #658 remains open. Clinical and production readiness remain NOT_APPROVED."
+  ]
+}

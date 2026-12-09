@@ -1989,7 +1989,7 @@ function runPredecessorAllergyWriters(db, mode) {
   );
 }
 
-async function runOnboardingWriterOrder(db, focusedWriters) {
+async function runOnboardingWriterOrder(db, focusedWriters, installedF011 = false) {
   const deployment = writerFixtureDeployment;
   const epoch = writerFixtureEpoch;
   const firstSubject = '74120000-0000-4000-8000-000000000001';
@@ -2035,13 +2035,19 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
 
   const t013Builder = resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs');
   if (focusedWriters && existsSync(t013Builder)) {
-    const { buildOnlineWriterSql } = await import(pathToFileURL(t013Builder).href);
+    const writerSource = 'supabase/migrations/20261112001211_f012_f011_source_writers.sql';
+    const writerSql = installedF011
+      ? readCandidateMigration(root, writerSource)
+      : (await import(pathToFileURL(t013Builder).href)).buildOnlineWriterSql();
     const onboardingSql = readFileSync(
       safeSource(root, 'experiments/f012-t013-recovery/onboarding-participation.sql'),
     );
     const compositionSql = [
       { name: 'onboarding-participation', result: observedSql(db, onboardingSql) },
-      { name: 'online-writers', result: observedSql(db, buildOnlineWriterSql()) },
+      {
+        name: installedF011 ? writerSource : 'online-writers',
+        result: observedSql(db, writerSql),
+      },
     ];
     results.compositionSql = compositionSql.map(({ name, result }) => ({
       name,
@@ -2128,6 +2134,7 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
       hold,
       backendPid,
       expectTimeout,
+      installedF011,
     });
     assert.deepEqual(
       results[focusedWriters].flatMap(({ failedOrderings }) => failedOrderings),
@@ -2214,7 +2221,7 @@ async function runContextWriterOrder(
   db,
   results,
   focusedWriters,
-  { admission, onboard, contend, hold, backendPid, expectTimeout },
+  { admission, onboard, contend, hold, backendPid, expectTimeout, installedF011 },
 ) {
   const prefix = '74120000-0000-4000-8000-0000000000';
   const ownerSubject = prefix + '11';
@@ -2318,6 +2325,17 @@ async function runContextWriterOrder(
     const initial = state();
     assert.equal(initial.exit, 0, initial.stderr);
     assert.equal(initial.stdout, test.before);
+    const generation = () => {
+      const observation = observedSql(
+        db,
+        `SELECT generation FROM clinical.safety_source_generations
+         WHERE producer_key = 'f011_allergy' AND scope_key = '${patient}';`,
+      );
+      assert.equal(observation.exit, 0, observation.stderr);
+      assert.match(observation.stdout, /^[1-9]\d*\s*$/);
+      return Number(observation.stdout.trim());
+    };
+    const initialGeneration = installedF011 ? generation() : null;
     const unrelatedWriter = contendWriter(context(unrelated) + test.write);
     assert.equal(unrelatedWriter.exit, test.deniedExit, unrelatedWriter.stderr);
     assert.match(unrelatedWriter.stdout + unrelatedWriter.stderr, test.denied);
@@ -2327,8 +2345,13 @@ async function runContextWriterOrder(
       holder,
       contender: contend(admission),
       visible: state(),
+      ...(installedF011 && { generation: generation() }),
     }));
     assert.match(writerFirst.holder, test.written);
+    if (installedF011) {
+      assert.equal(writerFirst.generation, initialGeneration);
+      assert.equal(generation(), initialGeneration, 'Rolled-back writer advanced generation');
+    }
     assert.deepEqual(writerFirst.visible, initial);
     assert.deepEqual(state(), initial);
     const admissionFirst = await hold(admission, (holder) => ({
@@ -2362,7 +2385,10 @@ async function runContextWriterOrder(
     const committed = state();
     assert.equal(committed.exit, 0, committed.stderr);
     assert.equal(committed.stdout, test.after);
+    const committedGeneration = installedF011 ? generation() : null;
+    if (initialGeneration !== null) assert.equal(committedGeneration, initialGeneration + 1);
     results.push({
+      ...(installedF011 && { initialGeneration, committedGeneration }),
       name: test.name,
       unrelatedWriter,
       initial,
@@ -5579,8 +5605,9 @@ function verifyPredecessorFacility(report, invoke, read, evidenceLoss = false) {
   });
 }
 
-function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
+async function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   applyWriterBaseline(db, [auth, probe]);
+  const installed = mode === 'installed' || mode === 'installed-clock';
   const report = (receipt.publication = { inputs: [], requests: [], offline: [], readback: [] });
   const sealed = receipt.predecessor.commit;
   const vector =
@@ -5603,46 +5630,285 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   assert.equal(report.historical.migrations.filter((x) => x.installed !== x.historical).length, 7);
 
   preparePredecessorActors(db, report, fixtures, [2, 3, 5, 6]);
+  const generation = () =>
+    Number(
+      sql(
+        db,
+        `SELECT generation FROM clinical.safety_source_generations
+        WHERE deployment_id='${writerFixtureDeployment}' AND admission_epoch='${writerFixtureEpoch}'
+          AND producer_key='f011_content_status' AND scope_key='deployment';`,
+      ).trim(),
+    );
+  if (installed) {
+    for (const path of [
+      'supabase/migrations/20261112001201_f012_native_guard.sql',
+      'supabase/migrations/20261112001204_f012_prescribing.sql',
+      'supabase/migrations/20261112001211_f012_f011_source_writers.sql',
+      'supabase/migrations/20261112001212_f012_f011_evidence_projection.sql',
+    ]) {
+      const bytes = readCandidateMigration(root, path);
+      const result = observedSql(db, bytes);
+      report.inputs.push({
+        path,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        result,
+      });
+      assert.equal(result.exit, 0, path + ': ' + result.stderr);
+    }
+    sql(
+      db,
+      `BEGIN;
+      INSERT INTO platform.f012_source_admission VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}');
+      INSERT INTO clinical.safety_source_generations
+        (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+      VALUES
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1),
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_allergy', 'f0110000-0000-4000-8100-000000000001', '1', 1),
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
+      COMMIT;`,
+    );
+    assert.equal(generation(), 1);
+    report.generations = [];
+    report.projection = [];
+    report.installedCapture = [];
+  }
+  const captureMetadata = (
+    producer,
+    { patient = 'f0110000-0000-4000-8000-000000000001', role = 'shifaa_api' } = {},
+  ) => {
+    const { subject, session } = fixtures[0];
+    for (const id of [subject, session, patient]) assert.match(id, /^[a-f0-9-]{36}$/);
+    return observedSql(
+      db,
+      `\\set VERBOSITY verbose
+      BEGIN;
+      SET SESSION AUTHORIZATION ${role};
+      SET LOCAL shifaa.actor_role = 'CLN';
+      SET LOCAL shifaa.aal = '2';
+      SET LOCAL shifaa.purposes = 'care';
+      SET LOCAL shifaa.action = 'createPrescription';
+      SET LOCAL shifaa.principal = '${subject}';
+      SET LOCAL shifaa.session_id = '${session}';
+      SET LOCAL shifaa.person_id = 'f0110000-0000-4000-8000-000000000002';
+      SET LOCAL shifaa.facility_id = 'f0110000-0000-4000-8200-000000000001';
+      SET LOCAL shifaa.case_id = 'f0110000-0000-4000-8400-000000000001';
+      ${role === 'shifaa_api' ? `SELECT platform.f012_lock_admission_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}', false);` : ''}
+      SELECT 'evidence', pg_backend_pid(), session_user, clinical.f012_f011_evidence_batch_v1(
+        '${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f0110000-0000-4000-8400-000000000001',
+        '${patient}', 'f0110000-0000-4000-8100-000000000001', '${producer}', NULL);
+      ROLLBACK;`,
+    );
+  };
+  const inspectMetadata = (producer) => {
+    const observed = captureMetadata(producer);
+    assert.equal(observed.exit, 0, observed.stderr);
+    const line = observed.stdout.split(/\r?\n/).find((row) => row.startsWith('evidence|'));
+    assert.ok(line);
+    const [, pid, role, json] = line.split('|');
+    assert.equal(role, 'shifaa_api');
+    assert.match(pid, /^\d+$/);
+    const result = JSON.parse(json);
+    assert.equal(result.state, 'scanned');
+    assert.ok(Array.isArray(result.members));
+    report.projection.push({ producer, pid: Number(pid), role, count: result.members.length });
+    return result.members;
+  };
+  if (installed) {
+    assert.deepEqual(inspectMetadata('f011_allergy'), []);
+    for (const options of [
+      { patient: 'f0110000-0000-4000-8000-000000000004' },
+      { role: 'authenticated' },
+    ]) {
+      const denied = captureMetadata('f011_allergy', options);
+      assert.equal(denied.exit, 3);
+      assert.match(denied.stderr, /42501:/);
+      report.projection.push({ producer: 'f011_allergy', denied: options, sqlState: '42501' });
+    }
+  }
   const onlineEntry = 'tools/feature-012-publication-api.mjs';
+  const evidenceEntry = 'tools/feature-012-evidence-probe.mjs';
   const offlineEntry = 'tools/feature-012-publication-offline.mjs';
   const offlineSource = 'tools/provision-feature-011-evidence.mjs';
+  const admittedOffline = 'tools/provision-feature-012-f011-evidence.mjs';
   for (const path of [vector, offlineSource]) {
     const original = git(root, ['show', sealed + ':' + path]);
     assert.deepEqual(git(root, ['show', receipt.base + ':' + path]), original);
     report.inputs.push({ path, sha256: createHash('sha256').update(original).digest('hex') });
   }
   const target = '/tmp/f012-core-api';
-  report.apiSourceArchiveSha256 = stageLinkedCoreApi(probe, [onlineEntry, vector]);
+  report.apiSourceArchiveSha256 = stageLinkedCoreApi(probe, [
+    onlineEntry,
+    vector,
+    ...(installed ? [evidenceEntry] : []),
+  ]);
   exec(probe, [
     'node',
     '-e',
     "require('fs').writeFileSync('/tmp/f012-publication-key', require('crypto').randomBytes(32), { mode: 0o600, flag: 'wx' });",
   ]);
   const owner = create('offline-fixture', receipt.images.probe, {
-    env: { F012_FIXTURE_OWNER_PASSWORD: dbPassword },
+    env: {
+      F012_FIXTURE_OWNER_PASSWORD: dbPassword,
+      ...(installed
+        ? {
+            F012_T025_CONTENT_WRITERS: '1',
+            F012_WRITER_DEPLOYMENT_ID: writerFixtureDeployment,
+            F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
+          }
+        : {}),
+    },
     tmpfs: { '/tmp': 'rw,nosuid,nodev,size=48m' },
     flags: ['--read-only', '--cap-drop=ALL', '--user=1000:1000', '--entrypoint=node'],
     command: ['-e', 'setTimeout(() => {}, 180000)'],
   });
-  report.offlineSourceArchiveSha256 = stageLinkedCoreApi(owner, [offlineEntry, offlineSource]);
+  report.offlineSourceArchiveSha256 = stageLinkedCoreApi(owner, [
+    offlineEntry,
+    offlineSource,
+    admittedOffline,
+  ]);
+  const stepCommand = (entry, args) => [
+    'node',
+    '--import',
+    '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+    `${target}/${entry}`,
+    ...args,
+  ];
   const runStep = (step, resource, entry, args, payload) => {
     report.lastStep = step;
-    const outcome = exec(
-      resource,
-      [
-        'node',
-        '--import',
-        '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
-        `${target}/${entry}`,
-        ...args,
-      ],
-      { input: JSON.stringify(payload) },
-    );
+    const outcome = exec(resource, stepCommand(entry, args), { input: JSON.stringify(payload) });
     return JSON.parse(outcome);
   };
-  publicationScenario({
-    clockOnly: mode === 'clock',
+  const runWaitingStep = async (trial, statement, role, entry, argv, payload) => {
+    let pending;
+    try {
+      await withNativeFixtureLock(
+        db,
+        statement,
+        trial,
+        async (holderPid) => {
+          assert.equal(checkContainer(probe).State.Running, true);
+          const args = [...settings.prefix, 'exec', '-i', probe.id, ...stepCommand(entry, argv)];
+          const process = spawn(hostExecutable('docker', settings.options.env), args, {
+            ...settings.options,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          let stdout = '';
+          let stderr = '';
+          process.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+          process.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+          process.stdin.on('error', () => {});
+          pending = once(process, 'close').then(([exit]) => {
+            receipt.commands.push({ args, exit });
+            return { exit, stdout, stderr };
+          });
+          process.stdin.end(JSON.stringify(payload));
+          const deadline = Date.now() + 3_000;
+          while (Date.now() < deadline) {
+            const wait = observedSql(
+              db,
+              `
+              SELECT pid, wait_event_type FROM pg_stat_activity
+              WHERE usename='shifaa_api' AND ${holderPid} = ANY(pg_blocking_pids(pid));`,
+            );
+            assert.equal(wait.exit, 0, wait.stderr);
+            if (wait.stdout) {
+              const [pid, event] = wait.stdout.trim().split('|');
+              assert.match(pid, /^\d+$/);
+              assert.notEqual(pid, holderPid);
+              assert.equal(event, 'Lock');
+              trial.wait = { holderPid: Number(holderPid), waiterPid: Number(pid), event };
+              return;
+            }
+            await delay(60);
+          }
+          assert.fail(
+            'Expected an independent API session waiting on the retained source admission',
+          );
+        },
+        role,
+      );
+    } finally {
+      if (pending) trial.request = await pending;
+    }
+    assert.equal(trial.request.exit, 0, trial.request.stderr);
+    return JSON.parse(trial.request.stdout);
+  };
+  const fixtureInstanceId = () => {
+    const { subject } = fixtures[0];
+    assert.match(subject, /^[a-f0-9-]{36}$/);
+    const instanceId = sql(db, `SELECT instance_id FROM auth.users WHERE id='${subject}';`).trim();
+    assert.match(instanceId, /^[a-f0-9-]{36}$/);
+    return instanceId;
+  };
+  const committedKeys = new Set();
+  const capturedSets = new Set();
+  let priorCapture;
+  const clockOnly = mode === 'clock' || mode === 'installed-clock';
+  const verifyResponse = (action, input, observed, before) => {
+    const expected = fixtures[[2, 3, 5, 6].indexOf(input.actor)];
+    assert.equal(observed.subject, expected.subject);
+    assert.equal(observed.session, expected.session);
+    assert.equal(observed.aal, 'aal2');
+    assert.equal(
+      observed.binding.address,
+      checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
+    );
+    if (installed) {
+      const committed = input.key && observed.status < 300 && !committedKeys.has(input.key);
+      if (committed) committedKeys.add(input.key);
+      const after = generation();
+      assert.equal(after, before + Number(Boolean(committed)), action);
+      report.generations.push({ action, before, after, status: observed.status });
+      if (action === 'status') {
+        const members = inspectMetadata('f011_content_status');
+        assert.deepEqual(members.map(({ id }) => id).sort(), [...observed.current].sort());
+        for (const member of members) {
+          assert.deepEqual(Object.keys(member).sort(), [
+            'id',
+            'revisionId',
+            'state',
+            'updatedAt',
+            'version',
+          ]);
+          assert.equal(member.state, 'effective');
+        }
+        const ids = [...observed.current].sort();
+        const membership = [after, ...ids].join(',');
+        if (!capturedSets.has(membership)) {
+          const captured = runStep('prescribing-evidence', probe, evidenceEntry, [], {
+            instanceId: fixtureInstanceId(),
+            priorCapture: priorCapture?.fingerprints,
+          });
+          assert.equal(captured.role, 'shifaa_api');
+          assert.equal(captured.revalidated, true);
+          assert.deepEqual(captured.declarations, [
+            { producer: 'f011_allergy', generation: '1', state: 'verified_empty', members: [] },
+            {
+              producer: 'f011_content_status',
+              generation: String(after),
+              state: ids.length ? 'present' : 'verified_empty',
+              members: ids,
+            },
+            {
+              producer: 'f012_prescribed_statements',
+              generation: '1',
+              state: 'missing',
+              members: [],
+            },
+          ]);
+          if (priorCapture) assert.equal(captured.priorRejected, true);
+          priorCapture = captured;
+          report.installedCapture.push(captured);
+          capturedSets.add(membership);
+        }
+      }
+    }
+    return observed;
+  };
+  await publicationScenario({
+    clockOnly,
     invoke(action, input) {
+      const before = installed ? generation() : null;
       const observed = runStep(
         action + ':' + input.actor,
         probe,
@@ -5650,20 +5916,109 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
         [action, signingKeyId],
         input,
       );
-      const expected = fixtures[[2, 3, 5, 6].indexOf(input.actor)];
-      assert.equal(observed.subject, expected.subject);
-      assert.equal(observed.session, expected.session);
-      assert.equal(observed.aal, 'aal2');
-      assert.equal(
-        observed.binding.address,
-        checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
-      );
-      return observed;
+      return verifyResponse(action, input, observed, before);
     },
+    ...(installed &&
+      !clockOnly && {
+        async publishRequest(action, input) {
+          const before = generation();
+          const trial = {
+            before,
+            priorMembers: inspectMetadata('f011_content_status').map(({ id }) => id),
+          };
+          (report.publicationOrdering ??= []).push(trial);
+          const statement = `SELECT platform.f012_lock_admission_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}', false);
+          SELECT clinical.f012_read_generation_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', false);`;
+          const observed = await runWaitingStep(
+            trial,
+            statement,
+            'shifaa_api',
+            onlineEntry,
+            [action, signingKeyId],
+            input,
+          );
+          assert.match(trial.holder, new RegExp('^' + before + '$', 'm'));
+          trial.after = generation();
+          assert.equal(trial.after, before + 1);
+          return verifyResponse(action, input, observed, before);
+        },
+        async beforeRevocation(approvalId, releaseId) {
+          assert.match(approvalId, /^[a-f0-9-]{36}$/);
+          const before = generation();
+          const trial = (report.revocationOrdering = { before });
+          const statement = `
+          SELECT platform.f012_retain_f011_offline_writer_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}');
+          UPDATE clinical.content_admissibility_evidence SET status='revoked',version=version+1
+          WHERE id='${approvalId}'::uuid AND synthetic AND status='active' AND version=1;
+          SELECT generation FROM clinical.safety_source_generations
+          WHERE deployment_id='${writerFixtureDeployment}' AND admission_epoch='${writerFixtureEpoch}'
+            AND producer_key='f011_content_status' AND scope_key='deployment';`;
+          const captured = await runWaitingStep(
+            trial,
+            statement,
+            'supabase_admin',
+            evidenceEntry,
+            [],
+            {
+              instanceId: fixtureInstanceId(),
+            },
+          );
+          assert.match(trial.holder, /UPDATE 1/m);
+          assert.match(trial.holder, new RegExp('^' + (before + 1) + '$', 'm'));
+          assert.equal(captured.pid, trial.wait.waiterPid);
+          assert.equal(captured.role, 'shifaa_api');
+          assert.equal(captured.revalidated, true);
+          assert.deepEqual(
+            captured.declarations.find(({ producer }) => producer === 'f011_content_status'),
+            {
+              producer: 'f011_content_status',
+              generation: String(before),
+              state: 'present',
+              members: [releaseId],
+            },
+          );
+          assert.equal(generation(), before);
+          trial.captureAfterRollback = captured;
+        },
+      }),
     offline(action, input) {
+      const before = installed ? generation() : null;
+      if (installed && action === 'revoke-admission') {
+        const reverted = runStep(action + ':rollback', owner, offlineEntry, [action], {
+          ...input,
+          rollback: true,
+        });
+        assert.equal(reverted.failed, undefined);
+        assert.ok(Number.isInteger(reverted.rollback.pid));
+        assert.equal(reverted.rollback.generation, String(before + 1));
+        assert.match(input.approvalId, /^[a-f0-9-]{36}$/);
+        const preserved = sql(
+          db,
+          `SELECT pg_backend_pid(), status, version
+          FROM clinical.content_admissibility_evidence WHERE id='${input.approvalId}';`,
+        ).trim();
+        const [pid, status, version] = preserved.split('|');
+        assert.match(pid, /^\d+$/);
+        assert.notEqual(Number(pid), reverted.rollback.pid);
+        assert.equal(status, 'active');
+        assert.equal(version, '1');
+        assert.equal(generation(), before);
+        report.offlineRollback = {
+          before,
+          inside: reverted.rollback,
+          readbackPid: Number(pid),
+          status,
+          version,
+        };
+      }
       const outcome = runStep(action, owner, offlineEntry, [action], input);
       if (outcome.failed) report.offlineFailure = { action, sqlState: outcome.sqlState };
       assert.equal(outcome.failed, undefined, 'Offline publication fixture failed');
+      if (installed) {
+        const after = generation();
+        assert.equal(after, before + (action === 'admit' ? 2 : 1), action);
+        report.generations.push({ action, before, after });
+      }
       return outcome;
     },
     read(query) {
@@ -5842,12 +6197,171 @@ function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signing
   assert.equal(result.cases.skipped, 0);
 }
 
+function runPrescribingRoutes(db, auth, probe, fixtures, draftCases) {
+  applySealedF011(db, [auth, probe]);
+  const result = (receipt.prescribingRoutes = { inputs: [], migrations: [] });
+  preparePredecessorActors(db, result, fixtures, [2, 3, 5, 6]);
+  for (const path of additivePaths) {
+    const bytes = readCandidateMigration(root, path);
+    const observation = observedSql(db, bytes);
+    result.migrations.push({
+      path,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      ...observation,
+    });
+    assert.equal(observation.exit, 0, path);
+  }
+  seedWriterAdmission(db);
+  sql(
+    db,
+    `
+    INSERT INTO clinical.safety_source_generations
+      (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+    VALUES
+      ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1),
+      ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_allergy', 'f0110000-0000-4000-8100-000000000001', '1', 1),
+      ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
+  `,
+  );
+  const entry = draftCases
+    ? 'services/api/test/feature-012-drafts.integration.test.ts'
+    : 'tools/feature-012-prescribing-probe.mjs';
+  const spec = 'specs/012-prescription-safety-governed-overrides/';
+  result.sourceSha256 = stageLinkedCoreApi(probe, [
+    entry,
+    spec + 'readiness/engineering-fixtures.candidate.json',
+    ...(draftCases
+      ? [
+          'services/api/test/support/feature-012-draft-scenario.ts',
+          'packages/test-kit/src/feature-012.ts',
+          spec + 'test-preparation/us1.json',
+          spec + 'evidence/implementation/t003-candidate/manifest.json',
+          spec + 'evidence/implementation/t003-candidate/vectors.json',
+        ]
+      : []),
+  ]);
+  const actor = fixtures[0].subject;
+  assert.match(actor, /^[a-f0-9-]{36}$/);
+  const instance = sql(db, "SELECT instance_id FROM auth.users WHERE id='" + actor + "';").trim();
+  assert.match(instance, /^[a-f0-9-]{36}$/);
+  if (draftCases) {
+    runPrescribingDraftCases(db, probe, result, instance, entry);
+    return;
+  }
+  result.probe = JSON.parse(
+    exec(probe, [
+      'node',
+      '--import',
+      '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+      '/tmp/f012-core-api/' + entry,
+      instance,
+    ]),
+  );
+  assert.equal(result.probe.failure, undefined, 'The generated route probe failed');
+  assert.deepEqual(
+    result.probe.calls.map(({ status }) => status),
+    [201, 200, 200, 201, 409, 409, 403, 403, 400, 503],
+  );
+  assert.deepEqual(
+    result.probe.calls.slice(0, 4).map(({ version }) => version),
+    [1, 2, 2, 1],
+  );
+  const { prescription } = result.probe;
+  assert.match(prescription, /^[a-f0-9-]{36}$/);
+  result.effects = JSON.parse(
+    sql(
+      db,
+      `
+    SELECT jsonb_build_object(
+      'version', root.version,
+      'revisions', (SELECT count(*) FROM clinical.prescription_revisions r WHERE r.prescription_id = root.id),
+      'checks', (SELECT count(*) FROM clinical.prescription_safety_checks c WHERE c.prescription_id = root.id),
+      'completedReceipts', (SELECT count(*) FROM platform.idempotency_records i
+        WHERE i.resource_id = root.id AND i.resource_type = 'f012-canonical-receipt' AND i.state = 'completed'),
+      'effects', (SELECT jsonb_agg(jsonb_build_object(
+          'action', commitment.action, 'requestId', event.request_id,
+          'revision', revision.prescription_version, 'receiptStatus', receipt.response_status,
+          'minimalOutbox', outbox.payload = '{}'::jsonb, 'assessment', snapshot.overall_assessment
+        ) ORDER BY commitment.action)
+        FROM clinical.f012_unsigned_commit_obligations commitment
+        JOIN clinical.prescription_safety_checks checked ON checked.id = commitment.check_id
+        JOIN clinical.prescription_revisions revision ON revision.id = checked.prescription_revision_id
+        JOIN clinical.f012_evidence_snapshots snapshot ON snapshot.id = checked.evidence_snapshot_id
+        JOIN audit.events event ON event.id = commitment.audit_event_id AND event.occurred_at = commitment.audit_at
+          AND event.resource_id = root.id AND event.resource_version = revision.prescription_version
+          AND event.outcome = 'success'
+        JOIN platform.outbox_events outbox ON outbox.id = commitment.outbox_event_id
+        JOIN platform.idempotency_records receipt ON receipt.id = commitment.receipt_record_id
+          AND receipt.resource_id = root.id AND receipt.state = 'completed'
+        WHERE commitment.prescription_id = root.id)
+    ) FROM clinical.prescriptions root WHERE root.id = '${prescription}'::uuid;
+  `,
+    ),
+  );
+  assert.deepEqual(result.effects, {
+    version: 2,
+    revisions: 2,
+    checks: 3,
+    completedReceipts: 3,
+    effects: [
+      ['createPrescription', 0, 1, 201],
+      ['runPrescriptionSafety', 2, 2, 200],
+      ['updatePrescription', 1, 2, 200],
+    ].map(([action, call, revision, receiptStatus]) => ({
+      action,
+      requestId: result.probe.calls[call].requestId,
+      revision,
+      receiptStatus,
+      minimalOutbox: true,
+      assessment: 'not_fully_checked',
+    })),
+  });
+}
+
+function runPrescribingDraftCases(db, probe, result, instance, entry) {
+  exec(probe, ['ln', '-s', '/opt/deps/node_modules', '/tmp/f012-core-api/node_modules']);
+  const launch = `
+    import { spawnSync } from 'node:child_process';
+    import { existsSync, readFileSync } from 'node:fs';
+    const [system, instance, entry] = process.argv.slice(1);
+    const output = '/tmp/prescribing-drafts-vitest.json';
+    const run = spawnSync(process.execPath, [
+      '/opt/deps/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1',
+      '--reporter=default', '--reporter=json', '--outputFile=' + output, entry,
+    ], {
+      cwd: '/tmp/f012-core-api',
+      env: { ...process.env, F012_US1_TEST_SYSTEM: system, F012_US1_TEST_AUTH_INSTANCE: instance },
+      encoding: 'utf8',
+      timeout: 90000,
+    });
+    const report = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : {};
+    console.log(JSON.stringify({ exit: run.status ?? 1, report, stdout: run.stdout, stderr: run.stderr }));
+  `;
+  const observed = JSON.parse(
+    exec(probe, ['node', '--input-type=module', '-e', launch, db.system, instance, entry]),
+  );
+  result.diagnostics = observed;
+  result.cases = {
+    passed: observed.report.numPassedTests ?? 0,
+    failed: observed.report.numFailedTests ?? 0,
+    skipped: (observed.report.numPendingTests ?? 0) + (observed.report.numTodoTests ?? 0),
+  };
+  assert.equal(observed.exit, 0, 'Installed T022 draft route suite failed');
+  assert.deepEqual(result.cases, { passed: 29, failed: 0, skipped: 0 });
+}
+
 function runPrescribingSchema(db, upgrade) {
   applySealedF011(db);
   const migration = additivePaths.find((path) => path.endsWith('_f012_prescribing.sql'));
   assert.ok(migration, 'T023 migration is outside the candidate inventory');
+  const unsigned = (path) =>
+    /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
   const paths = upgrade
-    ? [...additivePaths.filter((path) => path !== migration), migration]
+    ? [
+        ...additivePaths.filter((path) => path !== migration && !unsigned(path)),
+        migration,
+        ...additivePaths.filter(unsigned),
+      ]
     : additivePaths;
   const result = (receipt.prescribingSchema = { upgrade, migrations: [] });
   for (const path of paths) {
@@ -5930,6 +6444,8 @@ async function admit() {
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
+  const prescribingDraftCases = onlyArgument === '--prescribing-draft-cases';
+  const prescribingRoutes = prescribingDraftCases || onlyArgument === '--prescribing-routes';
   const prescribingSchema =
     onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
   const foundationRls = onlyArgument === '--foundation-rls';
@@ -5988,6 +6504,8 @@ async function admit() {
   const publication = new Map([
     ['--predecessor-publication-api', 'lifecycle'],
     ['--predecessor-publication-clock', 'clock'],
+    ['--evidence-content-writers', 'installed'],
+    ['--evidence-content-clock', 'installed-clock'],
   ]).get(onlyArgument);
   const predecessorNative = new Map([
     ['--predecessor-native-repositories', 'repositories'],
@@ -6014,11 +6532,17 @@ async function admit() {
     ['--predecessor-professional-omitted-specialty-api', 'professional-omitted-specialty-api'],
   ]).get(onlyArgument);
   const applicationWriter =
+    prescribingRoutes ||
     publication ||
     predecessorNative ||
     authenticatedWriter ||
     onlyArgument === '--participating-core-api-writer';
+  const installedF011 = ['--evidence-allergy-create', '--evidence-allergy-verify'].includes(
+    onlyArgument,
+  );
   const focusedWriters = new Map([
+    ['--evidence-allergy-create', 'allergy'],
+    ['--evidence-allergy-verify', 'allergyVerification'],
     ['--participating-family-writers', 'familyAndConsent'],
     ['--participating-family-grant', 'familyGrant'],
     ['--participating-allergy-writer', 'allergy'],
@@ -6184,7 +6708,7 @@ async function admit() {
         }
         if (participatingWriters) {
           stage = 'T012 participating writers against the disposable migrated database';
-          await runOnboardingWriterOrder(source, focusedWriters);
+          await runOnboardingWriterOrder(source, focusedWriters, installedF011);
         }
       }
     } finally {
@@ -6210,6 +6734,10 @@ async function admit() {
     }
     if (prescribingSchema) {
       receipt.status = 'PASS_T023_PRESCRIBING_SCHEMA';
+      return;
+    }
+    if (installedF011) {
+      receipt.status = 'PASS_T025_INSTALLED_ALLERGY_WRITER';
       return;
     }
     receipt.status = atomicity
@@ -6239,6 +6767,8 @@ async function admit() {
       applicationWriter,
       authenticatedWriter,
       publication,
+      prescribingRoutes,
+      prescribingDraftCases,
       predecessorNative,
     });
   } finally {
@@ -6260,12 +6790,18 @@ async function admit() {
   if (foundationCheckpoint) receipt.status = 'PASS_T021_FOUNDATION_CHECKPOINT';
   if (nativeMutation) receipt.status = 'PASS_NATIVE_MUTATION_ORDERING';
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
+  if (prescribingRoutes) receipt.status = 'PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE';
+  if (prescribingDraftCases) receipt.status = 'PASS_T027_INSTALLED_T022_DRAFT_CASES';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
     receipt.status =
-      publication === 'clock'
-        ? 'PASS_T012_PREDECESSOR_PUBLICATION_CLOCK'
-        : 'PASS_T012_PREDECESSOR_PUBLICATION_API';
+      publication === 'installed'
+        ? 'PASS_T025_INSTALLED_CONTENT_WRITERS'
+        : publication === 'installed-clock'
+          ? 'PASS_T025_INSTALLED_CONTENT_CLOCK'
+          : publication === 'clock'
+            ? 'PASS_T012_PREDECESSOR_PUBLICATION_CLOCK'
+            : 'PASS_T012_PREDECESSOR_PUBLICATION_API';
   }
   if (predecessorNative)
     receipt.status =
@@ -6287,6 +6823,8 @@ async function runNativeAdmission({
   applicationWriter,
   authenticatedWriter,
   publication,
+  prescribingRoutes,
+  prescribingDraftCases,
   predecessorNative,
 }) {
   const db = startDatabase('db', networkId);
@@ -6329,7 +6867,7 @@ async function runNativeAdmission({
     applicationWriter ||
     coordinator;
   const signingKey =
-    authenticatedWriter || publication || predecessorNative || coordinator
+    authenticatedWriter || publication || prescribingRoutes || predecessorNative || coordinator
       ? {
           ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
             format: 'jwk',
@@ -6362,6 +6900,19 @@ async function runNativeAdmission({
         : {}),
       ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
       ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
+      ...(prescribingRoutes
+        ? {
+            F012_US1_INSTALLED_PROBE: '1',
+            F012_WRITER_DEPLOYMENT_ID: writerFixtureDeployment,
+            F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
+          }
+        : {}),
+      ...(prescribingDraftCases
+        ? { F012_US1_DRAFT_CASES: '1', F012_US1_OWNER_PASSWORD: dbPassword }
+        : {}),
+      ...(publication === 'installed' || publication === 'installed-clock'
+        ? { F012_T025_CONTENT_WRITERS: '1' }
+        : {}),
       ...(coordinator
         ? {
             F012_COORDINATOR_OWNER: dbPassword,
@@ -6385,7 +6936,12 @@ async function runNativeAdmission({
       '--entrypoint=node',
       ...(mail ? ['--network-alias', 'probe'] : []),
     ],
-    command: ['-e', 'setTimeout(() => {}, 180000)'],
+    command: [
+      '-e',
+      publication === 'installed-clock' || prescribingDraftCases
+        ? 'setTimeout(() => {}, 300000)'
+        : 'setTimeout(() => {}, 180000)',
+    ],
   });
   if (mail) {
     const aliases = checkContainer(probe).NetworkSettings.Networks[networkName].Aliases;
@@ -6398,11 +6954,17 @@ async function runNativeAdmission({
     readyRecoveryGateway(gateway, probe);
   }
   receipt.probeSha256 = createHash('sha256').update(source).digest('hex');
-  const nativeClinicalFixture = publication || predecessorNative || coordinator;
+  const nativeClinicalFixture =
+    prescribingRoutes || publication || predecessorNative || coordinator;
   const phase = nativeClinicalFixture ? 'clinical-fixtures' : 'fixtures';
   const fixtures = JSON.parse(exec(probe, ['node', '-', phase], { input: source }));
   bindFixtures(db, fixtures, nativeClinicalFixture ? 4 : 2);
   receipt.syntheticSessions = fixtures;
+  if (prescribingRoutes) {
+    stage = 'T027 App routes on admitted PostgreSQL and native Auth';
+    runPrescribingRoutes(db, auth, probe, fixtures, prescribingDraftCases);
+    return;
+  }
   if (coordinator) {
     stage = 'T017 installed coordinator in the disposable PostgreSQL and Auth topology';
     runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signingKey?.kid);
@@ -6416,7 +6978,7 @@ async function runNativeAdmission({
   }
   if (publication) {
     stage = 'F011 publication in the disposable Core API and Auth topology';
-    publicationWriter(db, auth, probe, fixtures, signingKey.kid, publication);
+    await publicationWriter(db, auth, probe, fixtures, signingKey.kid, publication);
     return;
   }
   if (predecessorNative) {

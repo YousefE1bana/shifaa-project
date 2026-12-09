@@ -167,6 +167,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     if (row?.resource_type !== feature012ReceiptType) {
       throw new ApiPolicyError('vendor-unavailable', 503, 'The protected receipt is unavailable.');
     }
+    await tx`select set_config('shifaa.f012_reservation_id',${row.id},true)`;
     return {
       tx,
       id: row.id,

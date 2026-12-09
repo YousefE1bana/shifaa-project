@@ -26,6 +26,11 @@ import {
 } from './adapters/index.js';
 import { loadConfig, type ApiConfig } from './config.js';
 import {
+  postgresPrescribingRoutes,
+  type PrescribingFixtureEvidence,
+} from './modules/feature-012/prescribing-runtime.js';
+import { registerFeature012PrescribingRoutes } from './routes/feature-012.js';
+import {
   registerFeature011ContentRoutes,
   type Feature011ContentRoutes,
 } from './routes/feature-011-content.js';
@@ -137,9 +142,16 @@ export async function buildApp(
     feature011Publication?: Feature011ContentRoutes['publication'];
     feature011Governance?: Feature011ContentRoutes['reading'];
     feature011Telemetry?: (record: Feature011Telemetry) => void;
+    feature012FixtureEvidence?: PrescribingFixtureEvidence;
   } = {},
 ): Promise<AppHarness> {
   const config = options.config ?? loadConfig({ NODE_ENV: 'test' });
+  if (
+    options.feature012FixtureEvidence &&
+    (config.environment !== 'test' || !config.f012Us1Synthetic)
+  ) {
+    throw new Error('F012 evidence fixtures require the admitted test application');
+  }
   if (!config.identityOnboardingEnabled)
     throw new Error('Identity onboarding feature is disabled.');
   const repository =
@@ -333,6 +345,7 @@ export async function buildApp(
     exposedHeaders: [
       'Cache-Control',
       'Content-Language',
+      'ETag',
       'Pragma',
       'Referrer-Policy',
       'Retry-After',
@@ -340,6 +353,23 @@ export async function buildApp(
     ],
   });
   installIdentityErrorHandler(app);
+  if (config.f012Us1Synthetic) {
+    if (!continuityRuntime || !(repository instanceof PostgresIdentityRepository)) {
+      throw new Error('F012 prescribing requires native identity continuity and PostgreSQL');
+    }
+    await registerFeature012PrescribingRoutes(
+      app,
+      postgresPrescribingRoutes({
+        config,
+        auth: continuityRuntime.auth,
+        repository,
+        continuity: continuityRuntime.repository,
+        ...(options.feature012FixtureEvidence && {
+          fixtureEvidence: options.feature012FixtureEvidence,
+        }),
+      }),
+    );
+  }
   if (options.feature011Content) {
     await registerFeature011ContentRoutes(app, {
       config,

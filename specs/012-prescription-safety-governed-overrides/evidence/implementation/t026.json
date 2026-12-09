@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-09",
+  "startingMain": "76b5878230056c7eb55034d07b9b952cb763a6be",
+  "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+  "scope": "Admitted disposable synthetic engineering",
+  "installedProfile": "Digest-pinned Supabase Auth and PostgreSQL with native sessions, non-owner API transactions and isolated owner fixture/readback sessions. Test-only source metadata inputs are separate from the real PostgreSQL producer probe.",
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "task": "T026",
+  "issue": 537,
+  "status": "INSTALLED_UNSIGNED_SERVICE_VERIFICATION_PASSED",
+  "prerequisites": ["T017", "T023", "T024", "T025"],
+  "installedRuns": [
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--prescribing-draft-cases"],
+      "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+      "exit": 0,
+      "status": "PASS_T027_INSTALLED_T022_DRAFT_CASES",
+      "migrationsApplied": 51,
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t027-authored-final.json",
+        "sha256": "7663b5027648da2299141574416d63b08db80f9564200c3dfcc9514d7d9f00d7",
+        "bytes": 140892
+      },
+      "cases": {
+        "executed": 29,
+        "passed": 29,
+        "failed": 0,
+        "skipped": 0
+      },
+      "authoredT022Cases": 28,
+      "addedCurrentReplayCase": 1
+    },
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--prescribing-routes"],
+      "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+      "exit": 0,
+      "status": "PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE",
+      "migrationsApplied": 51,
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t027-installed-effects-final.json",
+        "sha256": "2b63149922564651984f67e2abadea0d8d5b8f69ca4ec19de095fa5ab930eecb",
+        "bytes": 122182
+      },
+      "cases": {
+        "executed": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--prescribing-schema"],
+      "testedSource": "562dcfa92f8d294c7ea3fbaf782fb2c3c675049d",
+      "exit": 0,
+      "status": "PASS_T023_PRESCRIBING_SCHEMA",
+      "migrationsApplied": 50,
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t026-effects-installed-schema.json",
+        "sha256": "498a98b40dc288adfa485aca17c1d71a6f6a4e8040936d3dafdf0ef386b69224",
+        "bytes": 92374
+      },
+      "cases": {
+        "executed": 48,
+        "passed": 48,
+        "failed": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "serviceObservations": {
+    "matrixRows": 15,
+    "actionsPerRow": 3,
+    "requiredProducerFailureRollbacks": 3,
+    "additionalT1ApprovedT2AndStaleT2Cases": 3,
+    "replacementIntentCases": 7,
+    "rejectedReplacementIntentCases": 6,
+    "authorizedIntentPreservedPredecessor": true,
+    "sameKeyReplayRetainedOriginalResponse": true,
+    "sourceLossWithheldReceiptWithoutMutation": true
+  },
+  "independentReadback": {
+    "version": 2,
+    "revisions": 2,
+    "checks": 3,
+    "completedReceipts": 3,
+    "auditOutboxReceiptLinkages": 3,
+    "metadataOnlyOutbox": true,
+    "replaysAndDenialsAddedNoEffects": true
+  },
+  "limitations": [
+    "T2 cases supply the admitted test-only metadata envelope bound to the exact approved synthetic seal. They exercise unsigned policy and route composition without running the mechanism.",
+    "T039 owns the prescribed-statement producer and separate signing and supersession. T030 owns the integrated US1 checkpoint.",
+    "Raw native session, SQL, and execution evidence stays private."
+  ]
+}

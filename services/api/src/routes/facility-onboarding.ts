@@ -198,7 +198,9 @@ export async function registerFacilityOnboardingRoutes(
   syntheticModes.set(app, deps.syntheticMode);
   rateWindows.set(app, new Map());
   app.addHook('onSend', async (_request, reply, payload) => {
-    reply.headers({ ...noStore, 'x-request-id': reply.request.id });
+    reply.headers(noStore);
+    // A guarded replay can already carry the original committed request ID.
+    if (!reply.hasHeader('x-request-id')) reply.header('x-request-id', reply.request.id);
     return payload;
   });
   app.post(
