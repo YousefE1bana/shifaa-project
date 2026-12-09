@@ -209,11 +209,11 @@ function SignIn({
           crypto.randomUUID(),
         )) as { kind?: string; access_token?: string; aal?: number };
         if (result.kind !== 'session' || result.aal !== 2 || !result.access_token) {
+          setChallenge('');
           throw new Error('AAL2 required');
         }
         if (onVerified(result.access_token) === false) {
           setChallenge('');
-          setCode('');
           throw new Error('Session subject changed');
         }
       }
@@ -221,6 +221,7 @@ function SignIn({
       setError(true);
     } finally {
       setPassword('');
+      setCode('');
       setBusy(false);
       running.current = false;
     }

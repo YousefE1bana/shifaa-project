@@ -60,6 +60,7 @@ async function boundary(page: Page, locale: Locale) {
   let revision = 0;
   let mode: Mode = 'ok';
   let loginSubject = 'synthetic-prescriber';
+  let loginAssurance = 2;
   let pending: { request: CapturedRequest; result: object } | undefined;
   await page.route('**/v1/**', async (route) => {
     const request = route.request();
@@ -77,7 +78,11 @@ async function boundary(page: Page, locale: Locale) {
     if (address === '/v1/auth/login')
       return fulfill(200, { kind: 'challenge', challenge_id: challenge });
     if (address === '/v1/auth/otp/verify')
-      return fulfill(200, { kind: 'session', aal: 2, access_token: token(loginSubject) });
+      return fulfill(200, {
+        kind: 'session',
+        aal: loginAssurance,
+        access_token: token(loginSubject),
+      });
     expect(headers['authorization']).toBe('Bearer ' + token('synthetic-prescriber'));
     expect(headers['x-purpose']).toBe('care');
     expect(headers['accept-language']).toBe(locale);
@@ -175,6 +180,9 @@ async function boundary(page: Page, locale: Locale) {
     setLoginSubject: (subject: string) => {
       loginSubject = subject;
     },
+    setLoginAssurance: (assurance: number) => {
+      loginAssurance = assurance;
+    },
     version: () => revision,
   };
 }
@@ -217,6 +225,19 @@ async function saved(page: Page, locale: Locale, revision: number) {
 for (const locale of locales) {
   const c = prescribingCopy[locale];
   const copy = feature012Copy[locale];
+  test(locale + ' an AAL1 session leaves prescribing unavailable', async ({ page }) => {
+    const api = await boundary(page, locale);
+    api.setLoginAssurance(1);
+    await page.goto('/prescriptions?encounterId=' + encounterId + '&lang=' + locale);
+    await signIn(page, locale);
+    const access = page.getByRole('region', { name: c.signIn });
+    await expect(access.getByRole('alert')).toHaveText(c.authError);
+    await expect(access.getByLabel(c.password, { exact: true })).toBeEmpty();
+    await expect(page.getByRole('region', { name: c.draft })).toHaveCount(0);
+    expect(api.observed).toHaveLength(0);
+    expect(api.version()).toBe(0);
+  });
+
   for (const size of sizes) {
     test(
       locale + ' prepare, check and correct at ' + size.width + '×' + size.height,
