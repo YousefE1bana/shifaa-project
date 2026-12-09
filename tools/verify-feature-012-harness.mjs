@@ -6197,8 +6197,8 @@ function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signing
   assert.equal(result.cases.skipped, 0);
 }
 
-async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, clinicNative) {
-  applySealedF011(db, [auth, probe]);
+async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gateway) {
+  applySealedF011(db, [auth, probe, gateway]);
   const result = (receipt.prescribingRoutes = { inputs: [], migrations: [] });
   preparePredecessorActors(db, result, fixtures, [2, 3, 5, 6]);
   for (const path of additivePaths) {
@@ -6223,7 +6223,7 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, clini
       ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
   `,
   );
-  const entry = clinicNative
+  const entry = gateway
     ? 'tools/feature-012-clinic-native-probe.mjs'
     : draftCases
       ? 'services/api/test/feature-012-drafts.integration.test.ts'
@@ -6246,7 +6246,7 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, clini
   assert.match(actor, /^[a-f0-9-]{36}$/);
   const instance = sql(db, "SELECT instance_id FROM auth.users WHERE id='" + actor + "';").trim();
   assert.match(instance, /^[a-f0-9-]{36}$/);
-  if (clinicNative) {
+  if (gateway) {
     stage = 'T028 real Clinic browser through Core API and disposable native Auth';
     const { runClinicNativeBrowser } = await import('./feature-012-clinic-native-browser.mjs');
     const args = [
@@ -7031,7 +7031,7 @@ async function runNativeAdmission({
   receipt.syntheticSessions = fixtures;
   if (prescribingRoutes) {
     stage = 'T027 App routes on admitted PostgreSQL and native Auth';
-    await runPrescribingRoutes(db, auth, probe, fixtures, prescribingDraftCases, clinicNative);
+    await runPrescribingRoutes(db, auth, probe, fixtures, prescribingDraftCases, gateway);
     return;
   }
   if (coordinator) {
