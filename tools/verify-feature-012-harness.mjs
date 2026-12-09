@@ -6758,7 +6758,12 @@ async function runNativeAdmission({
       '--entrypoint=node',
       ...(mail ? ['--network-alias', 'probe'] : []),
     ],
-    command: ['-e', 'setTimeout(() => {}, 180000)'],
+    command: [
+      '-e',
+      publication === 'installed-clock'
+        ? 'setTimeout(() => {}, 300000)'
+        : 'setTimeout(() => {}, 180000)',
+    ],
   });
   if (mail) {
     const aliases = checkContainer(probe).NetworkSettings.Networks[networkName].Aliases;
