@@ -12,6 +12,8 @@ CREATE FUNCTION clinical.f012_f011_evidence_batch_v1(
 AS $fn$
 DECLARE
   facility uuid := NULLIF(pg_catalog.current_setting('shifaa.facility_id', true), '')::uuid;
+  case_id uuid := NULLIF(pg_catalog.current_setting('shifaa.case_id', true), '')::uuid;
+  native_session uuid := NULLIF(pg_catalog.current_setting('shifaa.session_id', true), '')::uuid;
   actor uuid := platform.context_person_id();
   action text := platform.context_action();
   instant timestamptz;
@@ -21,11 +23,11 @@ BEGIN
   IF session_user <> 'shifaa_api' OR actor IS NULL OR facility IS NULL
     OR platform.context_role() IS DISTINCT FROM 'CLN'
     OR COALESCE(platform.context_aal(), 0) < 2
-    OR platform.context_session_id() IS NULL
+    OR native_session IS NULL
     OR NOT COALESCE('care' = ANY(platform.context_purposes()), false)
     OR action IS NULL OR action NOT IN ('createPrescription', 'updatePrescription', 'runPrescriptionSafety')
-    OR platform.context_case_id() IS NULL
-    OR (action = 'createPrescription' AND platform.context_case_id() IS DISTINCT FROM p_encounter)
+    OR case_id IS NULL
+    OR (action = 'createPrescription' AND case_id IS DISTINCT FROM p_encounter)
     OR p_producer IS NULL OR p_producer NOT IN ('f011_allergy', 'f011_content_status')
   THEN
     RAISE EXCEPTION 'Current prescribing evidence authority required' USING ERRCODE = '42501';
