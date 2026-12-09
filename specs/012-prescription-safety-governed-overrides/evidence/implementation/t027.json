@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-09",
+  "startingMain": "76b5878230056c7eb55034d07b9b952cb763a6be",
+  "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+  "scope": "Admitted disposable synthetic engineering",
+  "installedProfile": "Digest-pinned Supabase Auth and PostgreSQL with native sessions, non-owner API transactions and isolated owner fixture/readback sessions. Test-only source metadata inputs are separate from the real PostgreSQL producer probe.",
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "task": "T027",
+  "issue": 538,
+  "status": "INSTALLED_PRESCRIBING_ROUTE_VERIFICATION_PASSED",
+  "prerequisites": ["T005", "T026"],
+  "installedRuns": [
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--prescribing-draft-cases"],
+      "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+      "exit": 0,
+      "status": "PASS_T027_INSTALLED_T022_DRAFT_CASES",
+      "migrationsApplied": 51,
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t027-authored-final.json",
+        "sha256": "7663b5027648da2299141574416d63b08db80f9564200c3dfcc9514d7d9f00d7",
+        "bytes": 140892
+      },
+      "cases": {
+        "executed": 29,
+        "passed": 29,
+        "failed": 0,
+        "skipped": 0
+      },
+      "authoredT022Cases": 28,
+      "addedCurrentReplayCase": 1
+    },
+    {
+      "command": ["node", "tools/verify-feature-012-harness.mjs", "--prescribing-routes"],
+      "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+      "exit": 0,
+      "status": "PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE",
+      "migrationsApplied": 51,
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t027-installed-effects-final.json",
+        "sha256": "2b63149922564651984f67e2abadea0d8d5b8f69ca4ec19de095fa5ab930eecb",
+        "bytes": 122182
+      },
+      "cases": {
+        "executed": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      "httpStatuses": [201, 200, 200, 201, 409, 409, 403, 403, 400, 503]
+    }
+  ],
+  "operationIds": ["createPrescription", "updatePrescription", "runPrescriptionSafety"],
+  "observations": [
+    "Create, update, and check returned status 201, 200, and 200 and versions 1, 2, and 2 respectively.",
+    "Same-key replay retained the original body, request identifier, ETag, and version unless required source metadata had changed.",
+    "Changed-body and stale If-Match requests returned conflict. A foreign actor, wrong care purpose, and lost original source evidence were denied.",
+    "Unknown input was rejected and a supplied scenario without an admitted producer failed closed.",
+    "Both response language carriers and RFC9457 errors were exercised. Product UI and human language acceptance belong to later milestones."
+  ],
+  "focusedVerification": [
+    {
+      "command": ["pnpm", "exec", "tsc", "-p", "tsconfig.json", "--noEmit"],
+      "profile": "Offline API typecheck",
+      "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+      "exit": 0,
+      "privateReceipt": {
+        "id": "t027-final-typecheck.log",
+        "sha256": "da83706a72e08dfdc1ee0576cbdf64cee103becf4887e85ab6b030aefe610b5c",
+        "bytes": 365
+      }
+    },
+    {
+      "command": ["node", "--test", "tools/verify-feature-012-migration-chain.test.mjs"],
+      "testedSource": "f008db0c3ccab35d11588f9b02f0304a143ea71a",
+      "exit": 0,
+      "cases": {
+        "executed": 10,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      "privateReceipt": {
+        "id": "t027-final-migration-verifier.log",
+        "sha256": "c90591c5c273e2aef0c7eea379f5e02e0fc28a072792f3d1d7e36dcbe8078b1f",
+        "bytes": 889
+      }
+    }
+  ],
+  "preservedPriorObservations": [
+    {
+      "status": "The previous installed route run passed all 28 previously authored cases.",
+      "testedSource": "49afb8c28cdac190b56aad342efd9e47c313c6f3",
+      "privateReceipt": {
+        "id": "t027-authored-r4.json",
+        "sha256": "fcf199024c384bfa3cf03a74ff1a4be535eba1ee129517339aaf139a71a82112",
+        "bytes": 142172
+      }
+    },
+    {
+      "status": "The previous installed native route and atomic effect probe passed its 10 scenarios after fixing preservation of the original request identifier.",
+      "testedSource": "524ea8365d7c9e8da282ca1ed8e0423ed68d87fc",
+      "privateReceipt": {
+        "id": "t027-installed-effects-r2.json",
+        "sha256": "24e19d411b7ef5103c7ec05c0f5250c0f0bd43772360c5deb653ea4c623e1d16",
+        "bytes": 122182
+      }
+    }
+  ],
+  "limitations": [
+    "Routes require the admitted synthetic PostgreSQL and native Auth profile.",
+    "The T022 case fixtures are test-only in-process source declarations. The supplementary route probe independently uses installed PostgreSQL producer reads and persisted-effects readback.",
+    "Raw native session, SQL, and execution evidence stays private. T030 owns integrated product checkpoint acceptance."
+  ]
+}

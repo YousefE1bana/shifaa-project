@@ -41,14 +41,28 @@ Clinical and production readiness remains `NOT_APPROVED`.
 ## F012 US1 Batch 1 update, 2026-12-08
 
 T022 completed the draft and safety test authoring milestone. The 28 draft route
-cases are deferred to T026 and T027. T023 passed 48 schema and non-owner checks
-on a fresh install and 48 on an upgrade. T024 passed 25 policy tests, including
-all 15 source matrix rows. T025 is the next task, after the Batch 2 continuation
-decision. Overall clinical assessment remains `not_fully_checked`.
+cases carried forward to T026 and T027. T023 passed 48 schema and non-owner
+checks on a fresh install and 48 on an upgrade. T024 passed 25 policy tests,
+including all 15 source matrix rows. Overall clinical assessment remains
+`not_fully_checked`.
 
 [T022 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t022.json)
 · [T023 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t023.json)
 · [T024 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t024.json)
+
+## F012 US1 Batch 2 update, 2026-12-09
+
+T025 records installed allergy and content generation ordering, publication,
+revocation, rollback, and expiry observations. T026 and T027 completed the
+three guarded unsigned operations in the admitted synthetic profile. All 28
+T022 route cases and the added replay currentness case passed. The 10 real-source
+API scenarios passed, including readback of three exact audit, outbox and
+receipt linkages. The integrated US1 checkpoint remains with T030. Batch 3
+begins with T028 after the continuation decision.
+
+[T025 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t025.json)
+· [T026 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t026.json)
+· [T027 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t027.json)
 
 [F012 task ledger](../../specs/012-prescription-safety-governed-overrides/tasks.md)
 · [Current GitHub PRs](https://github.com/YousefE1bana/shifaa-project/pulls)
