@@ -83,6 +83,12 @@ async function boundary(page: Page, locale: Locale) {
         aal: loginAssurance,
         access_token: token(loginSubject),
       });
+    if (address === '/v1/auth/logout') {
+      expect(request.method()).toBe('POST');
+      expect(headers['authorization']).toBe('Bearer ' + token(loginSubject));
+      expect(request.postDataJSON()).toEqual({ allSessions: false });
+      return fulfill(200, { scope: 'current', revokedAt: sampleTime });
+    }
     expect(headers['authorization']).toBe('Bearer ' + token('synthetic-prescriber'));
     expect(headers['x-purpose']).toBe('care');
     expect(headers['accept-language']).toBe(locale);

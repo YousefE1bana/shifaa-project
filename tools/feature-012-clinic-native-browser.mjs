@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import { expect } from 'playwright/test';
+import { prescribingCopy } from '../apps/clinic/src/app/prescriptions/prescribing-copy.ts';
+
+export const clinicNativeOrigin = 'http://127.0.0.1:18129';
+const encounter = 'f0110000-0000-4000-8400-000000000001';
+
+async function waitForClinic(next) {
+  for (let count = 0; count < 120; count++) {
+    assert.equal(next.exitCode, null, 'The owned Clinic server exited during startup');
+    try {
+      const response = await fetch(clinicNativeOrigin + '/prescriptions', {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (response.ok) return;
+    } catch {
+      // Next may still be compiling the first request.
+    }
+    await delay(500);
+  }
+  assert.fail('The loopback Clinic did not become ready');
+}
+
+async function requireFreePort() {
+  const server = createServer();
+  server.listen(18129, '127.0.0.1', { exclusive: true });
+  await once(server, 'listening');
+  server.close();
+  await once(server, 'close');
+}
+
+function relay(child) {
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  async function receive() {
+    const timer = new AbortController();
+    try {
+      const line = await Promise.race([
+        lines.next(),
+        delay(45_000, undefined, { signal: timer.signal }).then(() => {
+          throw new Error('The isolated Core API did not respond');
+        }),
+      ]);
+      assert.ok(!line.done, 'The isolated Core API exited');
+      try {
+        return JSON.parse(line.value);
+      } catch {
+        throw new Error('The isolated Core API returned an invalid observation');
+      }
+    } finally {
+      timer.abort();
+    }
+  }
+  let pending = Promise.resolve();
+  function call(request) {
+    const current = pending.then(async () => {
+      child.stdin.write(JSON.stringify(request) + '\n');
+      const response = await receive();
+      assert.ok(!response.failed, 'Installed Core API observation failed for ' + request.op);
+      return response.result;
+    });
+    pending = current.catch(() => {});
+    return current;
+  }
+  return { receive, call };
+}
+
+async function browserSteps(page, rpc, stopAuth, expireSession) {
+  const cases = [];
+  let trial = 'initialization';
+  const c = prescribingCopy['en-EG'];
+
+  async function password(person, locale = 'en-EG') {
+    trial = 'password-' + person;
+    const { email, password } = await rpc({ op: 'credential', person });
+    const copy = prescribingCopy[locale];
+    await page.goto('/prescriptions?encounterId=' + encounter + '&lang=' + locale);
+    await page.getByLabel(copy.handle, { exact: true }).fill(email);
+    await page.getByLabel(copy.password, { exact: true }).fill(password);
+    await page.getByRole('button', { name: copy.continue, exact: true }).click();
+  }
+
+  async function totp(person, locale = 'en-EG', wrong = false) {
+    trial = wrong ? 'incorrect-totp' : 'native-verify-' + person;
+    const field = page.getByLabel(prescribingCopy[locale].otp, { exact: true });
+    await expect(field).toBeFocused();
+    await field.fill(await rpc({ op: 'code', person, wrong }));
+    await field.press('Enter');
+  }
+
+  async function denied(locale = 'en-EG') {
+    const copy = prescribingCopy[locale];
+    await expect(page.getByRole('alert')).toHaveText(copy.authError);
+    await expect(page.getByRole('region', { name: copy.draft })).toHaveCount(0);
+  }
+
+  try {
+    for (const person of ['missing', 'unverified']) {
+      await password(person);
+      await denied();
+      cases.push(person === 'missing' ? 'missing-owned-factor' : 'unverified-factor');
+    }
+    await password('prescriber', 'ar-EG');
+    await totp('prescriber', 'ar-EG', true);
+    await denied('ar-EG');
+    cases.push('incorrect-totp-arabic');
+
+    await password('prescriber');
+    await totp('prescriber');
+    await expect(page.getByText(c.empty, { exact: true })).toBeVisible();
+    trial = 'unsigned-create';
+    await page.getByRole('checkbox', { name: 'SYNTHETIC_PRODUCT_0001' }).check();
+    const expiry = new Date(Date.now() + 86400000).toISOString().slice(0, 16);
+    await page.getByLabel(c.expiry, { exact: true }).fill(expiry);
+    await page.getByRole('button', { name: c.prepare }).click();
+    await expect(page.getByRole('region', { name: c.draft })).toBeFocused();
+    await expect(page.getByText(new RegExp(c.version + '\\s*1$'))).toBeVisible();
+    cases.push('native-aal2-entry-and-unsigned-create');
+    trial = 'aal1-denial';
+    await rpc({ op: 'aal1' });
+    cases.push('native-aal1-prescribing-denied');
+
+    trial = 'logout-and-revocation';
+    await page.getByRole('button', { name: c.signOut, exact: true }).click();
+    await expect(page.getByRole('region', { name: c.signIn })).toBeVisible();
+    await rpc({ op: 'revoked' });
+    cases.push('native-logout-and-revoked-session-denied');
+
+    await password('other', 'ar-EG');
+    await totp('other', 'ar-EG');
+    await expect(page.getByText(prescribingCopy['ar-EG'].empty, { exact: true })).toBeVisible();
+    trial = 'substituted-account-denial';
+    await rpc({ op: 'foreign' });
+    cases.push('substituted-native-account-denied');
+
+    await password('prescriber');
+    await totp('prescriber');
+    await expect(page.getByText(c.empty, { exact: true })).toBeVisible();
+    trial = 'stale-totp-denial';
+    const wait = await rpc({ op: 'remainingFreshTime' });
+    await delay(wait);
+    await rpc({ op: 'aged' });
+    cases.push('stale-native-totp-denied');
+
+    await password('prescriber');
+    await totp('prescriber');
+    await expect(page.getByText(c.empty, { exact: true })).toBeVisible();
+    trial = 'expired-session-denial';
+    await expireSession(await rpc({ op: 'latestSyntheticSession' }));
+    await rpc({ op: 'expired' });
+    cases.push('expired-native-session-denied');
+
+    await stopAuth();
+    await password('prescriber');
+    trial = 'auth-outage-denial';
+    await denied();
+    cases.push('native-auth-outage-denied');
+    return { cases, calls: await rpc({ op: 'observations' }) };
+  } catch {
+    // Playwright errors may include the values supplied to form controls.
+    throw new Error('Installed Clinic case failed: ' + trial);
+  }
+}
+
+export async function runClinicNativeBrowser({ root, startApi, stopAuth, expireSession }) {
+  await requireFreePort();
+  const clinic = resolve(root, 'apps/clinic');
+  const nextEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      /^(PATH|SYSTEMROOT|WINDIR|TEMP|TMP|USERPROFILE|HOME|APPDATA|LOCALAPPDATA)$/i.test(name),
+    ),
+  );
+  const next = spawn(
+    process.execPath,
+    [
+      resolve(clinic, 'node_modules/next/dist/bin/next'),
+      'dev',
+      '--webpack',
+      '--hostname',
+      '127.0.0.1',
+      '--port',
+      '18129',
+    ],
+    {
+      cwd: clinic,
+      env: {
+        ...nextEnv,
+        NEXT_TELEMETRY_DISABLED: '1',
+        NEXT_PUBLIC_API_BASE_URL: clinicNativeOrigin,
+      },
+      stdio: 'ignore',
+      windowsHide: true,
+    },
+  );
+  let api;
+  let browser;
+  try {
+    await waitForClinic(next);
+    api = startApi();
+    const { receive, call } = relay(api);
+    assert.deepEqual(await receive(), { ready: true });
+    browser = await chromium.launch();
+    const page = await browser.newPage({
+      timezoneId: 'UTC',
+      viewport: { width: 412, height: 915 },
+    });
+    page.setDefaultTimeout(15_000);
+    let relayFailed = false;
+    await page.route(clinicNativeOrigin + '/v1/**', async (route) => {
+      const request = route.request();
+      try {
+        const result = await call({
+          op: 'api',
+          request: {
+            method: request.method(),
+            url: new URL(request.url()).pathname,
+            headers: await request.allHeaders(),
+            payload: request.postData() ?? undefined,
+          },
+        });
+        // Browser transport only. All status codes and bodies come from the installed Core API.
+        await route.fulfill({
+          status: result.status,
+          headers: Object.fromEntries(
+            Object.entries(result.headers).map(([key, value]) => [
+              key,
+              [].concat(value).join('\n'),
+            ]),
+          ),
+          body: result.body,
+        });
+      } catch {
+        relayFailed = true;
+        await route.abort('failed');
+      }
+    });
+    const result = await browserSteps(page, call, stopAuth, expireSession);
+    assert.equal(relayFailed, false, 'The browser transport failed');
+    const apiExit = once(api, 'exit');
+    api.stdin.end();
+    assert.deepEqual(await apiExit, [0, null]);
+    return { ...result, apiExit: 0 };
+  } finally {
+    try {
+      if (browser) await browser.close();
+    } finally {
+      if (api?.exitCode === null) api.stdin.end();
+      if (next.exitCode === null) next.kill();
+    }
+  }
+}

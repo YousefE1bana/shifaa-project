@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   SupabaseJwtVerifier,
+  latestQualifyingFactorAt,
   type ContinuityAuthPort,
   type NativeFactorSummary,
   type NativeRecoveryOtpSession,
@@ -14,7 +15,17 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { ApiPolicyError } from '../modules/identity-onboarding/errors.js';
 import type { AuthIssuer, AuthSession } from '../modules/identity-onboarding/ports.js';
 
-type ChallengePayload = { email: string; subjectId: string; type: 'signup' | 'email'; exp: number };
+type EmailChallenge = { email: string; subjectId: string; type: 'signup' | 'email'; exp: number };
+type TotpChallenge = {
+  type: 'totp';
+  subjectId: string;
+  sessionId: string;
+  factorId: string;
+  providerChallengeId: string;
+  accessToken: string;
+  exp: number;
+};
+type ChallengePayload = EmailChallenge | TotpChallenge;
 
 export interface SupabaseAuthOptions {
   url: string;
@@ -22,6 +33,7 @@ export interface SupabaseAuthOptions {
   jwksUrl: string;
   issuer: string;
   audience: string;
+  totpFactors?: ReadonlyMap<string, string>;
 }
 
 export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
@@ -70,11 +82,47 @@ export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
     handle: string,
     password: string,
   ): Promise<{ subjectId: string; challengeId: string }> {
-    const passwordResult = await this.client.auth.signInWithPassword({ email: handle, password });
+    const client = this.createUserClient();
+    const passwordResult = await client.auth.signInWithPassword({ email: handle, password });
+    if (
+      passwordResult.error &&
+      (!passwordResult.error.status || passwordResult.error.status >= 500)
+    ) {
+      throw new ApiPolicyError('vendor-unavailable', 503, 'Native authentication is unavailable.');
+    }
     if (passwordResult.error || !passwordResult.data.user?.id) {
       throw new ApiPolicyError('authentication-failed', 401, 'Email or password is incorrect.');
     }
-    const otpResult = await this.client.auth.signInWithOtp({
+    const subjectId = passwordResult.data.user.id;
+    const factorId = this.options.totpFactors?.get(subjectId);
+    if (factorId) {
+      const accessToken = passwordResult.data.session?.access_token;
+      const claims = accessToken ? await this.verifyAccessToken(accessToken) : undefined;
+      if (!accessToken || !claims || claims.subjectId !== subjectId) {
+        throw new ApiPolicyError('authentication-failed', 401, 'Native authentication failed.');
+      }
+      const factors = await this.listFactors(accessToken);
+      if (!factors.some((factor) => factor.id === factorId)) {
+        throw new ApiPolicyError('mfa-required', 403, 'Complete the required verification.');
+      }
+      const pending = await client.auth.mfa.challenge({ factorId });
+      if (pending.error || !pending.data.id) {
+        throw new ApiPolicyError('vendor-unavailable', 503, 'Native verification is unavailable.');
+      }
+      return {
+        subjectId,
+        challengeId: this.createChallenge({
+          type: 'totp',
+          subjectId,
+          sessionId: claims.sessionId,
+          factorId,
+          providerChallengeId: pending.data.id,
+          accessToken,
+          exp: Math.min(pending.data.expires_at, claims.expiresAt) * 1000,
+        }),
+      };
+    }
+    const otpResult = await this.createUserClient().auth.signInWithOtp({
       email: handle,
       options: { shouldCreateUser: false },
     });
@@ -93,7 +141,11 @@ export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
 
   public async verifyOtp(challengeId: string, code: string): Promise<AuthSession> {
     const challenge = this.readChallenge(challengeId);
-    const { data, error } = await this.client.auth.verifyOtp({
+    if (challenge.type === 'totp') {
+      this.challenges.delete(challengeId);
+      return this.verifyLoginTotp(challenge, code);
+    }
+    const { data, error } = await this.createUserClient().auth.verifyOtp({
       email: challenge.email,
       token: code,
       type: challenge.type,
@@ -110,6 +162,41 @@ export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
       subjectId: verified.subjectId,
       accessToken: data.session.access_token,
       refreshToken: data.session.refresh_token,
+      aal: verified.aal,
+      sessionId: verified.sessionId,
+    };
+  }
+
+  private async verifyLoginTotp(challenge: TotpChallenge, code: string): Promise<AuthSession> {
+    const { data, error } = await this.createUserClient(challenge.accessToken).auth.mfa.verify({
+      factorId: challenge.factorId,
+      challengeId: challenge.providerChallengeId,
+      code,
+    });
+    if (error && (!error.status || error.status >= 500)) {
+      throw new ApiPolicyError('vendor-unavailable', 503, 'Native verification is unavailable.');
+    }
+    if (error || !data?.access_token) {
+      throw new ApiPolicyError('otp-invalid', 401, 'The verification code is invalid or expired.');
+    }
+    const verified = await this.verifyAccessToken(data.access_token);
+    const totpAt = verified && latestQualifyingFactorAt(verified.amr);
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      !verified ||
+      verified.subjectId !== challenge.subjectId ||
+      verified.sessionId !== challenge.sessionId ||
+      verified.aal !== 2 ||
+      totpAt === undefined ||
+      totpAt > now ||
+      now - totpAt > 300
+    ) {
+      throw new ApiPolicyError('session-invalid', 401, 'The issued session could not be verified.');
+    }
+    return {
+      subjectId: verified.subjectId,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token,
       aal: verified.aal,
       sessionId: verified.sessionId,
     };
@@ -341,6 +428,17 @@ export class SupabaseAuthIssuer implements AuthIssuer, ContinuityAuthPort {
   }
 
   private createChallenge(payload: ChallengePayload): string {
+    const now = Date.now();
+    for (const [id, previous] of this.challenges) {
+      if (
+        previous.exp <= now ||
+        (payload.type === 'totp' &&
+          previous.type === 'totp' &&
+          previous.subjectId === payload.subjectId)
+      ) {
+        this.challenges.delete(id);
+      }
+    }
     const id = randomUUID();
     this.challenges.set(id, payload);
     return id;

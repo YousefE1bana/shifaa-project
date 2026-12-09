@@ -20,6 +20,9 @@ on:
       - 'tools/feature-012-roster-installed.test.mjs'
       - 'tools/provision-feature-012-roster.mjs'
       - 'tools/verify-feature-012-harness.mjs'
+      - 'tools/feature-012-clinic-native-*.mjs'
+      - 'services/api/src/adapters/supabase-auth.ts'
+      - 'apps/clinic/src/app/prescriptions/**'
       - 'tools/verify-feature-012-migration-chain.mjs'
       - 'tools/verify-feature-012-migration-chain.test.mjs'
       - 'tools/verify-feature-012-native-supabase.mjs'
@@ -29,7 +32,7 @@ jobs:
   proof:
     name: Historical F011 and disposable F012 candidate proofs
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -144,6 +147,36 @@ jobs:
           NODE
             test "$result" -eq 0 || exit "$result"
           done
+      - name: Verify the real Clinic native TOTP entry when affected
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- services/api/src/adapters/supabase-auth.ts services/api/src/config.ts services/api/src/app.ts apps/clinic/src/app/prescriptions tools/feature-012-clinic-native-browser.mjs tools/feature-012-clinic-native-probe.mjs; then
+            exit 0
+          fi
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          pnpm exec playwright install --with-deps chromium
+          docker pull public.ecr.aws/supabase/kong@sha256:1b53405d8680a09d6f44494b7990bf7da2ea43f84a258c59717d4539abf09f6d
+          set +e
+          node tools/verify-feature-012-harness.mjs --clinic-native-auth > "$RUNNER_TEMP/clinic-native-auth.json"
+          result=$?
+          set -e
+          node --input-type=module - "$RUNNER_TEMP/clinic-native-auth.json" <<'NODE' > .tmp/f012-candidate-evidence/clinic-native-auth-summary.json
+          import { readFileSync } from 'node:fs';
+          const r = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const proof = r.prescribingRoutes;
+          console.log(JSON.stringify({
+            base: r.base, status: r.status, stage: r.stage,
+            resourcesPreserved: r.preservation?.matches,
+            migrations: proof?.migrations.map(({ path, sha256, exit }) => ({ path, sha256, exit })),
+            cases: proof?.browser?.cases,
+            responses: proof?.browser?.calls.map(({ name, status, proof }) => ({ name, status, proof })),
+            databaseEffects: proof?.effects,
+            apiExit: proof?.browser?.apiExit,
+          }, null, 2));
+          NODE
+          cat .tmp/f012-candidate-evidence/clinic-native-auth-summary.json
+          exit "$result"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

@@ -3,6 +3,7 @@
 import { IdentityOnboardingClient } from '@shifaa/api-client';
 
 import { createFeature012Client } from '@shifaa/api-client/feature-012';
+import { IdentityContinuityClient } from '@shifaa/api-client/identity-continuity';
 import { useSecurityConnection } from '@shifaa/design-system/security/reconciliation';
 import { color } from '@shifaa/design-system/tokens';
 import { feature012Copy } from '@shifaa/i18n';
@@ -25,6 +26,14 @@ import styles from './prescriptions.module.css';
 
 type Copy = (typeof prescribingCopy)[Locale];
 type Props = { encounterId?: string; initialLocale: Locale; items: DraftInput['items'] };
+
+function endNativeSession(baseUrl: string, locale: Locale, accessToken: string) {
+  return new IdentityContinuityClient({
+    baseUrl,
+    acceptLanguage: locale,
+    accessToken: () => accessToken,
+  }).logout({ allSessions: false }, crypto.randomUUID());
+}
 
 const palette = {
   '--rx-light-canvas': color.canvas,
@@ -183,6 +192,7 @@ function SignIn({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const otp = useRef<HTMLInputElement>(null);
+  const credential = useRef<HTMLInputElement>(null);
   const running = useRef(false);
   useEffect(() => {
     if (challenge) otp.current?.focus();
@@ -213,12 +223,13 @@ function SignIn({
           throw new Error('AAL2 required');
         }
         if (onVerified(result.access_token) === false) {
-          setChallenge('');
+          await endNativeSession(baseUrl, locale, result.access_token).catch(() => undefined);
           throw new Error('Session subject changed');
         }
       }
     } catch {
       setError(true);
+      setChallenge('');
     } finally {
       setPassword('');
       setCode('');
@@ -226,6 +237,9 @@ function SignIn({
       running.current = false;
     }
   }
+  useEffect(() => {
+    if (error && !busy) credential.current?.focus();
+  }, [busy, error]);
   return (
     <section className={styles.card + ' ' + styles.auth} aria-labelledby="rx-auth">
       <h2 id="rx-auth">{c.signIn}</h2>
@@ -238,6 +252,7 @@ function SignIn({
               ref={otp}
               className={styles.control}
               required
+              pattern="[0-9]{6}"
               autoComplete="one-time-code"
               inputMode="numeric"
               value={code}
@@ -249,6 +264,7 @@ function SignIn({
             <label className={styles.field}>
               {c.handle}
               <input
+                ref={credential}
                 className={styles.control}
                 required
                 autoComplete="username"
@@ -290,7 +306,7 @@ function DraftWorkspace({
   items: DraftInput['items'];
   locale: Locale;
   token: string;
-  onExit: () => void;
+  onExit: (revocationUnconfirmed: boolean) => void;
 }) {
   const c = prescribingCopy[locale];
   const copy = feature012Copy[locale];
@@ -428,6 +444,18 @@ function DraftWorkspace({
     );
   };
   const actionEnabled = online && !busy;
+  async function exitWorkspace() {
+    if (running.current || protectOriginal) return;
+    running.current = true;
+    setBusy(true);
+    try {
+      await endNativeSession(baseUrl, locale, accessToken);
+      onExit(false);
+    } catch {
+      onExit(true);
+    }
+  }
+
   function resumeSameAccount(newToken: string) {
     const originalSubject = sessionSubject(token);
     if (!originalSubject || originalSubject !== sessionSubject(newToken)) return false;
@@ -448,7 +476,7 @@ function DraftWorkspace({
           type="button"
           className={styles.control}
           disabled={protectOriginal}
-          onClick={onExit}
+          onClick={() => void exitWorkspace()}
         >
           {c.signOut}
         </button>
@@ -617,6 +645,7 @@ function DraftWorkspace({
 export default function PrescriptionWorkspace({ encounterId, initialLocale, items }: Props) {
   const [locale, setLocale] = useState(initialLocale);
   const [token, setToken] = useState('');
+  const [revocationUnconfirmed, setRevocationUnconfirmed] = useState(false);
   const c: Copy = prescribingCopy[locale];
   const baseUrl = process.env['NEXT_PUBLIC_API_BASE_URL'];
   const ar = locale === 'ar-EG';
@@ -649,10 +678,23 @@ export default function PrescriptionWorkspace({ encounterId, initialLocale, item
             items={items}
             locale={locale}
             token={token}
-            onExit={() => setToken('')}
+            onExit={(unconfirmed) => {
+              setRevocationUnconfirmed(unconfirmed);
+              setToken('');
+            }}
           />
         ) : (
-          <SignIn baseUrl={baseUrl} locale={locale} onVerified={setToken} />
+          <>
+            {revocationUnconfirmed && <p role="alert">{c.logoutUnconfirmed}</p>}
+            <SignIn
+              baseUrl={baseUrl}
+              locale={locale}
+              onVerified={(accessToken) => {
+                setRevocationUnconfirmed(false);
+                setToken(accessToken);
+              }}
+            />
+          </>
         )}
       </div>
     </main>

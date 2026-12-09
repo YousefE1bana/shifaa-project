@@ -6197,7 +6197,7 @@ function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signing
   assert.equal(result.cases.skipped, 0);
 }
 
-function runPrescribingRoutes(db, auth, probe, fixtures, draftCases) {
+async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, clinicNative) {
   applySealedF011(db, [auth, probe]);
   const result = (receipt.prescribingRoutes = { inputs: [], migrations: [] });
   preparePredecessorActors(db, result, fixtures, [2, 3, 5, 6]);
@@ -6223,9 +6223,11 @@ function runPrescribingRoutes(db, auth, probe, fixtures, draftCases) {
       ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
   `,
   );
-  const entry = draftCases
-    ? 'services/api/test/feature-012-drafts.integration.test.ts'
-    : 'tools/feature-012-prescribing-probe.mjs';
+  const entry = clinicNative
+    ? 'tools/feature-012-clinic-native-probe.mjs'
+    : draftCases
+      ? 'services/api/test/feature-012-drafts.integration.test.ts'
+      : 'tools/feature-012-prescribing-probe.mjs';
   const spec = 'specs/012-prescription-safety-governed-overrides/';
   result.sourceSha256 = stageLinkedCoreApi(probe, [
     entry,
@@ -6244,6 +6246,61 @@ function runPrescribingRoutes(db, auth, probe, fixtures, draftCases) {
   assert.match(actor, /^[a-f0-9-]{36}$/);
   const instance = sql(db, "SELECT instance_id FROM auth.users WHERE id='" + actor + "';").trim();
   assert.match(instance, /^[a-f0-9-]{36}$/);
+  if (clinicNative) {
+    stage = 'T028 real Clinic browser through Core API and disposable native Auth';
+    const { runClinicNativeBrowser } = await import('./feature-012-clinic-native-browser.mjs');
+    const args = [
+      ...settings.prefix,
+      'exec',
+      '-i',
+      probe.id,
+      'node',
+      '--import',
+      '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+      '/tmp/f012-core-api/' + entry,
+      instance,
+    ];
+    result.browser = await runClinicNativeBrowser({
+      root,
+      startApi: () => {
+        assert.equal(checkContainer(probe).State.Running, true);
+        return spawn(hostExecutable('docker', settings.options.env), args, {
+          ...settings.options,
+          stdio: ['pipe', 'pipe', 'ignore'],
+        });
+      },
+      stopAuth: () => {
+        assert.equal(checkContainer(auth).State.Running, true);
+        docker(['stop', auth.id]);
+      },
+      expireSession: (session) => {
+        assert.match(session, /^[a-f0-9-]{36}$/);
+        const changed = sql(
+          db,
+          "UPDATE auth.sessions SET not_after=clock_timestamp() WHERE id='" +
+            session +
+            "' AND user_id='" +
+            actor +
+            "' RETURNING 'expired';",
+        );
+        assert.match(changed, /^expired\nUPDATE 1/);
+      },
+    });
+    receipt.commands.push({ args, exit: result.browser.apiExit });
+    assert.equal(result.browser.calls.filter(({ proof }) => proof?.totp).length, 4);
+    assert.equal(result.browser.calls.filter(({ status }) => status === 201).length, 1);
+    const effects = sql(
+      db,
+      'SELECT (SELECT count(*) FROM clinical.prescriptions),' +
+        ' (SELECT count(*) FROM clinical.prescription_revisions),' +
+        ' (SELECT count(*) FROM clinical.prescription_safety_checks),' +
+        ' (SELECT count(*) FROM platform.idempotency_records WHERE ' +
+        " resource_type='f012-canonical-receipt' AND state='completed');",
+    );
+    assert.equal(effects.trim(), '1|1|1|1');
+    result.effects = { prescriptions: 1, revisions: 1, checks: 1, completedReceipts: 1 };
+    return;
+  }
   if (draftCases) {
     runPrescribingDraftCases(db, probe, result, instance, entry);
     return;
@@ -6445,7 +6502,9 @@ async function admit() {
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
   const prescribingDraftCases = onlyArgument === '--prescribing-draft-cases';
-  const prescribingRoutes = prescribingDraftCases || onlyArgument === '--prescribing-routes';
+  const clinicNative = onlyArgument === '--clinic-native-auth';
+  const prescribingRoutes =
+    clinicNative || prescribingDraftCases || onlyArgument === '--prescribing-routes';
   const prescribingSchema =
     onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
   const foundationRls = onlyArgument === '--foundation-rls';
@@ -6603,7 +6662,7 @@ async function admit() {
     postgres: pinnedImage(dbImage),
     ...(sqlOnly || roster ? {} : { auth: pinnedImage(authImage) }),
     ...(sqlOnly ? {} : { probe: pinnedImage('shifaa/verify:' + inputs, inputs) }),
-    ...(['recovery-api', 'recovery-mail-api'].includes(predecessorNative)
+    ...(clinicNative || ['recovery-api', 'recovery-mail-api'].includes(predecessorNative)
       ? { kong: pinnedImage(kongImage) }
       : {}),
     ...(predecessorNative === 'recovery-mail-api' ? { mailpit: pinnedImage(mailpitImage) } : {}),
@@ -6769,6 +6828,7 @@ async function admit() {
       publication,
       prescribingRoutes,
       prescribingDraftCases,
+      clinicNative,
       predecessorNative,
     });
   } finally {
@@ -6792,6 +6852,7 @@ async function admit() {
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
   if (prescribingRoutes) receipt.status = 'PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE';
   if (prescribingDraftCases) receipt.status = 'PASS_T027_INSTALLED_T022_DRAFT_CASES';
+  if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
     receipt.status =
@@ -6825,6 +6886,7 @@ async function runNativeAdmission({
   publication,
   prescribingRoutes,
   prescribingDraftCases,
+  clinicNative,
   predecessorNative,
 }) {
   const db = startDatabase('db', networkId);
@@ -6879,7 +6941,7 @@ async function runNativeAdmission({
         }
       : undefined;
   const mail = predecessorNative === 'recovery-mail-api' ? startRecoveryMail() : undefined;
-  const useRecoveryGateway = Boolean(mail) || predecessorNative === 'recovery-api';
+  const useRecoveryGateway = clinicNative || Boolean(mail) || predecessorNative === 'recovery-api';
   const recoveryAnonKey = useRecoveryGateway ? disposableNativeToken('anon') : null;
   const auth = startAuth(
     readSessionPolicy,
@@ -6910,6 +6972,9 @@ async function runNativeAdmission({
       ...(prescribingDraftCases
         ? { F012_US1_DRAFT_CASES: '1', F012_US1_OWNER_PASSWORD: dbPassword }
         : {}),
+      ...(clinicNative
+        ? { F012_US1_CLINIC_NATIVE: '1', F012_CORE_API_PASSWORD: coreApiPassword }
+        : {}),
       ...(publication === 'installed' || publication === 'installed-clock'
         ? { F012_T025_CONTENT_WRITERS: '1' }
         : {}),
@@ -6938,9 +7003,11 @@ async function runNativeAdmission({
     ],
     command: [
       '-e',
-      publication === 'installed-clock' || prescribingDraftCases
-        ? 'setTimeout(() => {}, 300000)'
-        : 'setTimeout(() => {}, 180000)',
+      clinicNative
+        ? 'setTimeout(() => {}, 720000)'
+        : publication === 'installed-clock' || prescribingDraftCases
+          ? 'setTimeout(() => {}, 300000)'
+          : 'setTimeout(() => {}, 180000)',
     ],
   });
   if (mail) {
@@ -6962,7 +7029,7 @@ async function runNativeAdmission({
   receipt.syntheticSessions = fixtures;
   if (prescribingRoutes) {
     stage = 'T027 App routes on admitted PostgreSQL and native Auth';
-    runPrescribingRoutes(db, auth, probe, fixtures, prescribingDraftCases);
+    await runPrescribingRoutes(db, auth, probe, fixtures, prescribingDraftCases, clinicNative);
     return;
   }
   if (coordinator) {
