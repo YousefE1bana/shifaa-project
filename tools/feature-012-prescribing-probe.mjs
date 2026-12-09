@@ -22,6 +22,7 @@ const config = loadConfig({
   SUPABASE_JWT_ISSUER: issuer,
   SUPABASE_JWKS_URL: issuer + '/.well-known/jwks.json',
   SUPABASE_ANON_KEY: 'unused-disposable-anon-key',
+  SUPABASE_SERVICE_ROLE_KEY: 'unused-disposable-service-role-placeholder',
   DATABASE_URL: 'postgresql://shifaa_api:' + password + '@db:5432/postgres',
   F012_WRITER_DEPLOYMENT_ID: process.env.F012_WRITER_DEPLOYMENT_ID,
   F012_WRITER_ADMISSION_EPOCH: process.env.F012_WRITER_ADMISSION_EPOCH,
