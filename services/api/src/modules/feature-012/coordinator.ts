@@ -34,6 +34,7 @@ export interface Feature012AuthorityBinding {
 
 export interface Feature012ReceiptBinding extends Feature012AuthorityBinding {
   evidenceDigest: string | null;
+  sourceSetDigest?: string;
   assignmentId: string | null;
   rosterRevision: number | null;
 }
@@ -51,6 +52,7 @@ export interface Feature012Receipt {
 
 export type Feature012Effect = Omit<Feature012Receipt, 'binding'> & {
   evidenceDigest: string | null;
+  sourceSetDigest?: string;
   assignmentId: string | null;
   rosterRevision: number | null;
 };
@@ -333,7 +335,7 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
     await limit();
     await mutation.appendOutbox(tx, effect);
     await current('receipt');
-    const { evidenceDigest, assignmentId, rosterRevision, ...response } = effect;
+    const { evidenceDigest, sourceSetDigest, assignmentId, rosterRevision, ...response } = effect;
     const receipt: Feature012Receipt = {
       ...response,
       binding: {
@@ -345,6 +347,7 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
         action: context.action,
         purpose: context.purpose,
         evidenceDigest,
+        ...(sourceSetDigest && { sourceSetDigest }),
         assignmentId,
         rosterRevision,
       },

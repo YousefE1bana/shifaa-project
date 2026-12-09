@@ -6347,7 +6347,7 @@ function runPrescribingDraftCases(db, probe, result, instance, entry) {
     skipped: (observed.report.numPendingTests ?? 0) + (observed.report.numTodoTests ?? 0),
   };
   assert.equal(observed.exit, 0, 'Installed T022 draft route suite failed');
-  assert.deepEqual(result.cases, { passed: 28, failed: 0, skipped: 0 });
+  assert.deepEqual(result.cases, { passed: 29, failed: 0, skipped: 0 });
 }
 
 function runPrescribingSchema(db, upgrade) {

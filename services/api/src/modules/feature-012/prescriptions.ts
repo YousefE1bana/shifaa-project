@@ -28,6 +28,7 @@ import type {
 import {
   capturePrescribingEvidence,
   prescribingSources,
+  requireCurrentPrescribingReplaySources,
   revalidatePrescribingEvidence,
   type CapturedPrescribingEvidence,
   type PrescribingEvidenceReader,
@@ -363,9 +364,25 @@ export function createPrescriptionService<Tx>({
           actionAt,
         );
       },
-      async authorizeReplay(_tx, receipt) {
-        if (!draft || draft.id !== receipt.targetId || receipt.targetVersion > draft.version)
+      async authorizeReplay(tx, receipt, actionAt) {
+        const { admissionEpoch, sourceSetDigest } = receipt.binding;
+        if (
+          !draft ||
+          draft.id !== receipt.targetId ||
+          receipt.targetVersion > draft.version ||
+          admissionEpoch !== context.admissionEpoch ||
+          !sourceSetDigest
+        )
           deny();
+        // Reauthorize source metadata only. Replay produces no new check or snapshot.
+        await requireCurrentPrescribingReplaySources(
+          sourceSetDigest,
+          tx,
+          reader,
+          subject,
+          generations,
+          actionAt,
+        );
       },
       async apply(tx, instant): Promise<Feature012Effect> {
         if (!captured || !draft) unavailable();
@@ -420,6 +437,7 @@ export function createPrescriptionService<Tx>({
           etag: `"${draft.version}"`,
           body: encodeFeature012Canonical(response),
           evidenceDigest: captured.clinicalEvidenceDigest,
+          sourceSetDigest: captured.sourceSetDigest,
           assignmentId: null,
           rosterRevision: null,
         };

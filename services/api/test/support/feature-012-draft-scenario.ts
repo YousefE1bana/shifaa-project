@@ -124,6 +124,7 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
   let predecessor: string | undefined;
   let replacementIntent: Feature012CreatePrescription['replacementIntent'];
   const sourceTime = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
   const syntheticMembers = new Map(
     Object.values(sourceNames).map((name) => [
       name,
@@ -327,7 +328,7 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
       };
       return replacementIntent;
     },
-    async invoke(action) {
+    async invoke(action, key = randomUUID()) {
       const url =
         action === 'create'
           ? '/v1/encounters/' + encounter + '/prescriptions'
@@ -341,7 +342,7 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
           ? scenario
           : {
               items,
-              expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+              expiresAt,
               substitutionAllowed: action === 'update',
               ...scenario,
               ...(replacementIntent && { replacementIntent }),
@@ -355,7 +356,7 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
           authorization: 'Bearer ' + fixture.token,
           'x-purpose': 'care',
           'accept-language': 'en-EG',
-          'idempotency-key': randomUUID(),
+          'idempotency-key': key,
           ...(action !== 'create' && { 'if-match': '"' + version + '"' }),
         },
       });

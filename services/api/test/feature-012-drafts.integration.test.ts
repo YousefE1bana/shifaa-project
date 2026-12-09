@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type {
   Feature012PrescriptionMutation,
@@ -44,7 +45,7 @@ export type DraftScenario = {
   prepareReplacement(
     testCase: ReplacementCase,
   ): Promise<{ predecessorPrescriptionRef: string; expectedPredecessorVersion: number }>;
-  invoke(action: Action): Promise<Response>;
+  invoke(action: Action, key?: string): Promise<Response>;
   savedDraft(): Promise<DraftState | null>;
   predecessor(): Promise<DraftState>;
   protectedEffects(): Promise<{
@@ -164,6 +165,24 @@ describe.skipIf(process.env['F012_US1_DRAFT_CASES'] !== '1')(
       expect(await currentScenario().savedDraft()).toBeNull();
       expect(await currentScenario().predecessor()).toEqual(predecessor);
       expect(await currentScenario().protectedEffects()).toEqual(before);
+    });
+
+    it('withholds an existing receipt after its source evidence is lost', async () => {
+      const current = currentScenario();
+      const key = randomUUID();
+      expect((await current.invoke('create', key)).status).toBe(201);
+      const saved = await current.savedDraft();
+      const effects = await current.protectedEffects();
+      const missing = sourceRows.find(({ id }) => id === 'A1');
+      expect(missing).toBeDefined();
+      await current.setEvidence(missing!);
+      const response = await current.invoke('create', key);
+      expect(response.status).toBe(403);
+      const problem = await response.json();
+      expect(problem.code).toBe('forbidden');
+      expect(problem).not.toHaveProperty('safetyResult');
+      expect(await current.savedDraft()).toEqual(saved);
+      expect(await current.protectedEffects()).toEqual(effects);
     });
 
     it('creates authorized intent without changing the predecessor', async () => {

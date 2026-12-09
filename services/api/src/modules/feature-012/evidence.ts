@@ -225,12 +225,12 @@ function bindings(declaration: SourceDeclaration): SourceBinding[] {
       }));
 }
 
-export async function capturePrescribingEvidence<Tx>(
+async function readPrescribingDeclarations<Tx>(
   tx: Tx,
   reader: PrescribingEvidenceReader<Tx>,
   subject: Subject,
   retained: Feature012Generations<PrescribingSource>,
-  revision: Feature012ClinicalEvidence['prescriptionRevision'],
+
   actionAt: string,
 ) {
   const sources = prescribingSources(subject);
@@ -256,6 +256,25 @@ export async function capturePrescribingEvidence<Tx>(
       ),
     );
   }
+  return declarations;
+}
+
+export async function requireCurrentPrescribingReplaySources<Tx>(
+  expectedDigest: string,
+  ...read: Parameters<typeof readPrescribingDeclarations<Tx>>
+): Promise<void> {
+  if (digest(await readPrescribingDeclarations(...read)) !== expectedDigest) deny();
+}
+
+export async function capturePrescribingEvidence<Tx>(
+  tx: Tx,
+  reader: PrescribingEvidenceReader<Tx>,
+  subject: Subject,
+  retained: Feature012Generations<PrescribingSource>,
+  revision: Feature012ClinicalEvidence['prescriptionRevision'],
+  actionAt: string,
+) {
+  const declarations = await readPrescribingDeclarations(tx, reader, subject, retained, actionAt);
   const mechanism = declarations.find((declaration) => declaration.mechanism)?.mechanism;
   const sourceSetRevision = digest(
     declarations.map((declaration) => ({
