@@ -6201,8 +6201,13 @@ function runPrescribingSchema(db, upgrade) {
   applySealedF011(db);
   const migration = additivePaths.find((path) => path.endsWith('_f012_prescribing.sql'));
   assert.ok(migration, 'T023 migration is outside the candidate inventory');
+  const unsigned = (path) => /_f012_unsigned_(?:authority|outcome)\.sql$/.test(path);
   const paths = upgrade
-    ? [...additivePaths.filter((path) => path !== migration), migration]
+    ? [
+        ...additivePaths.filter((path) => path !== migration && !unsigned(path)),
+        migration,
+        ...additivePaths.filter(unsigned),
+      ]
     : additivePaths;
   const result = (receipt.prescribingSchema = { upgrade, migrations: [] });
   for (const path of paths) {

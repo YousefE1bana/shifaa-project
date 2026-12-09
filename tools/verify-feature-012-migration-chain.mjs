@@ -53,6 +53,14 @@ const additions = new Map([
     `${directory}/20261112001212_f012_f011_evidence_projection.sql`,
     'cf8e3e098491a01f5ce4f069801173876cd37b8d60408424c364edd8f4a85846',
   ],
+  [
+    `${directory}/20261112001213_f012_unsigned_authority.sql`,
+    '9cb03324f81d2a5cec126b9e4b79d3d111ce9d30e2c9ddd161baaed1a20728a4',
+  ],
+  [
+    `${directory}/20261112001214_f012_unsigned_outcome.sql`,
+    '57b7ee86e76d9e5f1b42a6c3f90ddbab68142b44eef53fecb4621c48ae402054',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
