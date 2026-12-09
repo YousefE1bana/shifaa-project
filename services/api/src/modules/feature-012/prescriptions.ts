@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  checkFeature012WireSchema,
   feature012Operations,
+  feature012ResponseSchemas,
   type Feature012CreatePrescription,
   type Feature012PrescriptionC,
   type Feature012PrescriptionMutation,
@@ -403,11 +405,12 @@ export function createPrescriptionService<Tx>({
           evidenceDigest: captured.clinicalEvidenceDigest,
           actionAt,
         };
-        await store.storeOutcome(tx, request, outcome);
         const response: Feature012PrescriptionMutation | Feature012SafetyResult =
           action === 'runPrescriptionSafety'
             ? check
             : { prescription: projectDraft(draft, captured), safetyResult: check, receipt };
+        if (!checkFeature012WireSchema(feature012ResponseSchemas[action], response)) unavailable();
+        await store.storeOutcome(tx, request, outcome);
         return {
           targetId: draft.id,
           targetVersion: draft.version,

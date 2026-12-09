@@ -157,16 +157,18 @@ function statementBudget(remainingMs: number): string {
   return String(Math.max(1, remainingMs - 150));
 }
 
-export function createPostgresFeature012Coordinator(input: {
+export function createPostgresFeature012Coordinator<
+  Source extends SourceScope = SourceScope,
+>(input: {
   repository: PostgresIdentityRepository;
   continuity: PostgresIdentityContinuityService;
   idempotency: PostgresIdempotencyStore;
   protection: Feature012PayloadProtection;
   // The trusted use case selects its role. Local authority is checked separately.
   role: 'CLN' | 'PHA';
-}): Feature012Coordinator<TransactionSql, SourceScope, LockedFeature012Idempotency> {
+}): Feature012Coordinator<TransactionSql, Source, LockedFeature012Idempotency> {
   const { repository, continuity, idempotency, protection, role } = input;
-  return new Feature012Coordinator({
+  return new Feature012Coordinator<TransactionSql, Source, LockedFeature012Idempotency>({
     async begin<T>(work: (tx: TransactionSql) => Promise<T>, remaining: () => number): Promise<T> {
       // The existing scope probe does no SQL. Its callback cannot fail.
       const nested = await repository

@@ -13,10 +13,10 @@ import { Feature012DependencyChanged, type Feature012Generations } from './coord
 type SourceBinding = Feature012ClinicalEvidence['requiredSources'][number];
 type Producer = 'f011_allergy' | 'f011_content_status' | 'f012_prescribed_statements';
 
-export type PrescribingSource = Readonly<{
-  producer: Producer;
-  scope: string;
-}>;
+export type PrescribingSource = Readonly<
+  | { producer: 'f011_content_status'; scope: 'deployment' }
+  | { producer: Exclude<Producer, 'f011_content_status'>; scope: string }
+>;
 
 type Subject = Readonly<{
   deploymentId: string;

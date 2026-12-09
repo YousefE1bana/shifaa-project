@@ -38,6 +38,7 @@ export interface ApiConfig {
   supabaseJwtAudience: string;
   auditExportServiceCredential?: string;
   healthProbeServiceCredential?: string;
+  f012Us1Synthetic?: { instanceId: string; payloadKey: Uint8Array };
   f012WriterAdmission?: { deploymentId: string; admissionEpoch: string };
 }
 
@@ -115,6 +116,33 @@ function readBoundedInteger(
     throw new ConfigurationError(`${name} must be an integer from ${minimum} to ${maximum}.`);
   }
   return parsed;
+}
+
+function f012Us1Synthetic(
+  env: NodeJS.ProcessEnv,
+  environment: RuntimeEnvironment,
+  existingKeys: ReadonlyArray<readonly [string, Uint8Array]>,
+) {
+  if (!readBoolean(env['F012_US1_SYNTHETIC_ENABLED'], false)) return {};
+  const instanceId = env['F012_US1_AUTH_INSTANCE_ID'];
+  if (
+    environment === 'production' ||
+    env['SHIFAA_SYNTHETIC_MODE'] !== 'true' ||
+    env['AUTH_ADAPTER'] !== 'supabase' ||
+    env['REPOSITORY_ADAPTER'] !== 'postgres' ||
+    !readBoolean(env['IDENTITY_CONTINUITY_ENABLED'], true) ||
+    !f012WriterAdmission(env).f012WriterAdmission ||
+    !instanceId ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(instanceId)
+  ) {
+    throw new ConfigurationError(
+      'F012 US1 requires the admitted synthetic native authority profile.',
+    );
+  }
+  const keyName = 'F012_US1_PAYLOAD_KEY';
+  const payloadKey = readKey(keyName, env[keyName]);
+  assertDistinctKeys([...existingKeys, [keyName, payloadKey]]);
+  return { f012Us1Synthetic: { instanceId, payloadKey } };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
@@ -355,5 +383,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       ? { healthProbeServiceCredential: env['HEALTH_PROBE_SERVICE_CREDENTIAL'] }
       : {}),
     ...f012WriterAdmission(env),
+    ...f012Us1Synthetic(env, environment, [
+      ['IDENTITY_ENCRYPTION_KEY', identityEncryptionKey],
+      ['IDENTITY_BLIND_INDEX_KEY', identityBlindIndexKey],
+      ['PREAUTH_HMAC_KEY', preauthHmacKey],
+    ]),
   };
 }

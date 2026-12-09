@@ -25,6 +25,8 @@ import {
   PostgresClinicSchedulingService,
 } from './adapters/index.js';
 import { loadConfig, type ApiConfig } from './config.js';
+import { postgresPrescribingRoutes } from './modules/feature-012/prescribing-runtime.js';
+import { registerFeature012PrescribingRoutes } from './routes/feature-012.js';
 import {
   registerFeature011ContentRoutes,
   type Feature011ContentRoutes,
@@ -340,6 +342,20 @@ export async function buildApp(
     ],
   });
   installIdentityErrorHandler(app);
+  if (config.f012Us1Synthetic) {
+    if (!continuityRuntime || !(repository instanceof PostgresIdentityRepository)) {
+      throw new Error('F012 prescribing requires native identity continuity and PostgreSQL');
+    }
+    await registerFeature012PrescribingRoutes(
+      app,
+      postgresPrescribingRoutes({
+        config,
+        auth: continuityRuntime.auth,
+        repository,
+        continuity: continuityRuntime.repository,
+      }),
+    );
+  }
   if (options.feature011Content) {
     await registerFeature011ContentRoutes(app, {
       config,
