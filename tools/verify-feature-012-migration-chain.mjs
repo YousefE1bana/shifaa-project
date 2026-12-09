@@ -45,6 +45,10 @@ const additions = new Map([
     `${directory}/20261112001210_f012_receipt_executor_isolation.sql`,
     'de37e91b4b2b6296fe472ba0f1eae8c84f0a3a57a94429b5884e5b92395910f2',
   ],
+  [
+    `${directory}/20261112001211_f012_f011_source_writers.sql`,
+    '6a1914ab3fa54a8c440723efe364627cb0e5e39d47b07db6d955cf862c8a78c8',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';

@@ -47,7 +47,14 @@ const config = loadConfig({
   SUPABASE_JWT_ISSUER: issuer,
 });
 const pool = postgres(config.databaseUrl, { max: 2, prepare: false, onnotice() {} });
-const repository = new PostgresFeature011Content(pool);
+const writerAdmission =
+  process.env.F012_T025_CONTENT_WRITERS === '1'
+    ? {
+        deploymentId: process.env.F012_WRITER_DEPLOYMENT_ID,
+        admissionEpoch: process.env.F012_WRITER_ADMISSION_EPOCH,
+      }
+    : undefined;
+const repository = new PostgresFeature011Content(pool, writerAdmission);
 const now = () => new Date().toISOString().replace(/\.(\d{3})Z$/, '.$1000Z');
 const {
   positive: [vector],

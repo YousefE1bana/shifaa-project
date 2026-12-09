@@ -1989,7 +1989,7 @@ function runPredecessorAllergyWriters(db, mode) {
   );
 }
 
-async function runOnboardingWriterOrder(db, focusedWriters) {
+async function runOnboardingWriterOrder(db, focusedWriters, installedF011 = false) {
   const deployment = writerFixtureDeployment;
   const epoch = writerFixtureEpoch;
   const firstSubject = '74120000-0000-4000-8000-000000000001';
@@ -2035,13 +2035,19 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
 
   const t013Builder = resolve(root, 'experiments/f012-t013-recovery/build-online-writer-sql.mjs');
   if (focusedWriters && existsSync(t013Builder)) {
-    const { buildOnlineWriterSql } = await import(pathToFileURL(t013Builder).href);
+    const writerSource = 'supabase/migrations/20261112001211_f012_f011_source_writers.sql';
+    const writerSql = installedF011
+      ? readCandidateMigration(root, writerSource)
+      : (await import(pathToFileURL(t013Builder).href)).buildOnlineWriterSql();
     const onboardingSql = readFileSync(
       safeSource(root, 'experiments/f012-t013-recovery/onboarding-participation.sql'),
     );
     const compositionSql = [
       { name: 'onboarding-participation', result: observedSql(db, onboardingSql) },
-      { name: 'online-writers', result: observedSql(db, buildOnlineWriterSql()) },
+      {
+        name: installedF011 ? writerSource : 'online-writers',
+        result: observedSql(db, writerSql),
+      },
     ];
     results.compositionSql = compositionSql.map(({ name, result }) => ({
       name,
@@ -2128,6 +2134,7 @@ async function runOnboardingWriterOrder(db, focusedWriters) {
       hold,
       backendPid,
       expectTimeout,
+      installedF011,
     });
     assert.deepEqual(
       results[focusedWriters].flatMap(({ failedOrderings }) => failedOrderings),
@@ -2214,7 +2221,7 @@ async function runContextWriterOrder(
   db,
   results,
   focusedWriters,
-  { admission, onboard, contend, hold, backendPid, expectTimeout },
+  { admission, onboard, contend, hold, backendPid, expectTimeout, installedF011 },
 ) {
   const prefix = '74120000-0000-4000-8000-0000000000';
   const ownerSubject = prefix + '11';
@@ -2318,6 +2325,17 @@ async function runContextWriterOrder(
     const initial = state();
     assert.equal(initial.exit, 0, initial.stderr);
     assert.equal(initial.stdout, test.before);
+    const generation = () => {
+      const observation = observedSql(
+        db,
+        `SELECT generation FROM clinical.safety_source_generations
+         WHERE producer_key = 'f011_allergy' AND scope_key = '${patient}';`,
+      );
+      assert.equal(observation.exit, 0, observation.stderr);
+      assert.match(observation.stdout, /^[1-9]\d*\s*$/);
+      return Number(observation.stdout.trim());
+    };
+    const initialGeneration = installedF011 ? generation() : null;
     const unrelatedWriter = contendWriter(context(unrelated) + test.write);
     assert.equal(unrelatedWriter.exit, test.deniedExit, unrelatedWriter.stderr);
     assert.match(unrelatedWriter.stdout + unrelatedWriter.stderr, test.denied);
@@ -2327,8 +2345,13 @@ async function runContextWriterOrder(
       holder,
       contender: contend(admission),
       visible: state(),
+      ...(installedF011 && { generation: generation() }),
     }));
     assert.match(writerFirst.holder, test.written);
+    if (installedF011) {
+      assert.equal(writerFirst.generation, initialGeneration);
+      assert.equal(generation(), initialGeneration, 'Rolled-back writer advanced generation');
+    }
     assert.deepEqual(writerFirst.visible, initial);
     assert.deepEqual(state(), initial);
     const admissionFirst = await hold(admission, (holder) => ({
@@ -2362,7 +2385,10 @@ async function runContextWriterOrder(
     const committed = state();
     assert.equal(committed.exit, 0, committed.stderr);
     assert.equal(committed.stdout, test.after);
+    const committedGeneration = installedF011 ? generation() : null;
+    if (initialGeneration !== null) assert.equal(committedGeneration, initialGeneration + 1);
     results.push({
+      ...(installedF011 && { initialGeneration, committedGeneration }),
       name: test.name,
       unrelatedWriter,
       initial,
@@ -5581,6 +5607,7 @@ function verifyPredecessorFacility(report, invoke, read, evidenceLoss = false) {
 
 function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   applyWriterBaseline(db, [auth, probe]);
+  const installed = mode === 'installed';
   const report = (receipt.publication = { inputs: [], requests: [], offline: [], readback: [] });
   const sealed = receipt.predecessor.commit;
   const vector =
@@ -5603,9 +5630,37 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   assert.equal(report.historical.migrations.filter((x) => x.installed !== x.historical).length, 7);
 
   preparePredecessorActors(db, report, fixtures, [2, 3, 5, 6]);
+  const generation = () =>
+    Number(
+      sql(
+        db,
+        `SELECT generation FROM clinical.safety_source_generations
+        WHERE deployment_id='${writerFixtureDeployment}' AND admission_epoch='${writerFixtureEpoch}'
+          AND producer_key='f011_content_status' AND scope_key='deployment';`,
+      ).trim(),
+    );
+  if (installed) {
+    const path = 'supabase/migrations/20261112001211_f012_f011_source_writers.sql';
+    const bytes = readCandidateMigration(root, path);
+    const result = observedSql(db, bytes);
+    report.inputs.push({ path, sha256: createHash('sha256').update(bytes).digest('hex'), result });
+    assert.equal(result.exit, 0, result.stderr);
+    sql(
+      db,
+      `BEGIN;
+      INSERT INTO platform.f012_source_admission VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}');
+      INSERT INTO clinical.safety_source_generations
+        (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+      VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1);
+      COMMIT;`,
+    );
+    assert.equal(generation(), 1);
+    report.generations = [];
+  }
   const onlineEntry = 'tools/feature-012-publication-api.mjs';
   const offlineEntry = 'tools/feature-012-publication-offline.mjs';
   const offlineSource = 'tools/provision-feature-011-evidence.mjs';
+  const admittedOffline = 'tools/provision-feature-012-f011-evidence.mjs';
   for (const path of [vector, offlineSource]) {
     const original = git(root, ['show', sealed + ':' + path]);
     assert.deepEqual(git(root, ['show', receipt.base + ':' + path]), original);
@@ -5619,12 +5674,25 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     "require('fs').writeFileSync('/tmp/f012-publication-key', require('crypto').randomBytes(32), { mode: 0o600, flag: 'wx' });",
   ]);
   const owner = create('offline-fixture', receipt.images.probe, {
-    env: { F012_FIXTURE_OWNER_PASSWORD: dbPassword },
+    env: {
+      F012_FIXTURE_OWNER_PASSWORD: dbPassword,
+      ...(installed
+        ? {
+            F012_T025_CONTENT_WRITERS: '1',
+            F012_WRITER_DEPLOYMENT_ID: writerFixtureDeployment,
+            F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
+          }
+        : {}),
+    },
     tmpfs: { '/tmp': 'rw,nosuid,nodev,size=48m' },
     flags: ['--read-only', '--cap-drop=ALL', '--user=1000:1000', '--entrypoint=node'],
     command: ['-e', 'setTimeout(() => {}, 180000)'],
   });
-  report.offlineSourceArchiveSha256 = stageLinkedCoreApi(owner, [offlineEntry, offlineSource]);
+  report.offlineSourceArchiveSha256 = stageLinkedCoreApi(owner, [
+    offlineEntry,
+    offlineSource,
+    admittedOffline,
+  ]);
   const runStep = (step, resource, entry, args, payload) => {
     report.lastStep = step;
     const outcome = exec(
@@ -5640,9 +5708,11 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     );
     return JSON.parse(outcome);
   };
+  const committedKeys = new Set();
   publicationScenario({
     clockOnly: mode === 'clock',
     invoke(action, input) {
+      const before = installed ? generation() : null;
       const observed = runStep(
         action + ':' + input.actor,
         probe,
@@ -5658,12 +5728,25 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
         observed.binding.address,
         checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
       );
+      if (installed) {
+        const committed = input.key && observed.status < 300 && !committedKeys.has(input.key);
+        if (committed) committedKeys.add(input.key);
+        const after = generation();
+        assert.equal(after, before + Number(Boolean(committed)), action);
+        report.generations.push({ action, before, after, status: observed.status });
+      }
       return observed;
     },
     offline(action, input) {
+      const before = installed ? generation() : null;
       const outcome = runStep(action, owner, offlineEntry, [action], input);
       if (outcome.failed) report.offlineFailure = { action, sqlState: outcome.sqlState };
       assert.equal(outcome.failed, undefined, 'Offline publication fixture failed');
+      if (installed) {
+        const after = generation();
+        assert.equal(after, before + (action === 'admit' ? 2 : 1), action);
+        report.generations.push({ action, before, after });
+      }
       return outcome;
     },
     read(query) {
@@ -5988,6 +6071,7 @@ async function admit() {
   const publication = new Map([
     ['--predecessor-publication-api', 'lifecycle'],
     ['--predecessor-publication-clock', 'clock'],
+    ['--evidence-content-writers', 'installed'],
   ]).get(onlyArgument);
   const predecessorNative = new Map([
     ['--predecessor-native-repositories', 'repositories'],
@@ -6018,7 +6102,12 @@ async function admit() {
     predecessorNative ||
     authenticatedWriter ||
     onlyArgument === '--participating-core-api-writer';
+  const installedF011 = ['--evidence-allergy-create', '--evidence-allergy-verify'].includes(
+    onlyArgument,
+  );
   const focusedWriters = new Map([
+    ['--evidence-allergy-create', 'allergy'],
+    ['--evidence-allergy-verify', 'allergyVerification'],
     ['--participating-family-writers', 'familyAndConsent'],
     ['--participating-family-grant', 'familyGrant'],
     ['--participating-allergy-writer', 'allergy'],
@@ -6184,7 +6273,7 @@ async function admit() {
         }
         if (participatingWriters) {
           stage = 'T012 participating writers against the disposable migrated database';
-          await runOnboardingWriterOrder(source, focusedWriters);
+          await runOnboardingWriterOrder(source, focusedWriters, installedF011);
         }
       }
     } finally {
@@ -6210,6 +6299,10 @@ async function admit() {
     }
     if (prescribingSchema) {
       receipt.status = 'PASS_T023_PRESCRIBING_SCHEMA';
+      return;
+    }
+    if (installedF011) {
+      receipt.status = 'PASS_T025_INSTALLED_ALLERGY_WRITER';
       return;
     }
     receipt.status = atomicity
@@ -6263,9 +6356,11 @@ async function admit() {
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
     receipt.status =
-      publication === 'clock'
-        ? 'PASS_T012_PREDECESSOR_PUBLICATION_CLOCK'
-        : 'PASS_T012_PREDECESSOR_PUBLICATION_API';
+      publication === 'installed'
+        ? 'PASS_T025_INSTALLED_CONTENT_WRITERS'
+        : publication === 'clock'
+          ? 'PASS_T012_PREDECESSOR_PUBLICATION_CLOCK'
+          : 'PASS_T012_PREDECESSOR_PUBLICATION_API';
   }
   if (predecessorNative)
     receipt.status =
@@ -6362,6 +6457,7 @@ async function runNativeAdmission({
         : {}),
       ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
       ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
+      ...(publication === 'installed' ? { F012_T025_CONTENT_WRITERS: '1' } : {}),
       ...(coordinator
         ? {
             F012_COORDINATOR_OWNER: dbPassword,
