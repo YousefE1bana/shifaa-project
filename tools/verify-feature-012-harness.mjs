@@ -6197,6 +6197,61 @@ function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signing
   assert.equal(result.cases.skipped, 0);
 }
 
+function runPrescribingRoutes(db, auth, probe, fixtures) {
+  applySealedF011(db, [auth, probe]);
+  const result = (receipt.prescribingRoutes = { inputs: [], migrations: [] });
+  preparePredecessorActors(db, result, fixtures, [2, 3, 5, 6]);
+  for (const path of additivePaths) {
+    const bytes = readCandidateMigration(root, path);
+    const observation = observedSql(db, bytes);
+    result.migrations.push({
+      path,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      ...observation,
+    });
+    assert.equal(observation.exit, 0, path);
+  }
+  seedWriterAdmission(db);
+  sql(
+    db,
+    `
+    INSERT INTO clinical.safety_source_generations
+      (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+    VALUES
+      ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1),
+      ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_allergy', 'f0110000-0000-4000-8100-000000000001', '1', 1),
+      ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
+  `,
+  );
+  const entry = 'tools/feature-012-prescribing-probe.mjs';
+  result.sourceSha256 = stageLinkedCoreApi(probe, [
+    entry,
+    'specs/012-prescription-safety-governed-overrides/readiness/engineering-fixtures.candidate.json',
+  ]);
+  const actor = fixtures[0].subject;
+  assert.match(actor, /^[a-f0-9-]{36}$/);
+  const instance = sql(db, "SELECT instance_id FROM auth.users WHERE id='" + actor + "';").trim();
+  assert.match(instance, /^[a-f0-9-]{36}$/);
+  result.probe = JSON.parse(
+    exec(probe, [
+      'node',
+      '--import',
+      '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+      '/tmp/f012-core-api/' + entry,
+      instance,
+    ]),
+  );
+  assert.equal(result.probe.failure, undefined, 'The generated route probe failed');
+  assert.deepEqual(
+    result.probe.calls.map(({ status }) => status),
+    [201, 200, 200],
+  );
+  assert.deepEqual(
+    result.probe.calls.map(({ version }) => version),
+    [1, 2, 2],
+  );
+}
+
 function runPrescribingSchema(db, upgrade) {
   applySealedF011(db);
   const migration = additivePaths.find((path) => path.endsWith('_f012_prescribing.sql'));
@@ -6291,6 +6346,7 @@ async function admit() {
   const atomicity = argumentsList.length === 1 && argumentsList[0] === '--atomicity';
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
+  const prescribingRoutes = onlyArgument === '--prescribing-routes';
   const prescribingSchema =
     onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
   const foundationRls = onlyArgument === '--foundation-rls';
@@ -6377,6 +6433,7 @@ async function admit() {
     ['--predecessor-professional-omitted-specialty-api', 'professional-omitted-specialty-api'],
   ]).get(onlyArgument);
   const applicationWriter =
+    prescribingRoutes ||
     publication ||
     predecessorNative ||
     authenticatedWriter ||
@@ -6611,6 +6668,7 @@ async function admit() {
       applicationWriter,
       authenticatedWriter,
       publication,
+      prescribingRoutes,
       predecessorNative,
     });
   } finally {
@@ -6632,6 +6690,7 @@ async function admit() {
   if (foundationCheckpoint) receipt.status = 'PASS_T021_FOUNDATION_CHECKPOINT';
   if (nativeMutation) receipt.status = 'PASS_NATIVE_MUTATION_ORDERING';
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
+  if (prescribingRoutes) receipt.status = 'PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
     receipt.status =
@@ -6663,6 +6722,7 @@ async function runNativeAdmission({
   applicationWriter,
   authenticatedWriter,
   publication,
+  prescribingRoutes,
   predecessorNative,
 }) {
   const db = startDatabase('db', networkId);
@@ -6705,7 +6765,7 @@ async function runNativeAdmission({
     applicationWriter ||
     coordinator;
   const signingKey =
-    authenticatedWriter || publication || predecessorNative || coordinator
+    authenticatedWriter || publication || prescribingRoutes || predecessorNative || coordinator
       ? {
           ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
             format: 'jwk',
@@ -6738,6 +6798,13 @@ async function runNativeAdmission({
         : {}),
       ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
       ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
+      ...(prescribingRoutes
+        ? {
+            F012_US1_INSTALLED_PROBE: '1',
+            F012_WRITER_DEPLOYMENT_ID: writerFixtureDeployment,
+            F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
+          }
+        : {}),
       ...(publication === 'installed' || publication === 'installed-clock'
         ? { F012_T025_CONTENT_WRITERS: '1' }
         : {}),
@@ -6782,11 +6849,17 @@ async function runNativeAdmission({
     readyRecoveryGateway(gateway, probe);
   }
   receipt.probeSha256 = createHash('sha256').update(source).digest('hex');
-  const nativeClinicalFixture = publication || predecessorNative || coordinator;
+  const nativeClinicalFixture =
+    prescribingRoutes || publication || predecessorNative || coordinator;
   const phase = nativeClinicalFixture ? 'clinical-fixtures' : 'fixtures';
   const fixtures = JSON.parse(exec(probe, ['node', '-', phase], { input: source }));
   bindFixtures(db, fixtures, nativeClinicalFixture ? 4 : 2);
   receipt.syntheticSessions = fixtures;
+  if (prescribingRoutes) {
+    stage = 'T027 App routes on admitted PostgreSQL and native Auth';
+    runPrescribingRoutes(db, auth, probe, fixtures);
+    return;
+  }
   if (coordinator) {
     stage = 'T017 installed coordinator in the disposable PostgreSQL and Auth topology';
     runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signingKey?.kid);

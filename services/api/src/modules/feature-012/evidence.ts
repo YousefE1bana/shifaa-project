@@ -188,7 +188,7 @@ function normalizedDeclaration(
     unavailable();
 
   return Object.freeze({
-    source: Object.freeze({ producer: source.producer, scope: source.scope }),
+    source: Object.freeze({ ...source }),
     contractVersion: declaration.contractVersion,
     deploymentId: subject.deploymentId,
     admissionEpoch: subject.admissionEpoch,

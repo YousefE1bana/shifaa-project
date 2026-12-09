@@ -74,7 +74,7 @@ function requireBody<S extends TSchema>(schema: S, value: unknown): Static<S> {
   return value as Static<S>;
 }
 
-function problemFor(error: Error & { statusCode?: number }): {
+function problemFor(error: unknown): {
   code: keyof typeof problemText;
   status: number;
 } {
@@ -90,7 +90,14 @@ function problemFor(error: Error & { statusCode?: number }): {
       return { code: error.code as keyof typeof problemText, status: error.status };
     }
   }
-  if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'statusCode' in error &&
+    typeof error.statusCode === 'number' &&
+    error.statusCode >= 400 &&
+    error.statusCode < 500
+  ) {
     return { code: 'validation-failed', status: 400 };
   }
   return { code: 'vendor-unavailable', status: 503 };
@@ -134,8 +141,8 @@ export async function registerFeature012PrescribingRoutes(
 
     for (const action of registeredFeature012OperationIds) {
       const operation = feature012Operations.find(({ operationId }) => operationId === action);
-      if (!operation) throw new Error('Missing approved prescribing operation');
-      const parameter = operation.pathParameters[0].name;
+      const parameter = operation?.pathParameters[0]?.name;
+      if (!operation || !parameter) throw new Error('Missing approved prescribing operation');
       scope.route<{ Params: Record<string, string>; Querystring: Record<string, unknown> }>({
         method: operation.method,
         url: '/v1' + operation.path.replace(`{${parameter}}`, `:${parameter}`),
