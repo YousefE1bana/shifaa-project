@@ -5607,7 +5607,7 @@ function verifyPredecessorFacility(report, invoke, read, evidenceLoss = false) {
 
 function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   applyWriterBaseline(db, [auth, probe]);
-  const installed = mode === 'installed';
+  const installed = mode === 'installed' || mode === 'installed-clock';
   const report = (receipt.publication = { inputs: [], requests: [], offline: [], readback: [] });
   const sealed = receipt.predecessor.commit;
   const vector =
@@ -5710,7 +5710,7 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   };
   const committedKeys = new Set();
   publicationScenario({
-    clockOnly: mode === 'clock',
+    clockOnly: mode === 'clock' || mode === 'installed-clock',
     invoke(action, input) {
       const before = installed ? generation() : null;
       const observed = runStep(
@@ -5739,6 +5739,34 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     },
     offline(action, input) {
       const before = installed ? generation() : null;
+      if (installed && action === 'revoke-admission') {
+        const reverted = runStep(action + ':rollback', owner, offlineEntry, [action], {
+          ...input,
+          rollback: true,
+        });
+        assert.equal(reverted.failed, undefined);
+        assert.ok(Number.isInteger(reverted.rollback.pid));
+        assert.equal(reverted.rollback.generation, String(before + 1));
+        assert.match(input.approvalId, /^[a-f0-9-]{36}$/);
+        const preserved = sql(
+          db,
+          `SELECT pg_backend_pid(), status, version
+          FROM clinical.content_admissibility_evidence WHERE id='${input.approvalId}';`,
+        ).trim();
+        const [pid, status, version] = preserved.split('|');
+        assert.match(pid, /^\d+$/);
+        assert.notEqual(Number(pid), reverted.rollback.pid);
+        assert.equal(status, 'active');
+        assert.equal(version, '1');
+        assert.equal(generation(), before);
+        report.offlineRollback = {
+          before,
+          inside: reverted.rollback,
+          readbackPid: Number(pid),
+          status,
+          version,
+        };
+      }
       const outcome = runStep(action, owner, offlineEntry, [action], input);
       if (outcome.failed) report.offlineFailure = { action, sqlState: outcome.sqlState };
       assert.equal(outcome.failed, undefined, 'Offline publication fixture failed');
@@ -6072,6 +6100,7 @@ async function admit() {
     ['--predecessor-publication-api', 'lifecycle'],
     ['--predecessor-publication-clock', 'clock'],
     ['--evidence-content-writers', 'installed'],
+    ['--evidence-content-clock', 'installed-clock'],
   ]).get(onlyArgument);
   const predecessorNative = new Map([
     ['--predecessor-native-repositories', 'repositories'],
@@ -6358,9 +6387,11 @@ async function admit() {
     receipt.status =
       publication === 'installed'
         ? 'PASS_T025_INSTALLED_CONTENT_WRITERS'
-        : publication === 'clock'
-          ? 'PASS_T012_PREDECESSOR_PUBLICATION_CLOCK'
-          : 'PASS_T012_PREDECESSOR_PUBLICATION_API';
+        : publication === 'installed-clock'
+          ? 'PASS_T025_INSTALLED_CONTENT_CLOCK'
+          : publication === 'clock'
+            ? 'PASS_T012_PREDECESSOR_PUBLICATION_CLOCK'
+            : 'PASS_T012_PREDECESSOR_PUBLICATION_API';
   }
   if (predecessorNative)
     receipt.status =
@@ -6457,7 +6488,9 @@ async function runNativeAdmission({
         : {}),
       ...(predecessorNative === 'recovery-worker' ? { F012_WORKER_PASSWORD: workerPassword } : {}),
       ...(applicationWriter ? { F012_CORE_API_PASSWORD: coreApiPassword } : {}),
-      ...(publication === 'installed' ? { F012_T025_CONTENT_WRITERS: '1' } : {}),
+      ...(publication === 'installed' || publication === 'installed-clock'
+        ? { F012_T025_CONTENT_WRITERS: '1' }
+        : {}),
       ...(coordinator
         ? {
             F012_COORDINATOR_OWNER: dbPassword,

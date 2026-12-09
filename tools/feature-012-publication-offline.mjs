@@ -115,15 +115,36 @@ try {
     console.log(JSON.stringify({ role, approvalId: r.id, releaseId: r.release_id }));
   } else if (operation === 'revoke-admission') {
     // K17 uses owner DML to model lost upstream evidence.
-    const revoked = await fixtureWrite(async (tx) => {
+    const revoke = async (tx) => {
       const [row] = await tx`UPDATE clinical.content_admissibility_evidence
       SET status='revoked',version=version+1
       WHERE id=${input.approvalId}::uuid AND synthetic AND status='active' AND version=1
       RETURNING id,version,status`;
       return row;
-    });
-    assert.deepEqual(revoked, { id: input.approvalId, version: 2, status: 'revoked' });
-    console.log(JSON.stringify({ role, ...revoked }));
+    };
+    if (admission && input.rollback === true) {
+      const rollback = new Error('synthetic fixture rollback');
+      let observed;
+      await assert.rejects(
+        fixtureWrite(async (tx) => {
+          const revoked = await revoke(tx);
+          assert.deepEqual(revoked, { id: input.approvalId, version: 2, status: 'revoked' });
+          const [generation] = await tx`SELECT pg_backend_pid() AS pid, generation::text
+            FROM clinical.safety_source_generations
+            WHERE deployment_id=${admission.deploymentId}::uuid
+              AND admission_epoch=${admission.admissionEpoch}::uuid
+              AND producer_key='f011_content_status' AND scope_key='deployment'`;
+          observed = generation;
+          throw rollback;
+        }),
+        (error) => error === rollback,
+      );
+      console.log(JSON.stringify({ role, rollback: observed }));
+    } else {
+      const revoked = await fixtureWrite(revoke);
+      assert.deepEqual(revoked, { id: input.approvalId, version: 2, status: 'revoked' });
+      console.log(JSON.stringify({ role, ...revoked }));
+    }
   } else {
     const current = input.designation;
     const info = { mode: 'isolated-synthetic', sourceIdentity: current.sourceIdentity, now };
