@@ -4,7 +4,7 @@ import type {
   Feature012SafetyResult,
 } from '@shifaa/contracts/feature-012';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { bindAdmittedDraftScenario } from './support/feature-012-draft-currentScenario().js';
+import { bindAdmittedDraftScenario } from './support/feature-012-draft-scenario.js';
 
 const { sourceRows } = JSON.parse(
   readFileSync(
