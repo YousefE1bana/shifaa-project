@@ -270,7 +270,16 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
       const patientId =
         testCase === 'foreign_patient' ? 'f0110000-0000-4000-8000-000000000004' : patient;
       const facilityId = testCase === 'foreign_origin' ? randomUUID() : facility;
+      const provisionPermission = testCase === 'authorized' || testCase === 'stale_predecessor';
       await owner.begin(async (tx) => {
+        if (provisionPermission) {
+          const [admission] = await tx<{ deploymentId: string }[]>`
+            SELECT deployment_id AS "deploymentId" FROM platform.f012_source_admission
+            WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
+            FOR UPDATE
+          `;
+          assert.equal(admission?.deploymentId, deploymentId);
+        }
         if (facilityId !== facility)
           await tx`
           INSERT INTO identity.facilities(id, facility_type, name_ar, name_en, facility_status, governorate_code,
@@ -301,8 +310,7 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
             decode('03','hex'), decode(repeat('04',16),'hex')
           FROM identity.people WHERE id = ${actor}::uuid
         `;
-        if (testCase === 'authorized' || testCase === 'stale_predecessor') {
-          await tx`SELECT platform.f012_lock_admission_v1(${deploymentId}::uuid, ${admissionEpoch}::uuid, true)`;
+        if (provisionPermission) {
           await tx`
             INSERT INTO clinical.f012_correction_permissions(deployment_id, admission_epoch, incoming_encounter_id,
               predecessor_prescription_id, patient_id, facility_id, prescribing_person_id, valid_from, valid_until, authority_ref)
