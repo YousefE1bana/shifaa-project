@@ -8,6 +8,7 @@ import { postgresPrescribingEvidence } from '../services/api/src/adapters/postgr
 import { retainSourceCapture } from '../services/api/src/adapters/postgres/feature-012-source-fence.ts';
 import { SupabaseAuthIssuer } from '../services/api/src/adapters/supabase-auth.ts';
 import { verifyNativeAuthorityContext } from '../services/api/src/modules/feature-012/native-authority.ts';
+import { Feature012DependencyChanged } from '../services/api/src/modules/feature-012/coordinator.ts';
 import {
   capturePrescribingEvidence,
   prescribingSources,
@@ -19,7 +20,7 @@ assert.equal(process.env.F012_T025_CONTENT_WRITERS, '1');
 const password = process.env.F012_CORE_API_PASSWORD;
 assert.match(password, /^[a-f0-9]{64}$/);
 const [fixture] = JSON.parse(readFileSync('/tmp/f012-admission-fixtures.json', 'utf8'));
-const { instanceId } = JSON.parse(readFileSync(0, 'utf8'));
+const { instanceId, priorCapture } = JSON.parse(readFileSync(0, 'utf8'));
 const issuer = 'http://auth:9999';
 const auth = new SupabaseAuthIssuer({
   url: issuer,
@@ -93,19 +94,23 @@ try {
         observed.clock,
       );
       const [later] = await tx`SELECT clock_timestamp()::text AS clock`;
-      await revalidatePrescribingEvidence(
-        captured,
-        tx,
-        reader,
-        subject,
-        retained,
-        revision,
-        later.clock,
-      );
+      const revalidation = [tx, reader, subject, retained, revision, later.clock];
+      await revalidatePrescribingEvidence(captured, ...revalidation);
+      if (priorCapture) {
+        await assert.rejects(
+          revalidatePrescribingEvidence(priorCapture, ...revalidation),
+          Feature012DependencyChanged,
+        );
+      }
       return {
         role: observed.role,
         pid: observed.pid,
         revalidated: true,
+        priorRejected: Boolean(priorCapture),
+        fingerprints: {
+          sourceSetDigest: captured.sourceSetDigest,
+          clinicalEvidenceDigest: captured.clinicalEvidenceDigest,
+        },
         declarations: captured.declarations.map((declaration) => ({
           producer: declaration.source.producer,
           generation: declaration.generation,

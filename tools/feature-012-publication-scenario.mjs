@@ -58,9 +58,16 @@ function signingSelection(read, draft, actor, capacity) {
   return { ...release, basis: { credentialBasis, designationBasis, authorityBasis } };
 }
 
-export function publicationScenario({ invoke, offline, read, report, clockOnly = false }) {
-  const request = (action, actor, payload, status) => {
-    const outcome = invoke(action, { actor, requestId: randomUUID(), ...payload });
+export async function publicationScenario({
+  invoke,
+  offline,
+  read,
+  report,
+  clockOnly = false,
+  publishRequest = invoke,
+  beforeRevocation,
+}) {
+  const confirm = (action, actor, status, outcome) => {
     report.requests.push({ action, actor: person(actor), ...outcome });
     assert.equal(
       outcome.status,
@@ -69,6 +76,8 @@ export function publicationScenario({ invoke, offline, read, report, clockOnly =
     );
     return outcome;
   };
+  const request = (action, actor, payload, status) =>
+    confirm(action, actor, status, invoke(action, { actor, requestId: randomUUID(), ...payload }));
   const effects = (release) =>
     read(`SELECT json_build_object(
     'publication',json_build_object('status',r.status,'publisher',r.published_by_person_id,
@@ -143,8 +152,13 @@ export function publicationScenario({ invoke, offline, read, report, clockOnly =
     key: randomUUID(),
     version: 3,
   });
-  const publish = (draft, input, parent) => {
-    const result = request('publish', 6, input, 200);
+  const publish = async (draft, input, parent) => {
+    const result = confirm(
+      'publish',
+      6,
+      200,
+      await publishRequest('publish', { actor: 6, requestId: randomUUID(), ...input }),
+    );
     assert.equal(result.eligibility, 'effective', 'Published backdated fixture is effective');
     assert.equal(result.workflowVersion, 4);
     const saved = effects(draft.releaseId);
@@ -175,7 +189,7 @@ export function publicationScenario({ invoke, offline, read, report, clockOnly =
   if (clockOnly) {
     const admission = offline('admit', { releaseId: initial.releaseId, clockOnly });
     report.offline.push(admission);
-    publish(initial, firstInput, null);
+    await publish(initial, firstInput, null);
     const committed = effects(initial.releaseId);
     assert.deepEqual(current(), [initial.releaseId]);
     const approvalId = literalId(admission.approvalId);
@@ -213,7 +227,7 @@ export function publicationScenario({ invoke, offline, read, report, clockOnly =
   assert.deepEqual(effects(initial.releaseId), beforeAdmission);
   assert.deepEqual(current(), []);
   report.offline.push(offline('admit', { releaseId: initial.releaseId }));
-  const first = publish(initial, firstInput, null);
+  const first = await publish(initial, firstInput, null);
   const committed = effects(initial.releaseId);
   const replay = request('publish', 6, firstInput, 200);
   assert.equal(replay.responseSha256, first.responseSha256);
@@ -224,11 +238,12 @@ export function publicationScenario({ invoke, offline, read, report, clockOnly =
   const { draft: successor, designation } = prepare(initial.releaseId);
   report.offline.push(offline('admit', { releaseId: successor.releaseId }));
   assert.deepEqual(current(), [initial.releaseId]);
-  publish(successor, publicationInput(successor), initial.releaseId);
+  await publish(successor, publicationInput(successor), initial.releaseId);
   assert.deepEqual(current(), [successor.releaseId]);
   assert.deepEqual(effects(initial.releaseId), committed);
 
   const beforeLoss = effects(successor.releaseId);
+  await beforeRevocation?.(report.offline[1].approvalId, successor.releaseId);
   report.offline.push(offline('revoke-admission', { approvalId: report.offline[1].approvalId }));
   assert.deepEqual(current(), []);
   const afterLoss = effects(successor.releaseId);

@@ -5605,7 +5605,7 @@ function verifyPredecessorFacility(report, invoke, read, evidenceLoss = false) {
   });
 }
 
-function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
+async function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   applyWriterBaseline(db, [auth, probe]);
   const installed = mode === 'installed' || mode === 'installed-clock';
   const report = (receipt.publication = { inputs: [], requests: [], offline: [], readback: [] });
@@ -5766,25 +5766,147 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     offlineSource,
     admittedOffline,
   ]);
+  const stepCommand = (entry, args) => [
+    'node',
+    '--import',
+    '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+    `${target}/${entry}`,
+    ...args,
+  ];
   const runStep = (step, resource, entry, args, payload) => {
     report.lastStep = step;
-    const outcome = exec(
-      resource,
-      [
-        'node',
-        '--import',
-        '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
-        `${target}/${entry}`,
-        ...args,
-      ],
-      { input: JSON.stringify(payload) },
-    );
+    const outcome = exec(resource, stepCommand(entry, args), { input: JSON.stringify(payload) });
     return JSON.parse(outcome);
+  };
+  const runWaitingStep = async (trial, statement, role, entry, argv, payload) => {
+    let pending;
+    try {
+      await withNativeFixtureLock(
+        db,
+        statement,
+        trial,
+        async (holderPid) => {
+          assert.equal(checkContainer(probe).State.Running, true);
+          const args = [...settings.prefix, 'exec', '-i', probe.id, ...stepCommand(entry, argv)];
+          const process = spawn(hostExecutable('docker', settings.options.env), args, {
+            ...settings.options,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          let stdout = '';
+          let stderr = '';
+          process.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+          process.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+          process.stdin.on('error', () => {});
+          pending = once(process, 'close').then(([exit]) => {
+            receipt.commands.push({ args, exit });
+            return { exit, stdout, stderr };
+          });
+          process.stdin.end(JSON.stringify(payload));
+          const deadline = Date.now() + 3_000;
+          while (Date.now() < deadline) {
+            const wait = observedSql(
+              db,
+              `
+              SELECT pid, wait_event_type FROM pg_stat_activity
+              WHERE usename='shifaa_api' AND ${holderPid} = ANY(pg_blocking_pids(pid));`,
+            );
+            assert.equal(wait.exit, 0, wait.stderr);
+            if (wait.stdout) {
+              const [pid, event] = wait.stdout.trim().split('|');
+              assert.match(pid, /^\d+$/);
+              assert.notEqual(pid, holderPid);
+              assert.equal(event, 'Lock');
+              trial.wait = { holderPid: Number(holderPid), waiterPid: Number(pid), event };
+              return;
+            }
+            await delay(60);
+          }
+          assert.fail(
+            'Expected an independent API session waiting on the retained source admission',
+          );
+        },
+        role,
+      );
+    } finally {
+      if (pending) trial.request = await pending;
+    }
+    assert.equal(trial.request.exit, 0, trial.request.stderr);
+    return JSON.parse(trial.request.stdout);
+  };
+  const fixtureInstanceId = () => {
+    const { subject } = fixtures[0];
+    assert.match(subject, /^[a-f0-9-]{36}$/);
+    const instanceId = sql(db, `SELECT instance_id FROM auth.users WHERE id='${subject}';`).trim();
+    assert.match(instanceId, /^[a-f0-9-]{36}$/);
+    return instanceId;
   };
   const committedKeys = new Set();
   const capturedSets = new Set();
-  publicationScenario({
-    clockOnly: mode === 'clock' || mode === 'installed-clock',
+  let priorCapture;
+  const clockOnly = mode === 'clock' || mode === 'installed-clock';
+  const verifyResponse = (action, input, observed, before) => {
+    const expected = fixtures[[2, 3, 5, 6].indexOf(input.actor)];
+    assert.equal(observed.subject, expected.subject);
+    assert.equal(observed.session, expected.session);
+    assert.equal(observed.aal, 'aal2');
+    assert.equal(
+      observed.binding.address,
+      checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
+    );
+    if (installed) {
+      const committed = input.key && observed.status < 300 && !committedKeys.has(input.key);
+      if (committed) committedKeys.add(input.key);
+      const after = generation();
+      assert.equal(after, before + Number(Boolean(committed)), action);
+      report.generations.push({ action, before, after, status: observed.status });
+      if (action === 'status') {
+        const members = inspectMetadata('f011_content_status');
+        assert.deepEqual(members.map(({ id }) => id).sort(), [...observed.current].sort());
+        for (const member of members) {
+          assert.deepEqual(Object.keys(member).sort(), [
+            'id',
+            'revisionId',
+            'state',
+            'updatedAt',
+            'version',
+          ]);
+          assert.equal(member.state, 'effective');
+        }
+        const ids = [...observed.current].sort();
+        const membership = [after, ...ids].join(',');
+        if (!capturedSets.has(membership)) {
+          const captured = runStep('prescribing-evidence', probe, evidenceEntry, [], {
+            instanceId: fixtureInstanceId(),
+            priorCapture: priorCapture?.fingerprints,
+          });
+          assert.equal(captured.role, 'shifaa_api');
+          assert.equal(captured.revalidated, true);
+          assert.deepEqual(captured.declarations, [
+            { producer: 'f011_allergy', generation: '1', state: 'verified_empty', members: [] },
+            {
+              producer: 'f011_content_status',
+              generation: String(after),
+              state: ids.length ? 'present' : 'verified_empty',
+              members: ids,
+            },
+            {
+              producer: 'f012_prescribed_statements',
+              generation: '1',
+              state: 'missing',
+              members: [],
+            },
+          ]);
+          if (priorCapture) assert.equal(captured.priorRejected, true);
+          priorCapture = captured;
+          report.installedCapture.push(captured);
+          capturedSets.add(membership);
+        }
+      }
+    }
+    return observed;
+  };
+  await publicationScenario({
+    clockOnly,
     invoke(action, input) {
       const before = installed ? generation() : null;
       const observed = runStep(
@@ -5794,69 +5916,71 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
         [action, signingKeyId],
         input,
       );
-      const expected = fixtures[[2, 3, 5, 6].indexOf(input.actor)];
-      assert.equal(observed.subject, expected.subject);
-      assert.equal(observed.session, expected.session);
-      assert.equal(observed.aal, 'aal2');
-      assert.equal(
-        observed.binding.address,
-        checkContainer(db).NetworkSettings.Networks[networkName].IPAddress,
-      );
-      if (installed) {
-        const committed = input.key && observed.status < 300 && !committedKeys.has(input.key);
-        if (committed) committedKeys.add(input.key);
-        const after = generation();
-        assert.equal(after, before + Number(Boolean(committed)), action);
-        report.generations.push({ action, before, after, status: observed.status });
-        if (action === 'status') {
-          const members = inspectMetadata('f011_content_status');
-          assert.deepEqual(members.map(({ id }) => id).sort(), [...observed.current].sort());
-          for (const member of members) {
-            assert.deepEqual(Object.keys(member).sort(), [
-              'id',
-              'revisionId',
-              'state',
-              'updatedAt',
-              'version',
-            ]);
-            assert.equal(member.state, 'effective');
-          }
-          const ids = [...observed.current].sort();
-          const membership = ids.join(',');
-          if (!capturedSets.has(membership)) {
-            assert.match(observed.subject, /^[a-f0-9-]{36}$/);
-            const instanceId = sql(
-              db,
-              `SELECT instance_id FROM auth.users WHERE id='${observed.subject}';`,
-            ).trim();
-            assert.match(instanceId, /^[a-f0-9-]{36}$/);
-            const captured = runStep('prescribing-evidence', probe, evidenceEntry, [], {
-              instanceId,
-            });
-            assert.equal(captured.role, 'shifaa_api');
-            assert.equal(captured.revalidated, true);
-            assert.deepEqual(captured.declarations, [
-              { producer: 'f011_allergy', generation: '1', state: 'verified_empty', members: [] },
-              {
-                producer: 'f011_content_status',
-                generation: String(after),
-                state: ids.length ? 'present' : 'verified_empty',
-                members: ids,
-              },
-              {
-                producer: 'f012_prescribed_statements',
-                generation: '1',
-                state: 'missing',
-                members: [],
-              },
-            ]);
-            report.installedCapture.push(captured);
-            capturedSets.add(membership);
-          }
-        }
-      }
-      return observed;
+      return verifyResponse(action, input, observed, before);
     },
+    ...(installed &&
+      !clockOnly && {
+        async publishRequest(action, input) {
+          const before = generation();
+          const trial = {
+            before,
+            priorMembers: inspectMetadata('f011_content_status').map(({ id }) => id),
+          };
+          (report.publicationOrdering ??= []).push(trial);
+          const statement = `SELECT platform.f012_lock_admission_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}', false);
+          SELECT clinical.f012_read_generation_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', false);`;
+          const observed = await runWaitingStep(
+            trial,
+            statement,
+            'shifaa_api',
+            onlineEntry,
+            [action, signingKeyId],
+            input,
+          );
+          assert.match(trial.holder, new RegExp('^' + before + '$', 'm'));
+          trial.after = generation();
+          assert.equal(trial.after, before + 1);
+          return verifyResponse(action, input, observed, before);
+        },
+        async beforeRevocation(approvalId, releaseId) {
+          assert.match(approvalId, /^[a-f0-9-]{36}$/);
+          const before = generation();
+          const trial = (report.revocationOrdering = { before });
+          const statement = `
+          SELECT platform.f012_retain_f011_offline_writer_v1('${writerFixtureDeployment}', '${writerFixtureEpoch}');
+          UPDATE clinical.content_admissibility_evidence SET status='revoked',version=version+1
+          WHERE id='${approvalId}'::uuid AND synthetic AND status='active' AND version=1;
+          SELECT generation FROM clinical.safety_source_generations
+          WHERE deployment_id='${writerFixtureDeployment}' AND admission_epoch='${writerFixtureEpoch}'
+            AND producer_key='f011_content_status' AND scope_key='deployment';`;
+          const captured = await runWaitingStep(
+            trial,
+            statement,
+            'supabase_admin',
+            evidenceEntry,
+            [],
+            {
+              instanceId: fixtureInstanceId(),
+            },
+          );
+          assert.match(trial.holder, /UPDATE 1/m);
+          assert.match(trial.holder, new RegExp('^' + (before + 1) + '$', 'm'));
+          assert.equal(captured.pid, trial.wait.waiterPid);
+          assert.equal(captured.role, 'shifaa_api');
+          assert.equal(captured.revalidated, true);
+          assert.deepEqual(
+            captured.declarations.find(({ producer }) => producer === 'f011_content_status'),
+            {
+              producer: 'f011_content_status',
+              generation: String(before),
+              state: 'present',
+              members: [releaseId],
+            },
+          );
+          assert.equal(generation(), before);
+          trial.captureAfterRollback = captured;
+        },
+      }),
     offline(action, input) {
       const before = installed ? generation() : null;
       if (installed && action === 'revoke-admission') {
@@ -6665,7 +6789,7 @@ async function runNativeAdmission({
   }
   if (publication) {
     stage = 'F011 publication in the disposable Core API and Auth topology';
-    publicationWriter(db, auth, probe, fixtures, signingKey.kid, publication);
+    await publicationWriter(db, auth, probe, fixtures, signingKey.kid, publication);
     return;
   }
   if (predecessorNative) {
