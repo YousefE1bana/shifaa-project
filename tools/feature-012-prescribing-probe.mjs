@@ -9,7 +9,7 @@ assert.equal(import.meta.dirname, '/tmp/f012-core-api/tools');
 assert.equal(process.env.F012_US1_INSTALLED_PROBE, '1');
 const password = process.env.F012_CORE_API_PASSWORD;
 assert.match(password, /^[a-f0-9]{64}$/);
-const [fixture] = JSON.parse(readFileSync('/tmp/f012-admission-fixtures.json', 'utf8'));
+const [fixture, unrelated] = JSON.parse(readFileSync('/tmp/f012-admission-fixtures.json', 'utf8'));
 const instanceId = process.argv[2];
 assert.match(instanceId, /^[a-f0-9-]{36}$/);
 const issuer = 'http://auth:9999';
@@ -59,52 +59,130 @@ app.addHook('onError', (_request, _reply, error, done) => {
   });
   done();
 });
-async function invoke(url, payload, status, method = 'POST', version) {
+async function invoke(
+  action,
+  url,
+  payload,
+  {
+    status,
+    method = 'POST',
+    version,
+    key = randomUUID(),
+    token = fixture.token,
+    language = 'en-EG',
+    purpose = 'care',
+    problem,
+  },
+) {
   const response = await app.inject({
     method,
     url,
     payload,
     headers: {
-      authorization: 'Bearer ' + fixture.token,
-      'accept-language': 'en-EG',
-      'x-purpose': 'care',
-      'idempotency-key': randomUUID(),
+      authorization: 'Bearer ' + token,
+      'accept-language': language,
+      'x-purpose': purpose,
+      'idempotency-key': key,
       ...(version && { 'if-match': version }),
     },
   });
   const body = response.json();
+  const requestId = response.headers['x-request-id'];
   calls.push({
-    action: method === 'PATCH' ? 'update' : status === 201 ? 'create' : 'check',
+    action,
     status: response.statusCode,
     problem: response.statusCode >= 400 ? body.code : undefined,
     version: body.prescription?.version ?? body.prescriptionVersion,
     assessment: body.safetyResult?.overallAssessment ?? body.overallAssessment,
     etag: response.headers.etag,
+    requestId,
   });
-  assert.equal(response.statusCode, status);
-  assert.equal(body.safetyResult?.overallAssessment ?? body.overallAssessment, 'not_fully_checked');
+  assert.equal(response.statusCode, status, action);
+  assert.equal(response.headers['cache-control'], 'private, no-store', action);
+  if (problem) {
+    assert.match(response.headers['content-type'], /^application\/problem\+json/);
+    assert.equal(response.headers['content-language'], language);
+    assert.equal(body.code, problem);
+    assert.equal(body.request_id, requestId);
+    assert.equal(body.safetyResult, undefined);
+    assert.equal(body.prescription, undefined);
+  } else {
+    assert.equal(
+      body.safetyResult?.overallAssessment ?? body.overallAssessment,
+      'not_fully_checked',
+    );
+  }
   return { response, body };
 }
 
 let failure;
+let prescription;
 try {
-  const created = await invoke(
-    '/v1/encounters/f0110000-0000-4000-8400-000000000001/prescriptions',
-    draft,
-    201,
+  const encounter = '/v1/encounters/f0110000-0000-4000-8400-000000000001/prescriptions';
+  const key = randomUUID();
+  const created = await invoke('create', encounter, draft, { status: 201, key });
+  prescription = created.body.prescription.prescriptionRef;
+  const url = '/v1/prescriptions/' + prescription;
+  const correction = { ...draft, substitutionAllowed: true };
+  const updated = await invoke('update', url, correction, {
+    status: 200,
+    method: 'PATCH',
+    version: created.response.headers.etag,
+  });
+  const version = updated.response.headers.etag;
+  await invoke('check', url + '/safety-checks', {}, { status: 200, version });
+  const replayed = await invoke('original-key', encounter, draft, { status: 201, key });
+  assert.equal(replayed.response.body, created.response.body);
+  assert.equal(replayed.response.headers['x-request-id'], created.response.headers['x-request-id']);
+  assert.equal(replayed.response.headers.etag, created.response.headers.etag);
+
+  await invoke('changed-body', encounter, correction, {
+    status: 409,
+    key,
+    problem: 'idempotency-key-reused',
+  });
+  await invoke('stale-version', url, correction, {
+    status: 409,
+    method: 'PATCH',
+    version: created.response.headers.etag,
+    problem: 'version-conflict',
+  });
+  await invoke('foreign-actor', encounter, draft, {
+    status: 403,
+    key,
+    token: unrelated.token,
+    problem: 'forbidden',
+    language: 'ar-EG',
+  });
+  await invoke('wrong-purpose', encounter, draft, {
+    status: 403,
+    purpose: 'review',
+    problem: 'purpose-required',
+  });
+  await invoke(
+    'extra-body-field',
+    url + '/safety-checks',
+    { unapproved: true },
+    {
+      status: 400,
+      version,
+      problem: 'validation-failed',
+    },
   );
-  const url = '/v1/prescriptions/' + created.body.prescription.prescriptionRef;
-  const updated = await invoke(
-    url,
-    { ...draft, substitutionAllowed: true },
-    200,
-    'PATCH',
-    created.response.headers.etag,
+  await invoke(
+    'unbound-mechanism',
+    url + '/safety-checks',
+    { mechanismScenarioRef: randomUUID() },
+    {
+      status: 503,
+      version,
+      problem: 'vendor-unavailable',
+    },
   );
-  await invoke(url + '/safety-checks', {}, 200, 'POST', updated.response.headers.etag);
 } catch (error) {
   failure = { name: error.name, message: error.message };
 } finally {
   await app.close();
 }
-console.log(JSON.stringify({ calls, diagnostics, failure }));
+
+console.log(JSON.stringify({ calls, diagnostics, failure, prescription }));

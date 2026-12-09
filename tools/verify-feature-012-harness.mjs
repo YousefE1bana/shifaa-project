@@ -6260,12 +6260,62 @@ function runPrescribingRoutes(db, auth, probe, fixtures, draftCases) {
   assert.equal(result.probe.failure, undefined, 'The generated route probe failed');
   assert.deepEqual(
     result.probe.calls.map(({ status }) => status),
-    [201, 200, 200],
+    [201, 200, 200, 201, 409, 409, 403, 403, 400, 503],
   );
   assert.deepEqual(
-    result.probe.calls.map(({ version }) => version),
-    [1, 2, 2],
+    result.probe.calls.slice(0, 4).map(({ version }) => version),
+    [1, 2, 2, 1],
   );
+  const { prescription } = result.probe;
+  assert.match(prescription, /^[a-f0-9-]{36}$/);
+  result.effects = JSON.parse(
+    sql(
+      db,
+      `
+    SELECT jsonb_build_object(
+      'version', root.version,
+      'revisions', (SELECT count(*) FROM clinical.prescription_revisions r WHERE r.prescription_id = root.id),
+      'checks', (SELECT count(*) FROM clinical.prescription_safety_checks c WHERE c.prescription_id = root.id),
+      'completedReceipts', (SELECT count(*) FROM platform.idempotency_records i
+        WHERE i.resource_id = root.id AND i.resource_type = 'f012-canonical-receipt' AND i.state = 'completed'),
+      'effects', (SELECT jsonb_agg(jsonb_build_object(
+          'action', commitment.action, 'requestId', event.request_id,
+          'revision', revision.prescription_version, 'receiptStatus', receipt.response_status,
+          'minimalOutbox', outbox.payload = '{}'::jsonb, 'assessment', snapshot.overall_assessment
+        ) ORDER BY commitment.action)
+        FROM clinical.f012_unsigned_commit_obligations commitment
+        JOIN clinical.prescription_safety_checks checked ON checked.id = commitment.check_id
+        JOIN clinical.prescription_revisions revision ON revision.id = checked.prescription_revision_id
+        JOIN clinical.f012_evidence_snapshots snapshot ON snapshot.id = checked.evidence_snapshot_id
+        JOIN audit.events event ON event.id = commitment.audit_event_id AND event.occurred_at = commitment.audit_at
+          AND event.resource_id = root.id AND event.resource_version = revision.prescription_version
+          AND event.outcome = 'success'
+        JOIN platform.outbox_events outbox ON outbox.id = commitment.outbox_event_id
+        JOIN platform.idempotency_records receipt ON receipt.id = commitment.receipt_record_id
+          AND receipt.resource_id = root.id AND receipt.state = 'completed'
+        WHERE commitment.prescription_id = root.id)
+    ) FROM clinical.prescriptions root WHERE root.id = '${prescription}'::uuid;
+  `,
+    ),
+  );
+  assert.deepEqual(result.effects, {
+    version: 2,
+    revisions: 2,
+    checks: 3,
+    completedReceipts: 3,
+    effects: [
+      ['createPrescription', 0, 1, 201],
+      ['runPrescriptionSafety', 2, 2, 200],
+      ['updatePrescription', 1, 2, 200],
+    ].map(([action, call, revision, receiptStatus]) => ({
+      action,
+      requestId: result.probe.calls[call].requestId,
+      revision,
+      receiptStatus,
+      minimalOutbox: true,
+      assessment: 'not_fully_checked',
+    })),
+  });
 }
 
 function runPrescribingDraftCases(db, probe, result, instance, entry) {

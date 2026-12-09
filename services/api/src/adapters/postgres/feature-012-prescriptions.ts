@@ -227,7 +227,10 @@ export function postgresPrescribingStore(
     async requireAuthority(tx, scope, _actionAt, draft, intent, phase) {
       await requireAuthority(tx, scope, draft, intent, phase);
     },
-    evidence({ encounterId }) {
+    evidence({ encounterId }, scenarioRef) {
+      // The admitted US1 PostgreSQL profile has no installed mechanism
+      // scenario resolver. A supplied reference requires that producer.
+      if (scenarioRef !== undefined) return { read: async () => ({ kind: 'unavailable' }) };
       return postgresPrescribingEvidence({ encounterId });
     },
     async storeOutcome(tx, { context, encounterId, patientId, managedPatientId }, outcome) {
