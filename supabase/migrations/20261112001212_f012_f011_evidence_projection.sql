@@ -93,7 +93,7 @@ BEGIN
     -- Select the current head before applying eligibility or a cursor, so a
     -- revoked current release cannot cause an ancestor to reappear.
     WITH candidates AS (
-      SELECT release.id, release.artifact_version, release.artifact_digest, release.published_at,
+      SELECT release.id, release.artifact_version, release.published_at,
         pg_catalog.row_number() OVER (
           PARTITION BY release.series_id
           ORDER BY release.effective_at DESC, release.artifact_version DESC, release.id DESC
@@ -118,7 +118,7 @@ BEGIN
             AND successor.status = 'published' AND successor.effective_at <= instant
         )
     ), page AS MATERIALIZED (
-      SELECT candidate.id, candidate.artifact_version, candidate.artifact_digest, candidate.published_at
+      SELECT candidate.id, candidate.artifact_version, candidate.published_at
       FROM candidates AS candidate
       WHERE candidate.series_rank = 1 AND (p_after IS NULL OR candidate.id > p_after)
         AND clinical.f011_release_current_eligibility_v1(candidate.id)
@@ -127,7 +127,6 @@ BEGIN
     )
     SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
       'id', page.id, 'revisionId', page.id, 'version', page.artifact_version::text, 'state', 'effective',
-      'digest', pg_catalog.encode(page.artifact_digest, 'hex'),
       'updatedAt', pg_catalog.to_char(page.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
     ) ORDER BY page.id), '[]'::jsonb) INTO members FROM page;
   END IF;

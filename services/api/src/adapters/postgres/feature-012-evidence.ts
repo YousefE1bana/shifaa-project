@@ -11,7 +11,6 @@ type Metadata = {
   revisionId: string;
   version: string;
   state: string;
-  digest?: string;
   updatedAt: string;
 };
 
@@ -91,15 +90,13 @@ export function postgresPrescribingEvidence({
           if (batch.length < batchSize) break;
         }
       }
-      const members = metadata.map(
-        ({ id, revisionId, version, state, digest: artifact, updatedAt }) => ({
-          id,
-          revisionId,
-          version,
-          sourceUpdatedAt: updatedAt,
-          digest: digest([id, revisionId, version, state, artifact ?? null, updatedAt]),
-        }),
-      );
+      const members = metadata.map(({ id, revisionId, version, state, updatedAt }) => ({
+        id,
+        revisionId,
+        version,
+        sourceUpdatedAt: updatedAt,
+        digest: digest([id, revisionId, version, state, updatedAt]),
+      }));
       const sourceUpdatedAt = members.reduce<string | null>(
         (latest, member) =>
           latest === null || member.sourceUpdatedAt > latest ? member.sourceUpdatedAt : latest,

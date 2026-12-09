@@ -5642,6 +5642,7 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
   if (installed) {
     for (const path of [
       'supabase/migrations/20261112001201_f012_native_guard.sql',
+      'supabase/migrations/20261112001204_f012_prescribing.sql',
       'supabase/migrations/20261112001211_f012_f011_source_writers.sql',
       'supabase/migrations/20261112001212_f012_f011_evidence_projection.sql',
     ]) {
@@ -5660,12 +5661,16 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
       INSERT INTO platform.f012_source_admission VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}');
       INSERT INTO clinical.safety_source_generations
         (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
-      VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1);
+      VALUES
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_content_status', 'deployment', '1', 1),
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f011_allergy', 'f0110000-0000-4000-8100-000000000001', '1', 1),
+        ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
       COMMIT;`,
     );
     assert.equal(generation(), 1);
     report.generations = [];
     report.projection = [];
+    report.installedCapture = [];
   }
   const captureMetadata = (
     producer,
@@ -5721,6 +5726,7 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     }
   }
   const onlineEntry = 'tools/feature-012-publication-api.mjs';
+  const evidenceEntry = 'tools/feature-012-evidence-probe.mjs';
   const offlineEntry = 'tools/feature-012-publication-offline.mjs';
   const offlineSource = 'tools/provision-feature-011-evidence.mjs';
   const admittedOffline = 'tools/provision-feature-012-f011-evidence.mjs';
@@ -5730,7 +5736,11 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     report.inputs.push({ path, sha256: createHash('sha256').update(original).digest('hex') });
   }
   const target = '/tmp/f012-core-api';
-  report.apiSourceArchiveSha256 = stageLinkedCoreApi(probe, [onlineEntry, vector]);
+  report.apiSourceArchiveSha256 = stageLinkedCoreApi(probe, [
+    onlineEntry,
+    vector,
+    ...(installed ? [evidenceEntry] : []),
+  ]);
   exec(probe, [
     'node',
     '-e',
@@ -5772,6 +5782,7 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
     return JSON.parse(outcome);
   };
   const committedKeys = new Set();
+  const capturedSets = new Set();
   publicationScenario({
     clockOnly: mode === 'clock' || mode === 'installed-clock',
     invoke(action, input) {
@@ -5802,7 +5813,6 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
           assert.deepEqual(members.map(({ id }) => id).sort(), [...observed.current].sort());
           for (const member of members) {
             assert.deepEqual(Object.keys(member).sort(), [
-              'digest',
               'id',
               'revisionId',
               'state',
@@ -5810,6 +5820,38 @@ function publicationWriter(db, auth, probe, fixtures, signingKeyId, mode) {
               'version',
             ]);
             assert.equal(member.state, 'effective');
+          }
+          const ids = [...observed.current].sort();
+          const membership = ids.join(',');
+          if (!capturedSets.has(membership)) {
+            assert.match(observed.subject, /^[a-f0-9-]{36}$/);
+            const instanceId = sql(
+              db,
+              `SELECT instance_id FROM auth.users WHERE id='${observed.subject}';`,
+            ).trim();
+            assert.match(instanceId, /^[a-f0-9-]{36}$/);
+            const captured = runStep('prescribing-evidence', probe, evidenceEntry, [], {
+              instanceId,
+            });
+            assert.equal(captured.role, 'shifaa_api');
+            assert.equal(captured.revalidated, true);
+            assert.deepEqual(captured.declarations, [
+              { producer: 'f011_allergy', generation: '1', state: 'verified_empty', members: [] },
+              {
+                producer: 'f011_content_status',
+                generation: String(after),
+                state: ids.length ? 'present' : 'verified_empty',
+                members: ids,
+              },
+              {
+                producer: 'f012_prescribed_statements',
+                generation: '1',
+                state: 'missing',
+                members: [],
+              },
+            ]);
+            report.installedCapture.push(captured);
+            capturedSets.add(membership);
           }
         }
       }
