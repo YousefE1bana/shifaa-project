@@ -218,6 +218,7 @@ export async function runClinicNativeBrowser({
     evidence.phase = 'chromium-launch';
     browser = await chromium.launch();
     const page = await browser.newPage({
+      baseURL: clinicNativeOrigin,
       timezoneId: 'UTC',
       viewport: { width: 412, height: 915 },
     });
