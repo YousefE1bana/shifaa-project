@@ -96,7 +96,9 @@ async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
 
   async function denied(locale = 'en-EG') {
     const copy = prescribingCopy[locale];
-    await expect(page.getByRole('alert')).toHaveText(copy.authError);
+    const signIn = page.getByRole('region', { name: copy.signIn });
+    await expect(signIn.getByRole('alert')).toHaveText(copy.authError);
+    await expect(signIn.getByLabel(copy.handle, { exact: true })).toBeFocused();
     await expect(page.getByRole('region', { name: copy.draft })).toHaveCount(0);
   }
 
