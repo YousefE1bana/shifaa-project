@@ -261,8 +261,18 @@ async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
     cases.push('expired-native-session-denied');
 
     await stopAuth();
-    await password('prescriber');
-    trial = 'auth-outage-denial';
+    const [outageResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/v1/auth/login' &&
+          response.request().method() === 'POST',
+        { timeout: 45_000 },
+      ),
+      password('prescriber').then(() => {
+        trial = 'auth-outage-denial';
+      }),
+    ]);
+    assert.equal(outageResponse.status(), 503);
     await denied();
     cases.push('native-auth-outage-denied');
     return { cases, calls: await rpc({ op: 'observations' }) };
