@@ -4,6 +4,24 @@ Snapshot of remote `main` at `c9cf83a26fb29c7d20f8a4f45675fd082aa8744c`,
 2026-11-28. The owning task ledger and GitHub carry the current acceptance and
 integration status.
 
+## Current project and feature views
+
+Run the [read-only status generator](../../tools/project-intelligence.mjs) from
+the repository root with Node.js 24 and Git:
+
+```text
+node tools/project-intelligence.mjs --format md
+node tools/project-intelligence.mjs --feature F012
+```
+
+The report identifies the verified remote-main revision. Fetch `origin/main`
+if the local Git object is unavailable. For GitHub issue and PR observations,
+pass `--github` with a current, revision-bound snapshot. Without that input the
+report marks GitHub data unavailable. Ledger eligibility does not confer task
+authorization, engineering acceptance or assurance closure.
+
+## Recorded delivery snapshot
+
 The [December 7 F012 graduation scope decision](../../specs/012-prescription-safety-governed-overrides/decisions/graduation-demo-scope-2026-12-07.md)
 records the January 15 demo and the cancelled live graduation scope, including
 downstream dependencies. The snapshot below continues to record the protected
