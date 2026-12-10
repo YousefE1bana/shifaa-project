@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-10",
+  "startingMain": "115b0a3710059bf56d9b01822dc9a6a126e0b0e4",
+  "pullRequest": 687,
+  "scope": "Admitted disposable synthetic engineering",
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "task": "T028",
+  "issue": 539,
+  "status": "PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH",
+  "testedSource": "12de857cd7726865e22f86d7868153273723e523",
+  "prerequisites": ["T005", "T007", "T027"],
+  "authorization": "../../decisions/us1-clinic-native-totp-successor-2026-12-09.md",
+  "installedVerification": {
+    "command": ["node", "tools/verify-feature-012-harness.mjs", "--clinic-native-auth"],
+    "exit": 0,
+    "apiExit": 0,
+    "profile": "Chromium and Clinic Next over same-origin loopback HTTP, with Core API on the pinned disposable Supabase Auth and PostgreSQL topology",
+    "cases": {
+      "executed": 10,
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    "caseNames": [
+      "missing-owned-factor",
+      "unverified-factor",
+      "incorrect-totp-arabic",
+      "native-aal2-entry-and-unsigned-create",
+      "native-aal1-prescribing-denied",
+      "native-logout-and-revoked-session-denied",
+      "substituted-native-account-denied",
+      "stale-native-totp-denied",
+      "expired-native-session-denied",
+      "native-auth-outage-denied"
+    ],
+    "observedDenials": [
+      {
+        "name": "aal1",
+        "status": 403
+      },
+      {
+        "name": "revoked",
+        "status": 403
+      },
+      {
+        "name": "foreign",
+        "status": 403
+      },
+      {
+        "name": "aged",
+        "status": 403
+      },
+      {
+        "name": "expired",
+        "status": 403
+      }
+    ],
+    "nativeAal2FreshTotpResponses": 4,
+    "browserCookieCarrierVerified": true,
+    "logoutStatus": 200,
+    "nativeAuthOutageStatus": 503,
+    "unsignedCreateStatus": 201,
+    "databaseEffects": {
+      "prescriptions": 1,
+      "revisions": 1,
+      "checks": 1,
+      "completedReceipts": 1
+    },
+    "additiveMigrationsApplied": 13,
+    "retainedResourcesPreserved": true,
+    "localReceipt": {
+      "path": "native-local-12de857.json",
+      "sha256": "5bc62cb66f3b7cd6fbfadb00582d2b1b45943672b16f85dfef6249630c3390b8",
+      "bytes": 130440,
+      "custody": "Private on the assigned developer workstation"
+    },
+    "hostedVerification": "The PR current-head workflow publishes its own sanitized observation artifact."
+  },
+  "earlierDiagnostics": [
+    {
+      "githubRun": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48397566105/job/148638051329",
+      "outcome": "Supabase startup encountered an occupied PostgreSQL port. The same workflow subsequently passed without changing its ports or stopping retained workloads."
+    },
+    {
+      "githubRun": "https://github.com/YousefE1bana/shifaa-project/actions/runs/48397566057/job/148638045596",
+      "outcome": "Native Clinic exited 2 before completing browser cases. The hosted workflow retained the sanitized artifact and left the full receipt in runner-local temporary storage.",
+      "hostedSummary": {
+        "path": "native-github-48397566057/clinic-native-auth-summary.json",
+        "sha256": "0ac51779465990abd3cdfb1da6aca47b92c11df639f9de4cad4ff1d52d01805a",
+        "bytes": 2713
+      }
+    },
+    {
+      "testedSource": "91ab35d2ffde75a4fff33ec31ed1dcc17fdacd74",
+      "outcome": "Private local receipt identified the missing Chromium Fetch Metadata header in intercepted requests. Standard same-origin HTTP replaced the interception.",
+      "localReceipt": {
+        "path": "native-local-91ab35d.json",
+        "sha256": "0b7bb96f931c98c66a59ea8c65a1d0c966973a476a445a0190100a045ab62ef9",
+        "bytes": 125038
+      }
+    },
+    {
+      "testedSource": "85d2f0ccaed6a5e9389761b2b37515fd120d4159",
+      "outcome": "Nine installed cases passed. The outage assertion expired while Core API was awaiting its native gateway response.",
+      "localReceipt": {
+        "path": "native-local-85d2f0c.json",
+        "sha256": "e66048d5c72369abdc69b9cac965913145ffaaa902560a1b40efa0540f059d21",
+        "bytes": 126678
+      }
+    }
+  ],
+  "exclusions": [
+    "T030 integrated US1 checkpoint",
+    "Human bilingual acceptance",
+    "Native assistive technology and physical-device acceptance"
+  ]
+}
