@@ -124,10 +124,12 @@ async function openBrowserGateway(call, evidence) {
         request.method === 'PATCH' &&
         /^\/v1\/prescriptions\/[^/]+$/.test(path)
       ) {
-        // Drop only the browser response, after the real Core API has returned.
+        // Truncate the response after the real Core API has committed. Sending headers first
+        // prevents Chromium from treating the closed connection as an unsent request.
         loseCorrection = false;
         evidence.lostCorrectionHttpStatus = result.status;
-        response.destroy();
+        response.writeHead(result.status, result.headers);
+        response.write(result.body.slice(0, 1), () => response.destroy());
         return;
       }
       response.writeHead(result.status, result.headers).end(result.body);
@@ -270,15 +272,18 @@ async function browserSteps(
     await expect(check).toBeDisabled();
     gateway.loseNextCorrection();
     await correction.click();
+    evidence.step = 'uncertain-outcome-focus';
     await expect(
-      page.getByRole('heading', {
+      page.getByRole('region', {
         name: feature012Copy['en-EG'].errors.uncertain.title,
         exact: true,
       }),
-    ).toBeVisible();
+    ).toBeFocused();
     assert.equal(evidence.lostCorrectionHttpStatus, 200);
+    evidence.step = 'last-saved-revision-during-recovery';
     await expect(version(1)).toBeVisible();
     await expect(correction).toBeDisabled();
+    evidence.step = 'previous-check-during-recovery';
     await expect(safety.getByRole('heading', { name: c.historical, exact: true })).toBeVisible();
     cases.push(trial);
 
