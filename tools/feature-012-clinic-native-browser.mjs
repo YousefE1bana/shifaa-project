@@ -140,8 +140,15 @@ async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
     const { email, password } = await rpc({ op: 'credential', person });
     const copy = prescribingCopy[locale];
     evidence.step = 'navigate';
-    const response = await page.goto('/prescriptions?encounterId=' + encounter + '&lang=' + locale);
+    const response = await page.goto('/prescriptions?encounterId=' + encounter + '&lang=en-EG');
     assert.ok(response?.ok());
+    evidence.step = 'clinic-hydration';
+    // The root layout starts in Arabic. The page's locale effect runs after hydration.
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en-EG');
+    if (locale === 'ar-EG') {
+      await page.getByRole('button', { name: 'العربية', exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'ar-EG');
+    }
     evidence.step = 'credentials-form';
     await page.getByLabel(copy.handle, { exact: true }).fill(email);
     await page.getByLabel(copy.password, { exact: true }).fill(password);
@@ -290,6 +297,15 @@ export async function runClinicNativeBrowser({
       baseURL: clinicNativeOrigin,
       timezoneId: 'UTC',
       viewport: { width: 412, height: 915 },
+    });
+    page.on('pageerror', () => {
+      evidence.pageErrors = (evidence.pageErrors ?? 0) + 1;
+    });
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/v1/auth/login' && request.method() === 'POST') {
+        evidence.browserLoginRequest = url.origin === clinicNativeOrigin ? 'admitted' : 'foreign';
+      }
     });
     page.setDefaultTimeout(15_000);
     evidence.phase = 'browser-cases';
