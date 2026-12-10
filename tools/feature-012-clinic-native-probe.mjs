@@ -65,6 +65,10 @@ function code(person) {
   ).padStart(6, '0');
 }
 
+function requireProof(condition, observation) {
+  assert.ok(condition, 'clinic-proof:' + observation);
+}
+
 const encounter = '/v1/encounters/f0110000-0000-4000-8400-000000000001/prescriptions';
 let originalAuthorizedRequest;
 let lastSession;
@@ -109,14 +113,13 @@ async function invoke(input) {
   const observation = { url: request.url, status: response.statusCode };
   if (request.url === '/v1/auth/otp/verify' && response.statusCode === 200) {
     const claims = await auth.verifyAccessToken(body.access_token);
-    assert.ok(claims?.aal === 2);
-    assert.equal(body.aal, 2);
-    assert.equal(request.headers.origin, config.corsOrigins[0]);
-    assert.equal(request.headers['sec-fetch-site'], 'same-origin');
-    assert.equal(body.refresh_token, undefined);
+    requireProof(claims?.aal === 2 && body.aal === 2, 'native-aal-two');
+    requireProof(request.headers.origin === config.corsOrigins[0], 'browser-origin');
+    requireProof(request.headers['sec-fetch-site'] === 'same-origin', 'browser-fetch-site');
+    requireProof(body.refresh_token === undefined, 'browser-cookie-carrier');
     const totp = claims.amr.find(({ method }) => method === 'totp');
     const age = Math.floor(Date.now() / 1000) - totp?.timestamp;
-    assert.ok(Number.isInteger(age) && age >= 0 && age <= 300);
+    requireProof(Number.isInteger(age) && age >= 0 && age <= 300, 'native-totp-freshness');
     observation.proof = { aal: claims.aal, totp: true, fresh: true };
     lastSession = body.access_token;
   }
@@ -151,8 +154,9 @@ try {
   for await (const line of lines) {
     try {
       console.log(JSON.stringify({ result: await invoke(JSON.parse(line)) }));
-    } catch {
-      console.log(JSON.stringify({ failed: true }));
+    } catch (error) {
+      const proof = /^clinic-proof:([a-z-]+)$/.exec(error?.message);
+      console.log(JSON.stringify({ failed: proof?.[1] ?? 'unexpected' }));
     }
   }
 } finally {

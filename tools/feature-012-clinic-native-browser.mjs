@@ -62,7 +62,7 @@ function relay(child) {
     const current = pending.then(async () => {
       child.stdin.write(JSON.stringify(request) + '\n');
       const response = await receive();
-      assert.ok(!response.failed, 'Installed Core API observation failed for ' + request.op);
+      assert.ok(!response.failed, 'Core API observation: ' + response.failed);
       return response.result;
     });
     pending = current.catch(() => {});
@@ -228,6 +228,7 @@ export async function runClinicNativeBrowser({
     evidence.phase = 'browser-cases';
     await page.route(clinicNativeOrigin + '/v1/**', async (route) => {
       const request = route.request();
+      let phase = 'core-api';
       try {
         const result = await call({
           op: 'api',
@@ -239,6 +240,7 @@ export async function runClinicNativeBrowser({
           },
         });
         evidence.lastHttpStatus = result.status;
+        phase = 'chromium-response';
         // Browser transport only. All status codes and bodies come from the installed Core API.
         await route.fulfill({
           status: result.status,
@@ -250,8 +252,11 @@ export async function runClinicNativeBrowser({
           ),
           body: result.body,
         });
-      } catch {
+      } catch (error) {
         evidence.transportFailed = true;
+        evidence.transportPhase = phase;
+        const proof = /^Core API observation: ([a-z-]+)$/.exec(error?.message);
+        if (proof) evidence.transportProof = proof[1];
         await route.abort('failed');
       }
     });
