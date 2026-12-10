@@ -216,8 +216,15 @@ async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
     const expiry = new Date(Date.now() + 86400000).toISOString().slice(0, 16);
     await page.getByLabel(c.expiry, { exact: true }).fill(expiry);
     await page.getByRole('button', { name: c.prepare }).click();
-    await expect(page.getByRole('region', { name: c.draft })).toBeFocused();
-    await expect(page.getByText(new RegExp(c.version + '\\s*1$'))).toBeVisible();
+    evidence.step = 'saved-revision';
+    const draft = page.getByRole('region', { name: c.draft });
+    await expect(draft.getByText(new RegExp(c.version + '\\s*1$'))).toBeVisible();
+    evidence.step = 'assessment-status';
+    await expect(page.locator('[data-assessment="not_fully_checked"]')).toBeVisible();
+    evidence.step = 'outcome-focus';
+    await expect(
+      page.locator(':focus:is([aria-labelledby="rx-draft"], [aria-labelledby="rx-recovery"])'),
+    ).toHaveCount(1);
     cases.push('native-aal2-entry-and-unsigned-create');
     trial = 'aal1-denial';
     await rpc({ op: 'aal1' });
