@@ -4,6 +4,14 @@ import { summarizeHostedNativeAdapter } from '../verify-feature-012-native-adapt
 
 const revision = 'a'.repeat(40);
 const pullRequestHead = 'b'.repeat(40);
+const prContext = {
+  revision,
+  eventName: 'pull_request',
+  eventRevision: revision,
+  eventRef: 'refs/pull/42/merge',
+  eventPayload: { number: 42, pull_request: { head: { sha: pullRequestHead } } },
+  mergeHead: pullRequestHead,
+};
 const scenarios = ['subject', 'workforce', 'active recovery'];
 
 function fixture(statuses, { success = true, suiteStatus = 'passed' } = {}) {
@@ -34,7 +42,7 @@ function fixture(statuses, { success = true, suiteStatus = 'passed' } = {}) {
 }
 
 function summary(report, exitCode = 0) {
-  return summarizeHostedNativeAdapter(report, { revision, pullRequestHead, exitCode });
+  return summarizeHostedNativeAdapter(report, { ...prContext, exitCode });
 }
 
 test('records exact checkout, PR head and passed hosted cases', () => {
@@ -155,9 +163,89 @@ test('fails closed on malformed rows and duplicated ordinary execution records',
 test('a floating revision or nested suite with the same display name cannot attest the hosted run', () => {
   const report = fixture(['passed', 'passed', 'passed']);
   assert.equal(
-    summarizeHostedNativeAdapter(report, { revision: 'main', pullRequestHead, exitCode: 0 }).status,
+    summarizeHostedNativeAdapter(report, { ...prContext, revision: 'main', exitCode: 0 }).status,
     'FAIL',
   );
   report.testResults[0].assertionResults[9].ancestorTitles.unshift('Other suite');
   assert.equal(summary(report).requiredCases[2].outcome, 'MISSING');
 });
+
+test('admits exact push and manually dispatched revisions without a PR identity', () => {
+  for (const eventName of ['push', 'workflow_dispatch']) {
+    const result = summarizeHostedNativeAdapter(fixture(['passed', 'passed', 'passed']), {
+      revision,
+      eventName,
+      eventRevision: revision,
+      eventRef: 'refs/heads/main',
+      eventPayload: { ref: 'refs/heads/main', ...(eventName === 'push' && { after: revision }) },
+      exitCode: 0,
+    });
+    assert.equal(result.status, 'PASS', eventName);
+    assert.equal(result.pullRequestHead, null);
+  }
+});
+
+const mainPush = {
+  eventName: 'push',
+  eventRef: 'refs/heads/main',
+  eventPayload: { ref: 'refs/heads/main', after: revision },
+  eventRevision: revision,
+  revision,
+};
+
+test('a manual dispatch on a named ref preserves the exact checked out revision', () => {
+  const result = summarizeHostedNativeAdapter(fixture(['passed', 'passed', 'passed']), {
+    ...mainPush,
+    eventName: 'workflow_dispatch',
+    eventRef: 'refs/heads/codex/tooling',
+    eventPayload: { ref: 'codex/tooling' },
+    exitCode: 0,
+  });
+  assert.equal(result.status, 'PASS');
+  assert.equal(result.eventRevision, revision);
+  assert.equal(result.revision, revision);
+});
+
+const badBindings = [
+  ['unknown event', { ...mainPush, eventName: 'schedule' }, 'UNSUPPORTED_NATIVE_EVENT'],
+  ['missing event SHA', { ...mainPush, eventRevision: undefined }, 'INVALID_REVISION_BINDING'],
+  ['different checkout', { ...mainPush, revision: pullRequestHead }, 'INVALID_REVISION_BINDING'],
+  ['malformed payload', { ...mainPush, eventPayload: [] }, 'INVALID_NATIVE_EVENT_PAYLOAD'],
+  ['missing PR head', { ...prContext, eventPayload: { number: 42 } }, 'INVALID_NATIVE_PR_BINDING'],
+  ['different PR head', { ...prContext, mergeHead: revision }, 'INVALID_NATIVE_PR_BINDING'],
+  [
+    'different PR ref',
+    { ...prContext, eventRef: 'refs/pull/43/merge' },
+    'INVALID_NATIVE_PR_BINDING',
+  ],
+  [
+    'unexpected PR identity on push',
+    { ...mainPush, eventPayload: { ...mainPush.eventPayload, pull_request: null } },
+    'UNEXPECTED_NATIVE_PR_IDENTITY',
+  ],
+  [
+    'unexpected PR identity on dispatch',
+    { ...mainPush, eventName: 'workflow_dispatch', mergeHead: pullRequestHead },
+    'UNEXPECTED_NATIVE_PR_IDENTITY',
+  ],
+  [
+    'different push revision',
+    { ...mainPush, eventPayload: { ...mainPush.eventPayload, after: pullRequestHead } },
+    'INVALID_NATIVE_PUSH_BINDING',
+  ],
+  [
+    'dispatch ref mismatch',
+    { ...mainPush, eventName: 'workflow_dispatch', eventPayload: { ref: 'other' } },
+    'INVALID_NATIVE_DISPATCH_BINDING',
+  ],
+];
+for (const [name, context, code] of badBindings) {
+  test('rejects ' + name, () => {
+    const result = summarizeHostedNativeAdapter(fixture(['passed', 'passed', 'passed']), {
+      ...context,
+      exitCode: 0,
+    });
+    assert.equal(result.status, 'FAIL');
+    assert.deepEqual(result.reportDiagnostics, [code]);
+  });
+}
