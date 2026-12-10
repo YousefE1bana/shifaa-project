@@ -90,6 +90,10 @@ async function openBrowserGateway(call, evidence) {
           headers: request.headers,
         },
         (result) => {
+          if (request.url.startsWith('/prescriptions')) evidence.pageHttpStatus = result.statusCode;
+          if (request.url.startsWith('/_next/') && result.statusCode >= 400) {
+            evidence.assetHttpError = result.statusCode;
+          }
           response.writeHead(result.statusCode, result.headers);
           result.pipe(response);
         },
@@ -132,12 +136,17 @@ async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
 
   async function password(person, locale = 'en-EG') {
     trial = 'password-' + person;
+    evidence.step = 'synthetic-credential';
     const { email, password } = await rpc({ op: 'credential', person });
     const copy = prescribingCopy[locale];
-    await page.goto('/prescriptions?encounterId=' + encounter + '&lang=' + locale);
+    evidence.step = 'navigate';
+    const response = await page.goto('/prescriptions?encounterId=' + encounter + '&lang=' + locale);
+    assert.ok(response?.ok());
+    evidence.step = 'credentials-form';
     await page.getByLabel(copy.handle, { exact: true }).fill(email);
     await page.getByLabel(copy.password, { exact: true }).fill(password);
     await page.getByRole('button', { name: copy.continue, exact: true }).click();
+    evidence.step = 'credentials-submitted';
   }
 
   async function totp(person, locale = 'en-EG', wrong = false) {
