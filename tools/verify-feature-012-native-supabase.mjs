@@ -9,7 +9,10 @@ import {
   readCandidateMigration,
   verifyExtendedChain,
 } from './verify-feature-012-migration-chain.mjs';
-import { summarizeHostedNativeAdapter } from './verify-feature-012-native-adapter-report.mjs';
+import {
+  bindHostedNativeRevision,
+  summarizeHostedNativeAdapter,
+} from './verify-feature-012-native-adapter-report.mjs';
 import { safeSource } from './verification/sandbox.mjs';
 
 assert.equal(process.platform, 'linux');
@@ -22,6 +25,24 @@ for (const variable of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'SUPABASE_CLI_BINARY_OV
 
 const root = resolve(import.meta.dirname, '..');
 assert.equal(root, realpathSync(process.env.GITHUB_WORKSPACE));
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+const eventName = process.env.GITHUB_EVENT_NAME;
+let eventPayload;
+try {
+  eventPayload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+} catch {
+  // Reject unreadable or malformed event data without printing the payload.
+}
+const context = {
+  eventName,
+  eventPayload,
+  eventRevision: process.env.GITHUB_SHA,
+  eventRef: process.env.GITHUB_REF,
+  revision: git('rev-parse', 'HEAD'),
+  mergeHead: eventName === 'pull_request' ? git('rev-parse', '--verify', 'HEAD^2') : undefined,
+};
+const { error: bindingError } = bindHostedNativeRevision(context);
+assert.equal(bindingError, undefined, 'Hosted adapter revision binding rejected: ' + bindingError);
 const historical = realpathSync(join(process.env.RUNNER_TEMP, 'shifaa-f011'));
 const chain = await verifyExtendedChain(historical, root);
 const versionOf = (path) => path.split('/').at(-1).split('_')[0];
@@ -124,19 +145,6 @@ await runFeature011NativeSupabaseTests({ reset: resetAndExtend });
 
 // Use the same disposable native stack to exercise the candidate TypeScript
 // adapter after its protected predecessor suite has completed.
-const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-assert.match(revision, /^[a-f0-9]{40}$/);
-assert.equal(
-  revision,
-  process.env.GITHUB_SHA,
-  'Hosted adapter checkout does not match its CI revision',
-);
-let pullRequestHead = null;
-if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
-  pullRequestHead = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request
-    .head.sha;
-  assert.match(pullRequestHead, /^[a-f0-9]{40}$/);
-}
 assert.ok(nativeStatus, 'The native adapter requires the admitted fixture');
 execFileSync('pnpm', ['install', '--frozen-lockfile'], { cwd: root, stdio: 'inherit' });
 
@@ -171,8 +179,7 @@ try {
     // Missing or malformed reporter output cannot prove execution.
   }
   const result = summarizeHostedNativeAdapter(report, {
-    revision,
-    pullRequestHead,
+    ...context,
     exitCode: run.status,
   });
   console.log(JSON.stringify(result));
