@@ -6260,8 +6260,10 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gatew
       '/tmp/f012-core-api/' + entry,
       instance,
     ];
+    result.browserProgress = { cases: [] };
     result.browser = await runClinicNativeBrowser({
       root,
+      evidence: result.browserProgress,
       startApi: () => {
         assert.equal(checkContainer(probe).State.Running, true);
         return spawn(hostExecutable('docker', settings.options.env), args, {

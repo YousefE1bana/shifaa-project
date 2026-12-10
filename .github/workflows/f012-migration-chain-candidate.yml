@@ -169,6 +169,7 @@ jobs:
             base: r.base, status: r.status, stage: r.stage,
             resourcesPreserved: r.preservation?.matches,
             migrations: proof?.migrations.map(({ path, sha256, exit }) => ({ path, sha256, exit })),
+            progress: proof?.browserProgress,
             cases: proof?.browser?.cases,
             responses: proof?.browser?.calls.map(({ name, status, proof }) => ({ name, status, proof })),
             databaseEffects: proof?.effects,

@@ -71,8 +71,8 @@ function relay(child) {
   return { receive, call };
 }
 
-async function browserSteps(page, rpc, stopAuth, expireSession) {
-  const cases = [];
+async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
+  const { cases } = evidence;
   let trial = 'initialization';
   const c = prescribingCopy['en-EG'];
 
@@ -164,11 +164,19 @@ async function browserSteps(page, rpc, stopAuth, expireSession) {
     return { cases, calls: await rpc({ op: 'observations' }) };
   } catch {
     // Playwright errors may include the values supplied to form controls.
+    evidence.trial = trial;
     throw new Error('Installed Clinic case failed: ' + trial);
   }
 }
 
-export async function runClinicNativeBrowser({ root, startApi, stopAuth, expireSession }) {
+export async function runClinicNativeBrowser({
+  root,
+  startApi,
+  stopAuth,
+  expireSession,
+  evidence,
+}) {
+  evidence.phase = 'loopback-port-admission';
   await requireFreePort();
   const clinic = resolve(root, 'apps/clinic');
   const nextEnv = Object.fromEntries(
@@ -201,17 +209,20 @@ export async function runClinicNativeBrowser({ root, startApi, stopAuth, expireS
   let api;
   let browser;
   try {
+    evidence.phase = 'clinic-startup';
     await waitForClinic(next);
+    evidence.phase = 'core-api-startup';
     api = startApi();
     const { receive, call } = relay(api);
     assert.deepEqual(await receive(), { ready: true });
+    evidence.phase = 'chromium-launch';
     browser = await chromium.launch();
     const page = await browser.newPage({
       timezoneId: 'UTC',
       viewport: { width: 412, height: 915 },
     });
     page.setDefaultTimeout(15_000);
-    let relayFailed = false;
+    evidence.phase = 'browser-cases';
     await page.route(clinicNativeOrigin + '/v1/**', async (route) => {
       const request = route.request();
       try {
@@ -224,6 +235,7 @@ export async function runClinicNativeBrowser({ root, startApi, stopAuth, expireS
             payload: request.postData() ?? undefined,
           },
         });
+        evidence.lastHttpStatus = result.status;
         // Browser transport only. All status codes and bodies come from the installed Core API.
         await route.fulfill({
           status: result.status,
@@ -236,15 +248,17 @@ export async function runClinicNativeBrowser({ root, startApi, stopAuth, expireS
           body: result.body,
         });
       } catch {
-        relayFailed = true;
+        evidence.transportFailed = true;
         await route.abort('failed');
       }
     });
-    const result = await browserSteps(page, call, stopAuth, expireSession);
-    assert.equal(relayFailed, false, 'The browser transport failed');
+    const result = await browserSteps(page, call, stopAuth, expireSession, evidence);
+    assert.equal(evidence.transportFailed, undefined, 'The browser transport failed');
+    evidence.phase = 'shutdown';
     const apiExit = once(api, 'exit');
     api.stdin.end();
     assert.deepEqual(await apiExit, [0, null]);
+    evidence.phase = 'completed';
     return { ...result, apiExit: 0 };
   } finally {
     try {
