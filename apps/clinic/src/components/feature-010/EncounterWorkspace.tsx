@@ -481,6 +481,22 @@ export default function EncounterWorkspace() {
                 <section aria-label={common.encounterContext} style={cardStyle}>
                   <h2>{copy.facts}</h2>
                   <Row label={copy.patient} value={encounter.patientId} code />
+                  {!completed && (
+                    <p>
+                      <a
+                        href={`/prescriptions?encounterId=${encodeURIComponent(encounter.id)}&lang=${locale}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          minHeight: minimumTargetSize,
+                        }}
+                      >
+                        {locale === 'ar-EG'
+                          ? 'إعداد وصفة غير موقعة'
+                          : 'Prepare unsigned prescription'}
+                      </a>
+                    </p>
+                  )}
                   <a
                     href={`/patients/${encounter.patientId}/summary?encounterId=${encounter.id}`}
                     style={{

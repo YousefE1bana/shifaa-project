@@ -62,7 +62,21 @@ async function fixtures(clinical = false) {
       password,
     });
   }
-  if (clinical) for (const person of persons) await enrollTotp(person);
+  if (clinical) {
+    if (process.env.F012_US1_CLINIC_NATIVE === '1') {
+      for (const person of persons.slice(0, 2)) await enrollTotp(person);
+      const isolated = persons[3];
+      const unverified = await requireAuthJson(
+        '/factors',
+        'POST',
+        { factor_type: 'totp' },
+        isolated.token,
+      );
+      isolated.factor = unverified.id;
+    } else {
+      for (const person of persons) await enrollTotp(person);
+    }
+  }
   writeFileSync(fixturePath, JSON.stringify(persons), { flag: 'wx', mode: 0o600 });
   console.log(
     JSON.stringify(persons.map(({ subject, session, person }) => ({ subject, session, person }))),
@@ -139,7 +153,7 @@ async function enrollTotp(person) {
     claims.amr.some(({ method, timestamp }) => method === 'totp' && Number.isInteger(timestamp)),
   );
   person.factor = factor.id;
-  if (process.env.F012_RECOVERY_MAIL === 'true') {
+  if (process.env.F012_RECOVERY_MAIL === 'true' || process.env.F012_US1_CLINIC_NATIVE === '1') {
     person.factorSecret = factor.totp.secret;
     person.refreshToken = verified.refresh_token;
   }

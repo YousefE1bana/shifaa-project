@@ -120,6 +120,12 @@ importers:
       '@shifaa/api-client':
         specifier: workspace:*
         version: link:../../packages/api-client
+      '@shifaa/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@shifaa/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@shifaa/design-system':
         specifier: workspace:*
         version: link:../../packages/design-system

@@ -168,6 +168,7 @@ export async function buildApp(
           jwksUrl: config.supabaseJwksUrl!,
           issuer: config.supabaseJwtIssuer!,
           audience: config.supabaseJwtAudience,
+          totpFactors: config.f012Us1Synthetic?.totpFactors ?? new Map(),
         })
       : new LocalAuthIssuer();
   const uploads =

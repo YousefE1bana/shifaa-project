@@ -64,6 +64,21 @@ begins with T028 after the continuation decision.
 · [T026 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t026.json)
 · [T027 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t027.json)
 
+## F012 US1 Batch 3 update, 2026-12-10
+
+T028 delivers the bilingual Clinic workspace for unsigned prescribing. The
+installed browser passed ten native Auth and authorization cases and verified
+one saved revision after all denied attempts. T029 passed 91 Clinic tests and
+18 Chromium cases with intercepted responses across Arabic RTL, English LTR,
+and four viewport sizes. The evidence index retains twelve screenshot hashes.
+The independent US1 engineering checkpoint remains with T030. Independent
+specialist assurance stays open under #658. Clinical and production readiness
+remain `NOT_APPROVED`.
+
+[Batch 3 PR #687](https://github.com/YousefE1bana/shifaa-project/pull/687)
+· [T028 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t028.json)
+· [T029 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t029.json)
+
 [F012 task ledger](../../specs/012-prescription-safety-governed-overrides/tasks.md)
 · [Current GitHub PRs](https://github.com/YousefE1bana/shifaa-project/pulls)
 · [Authority map](SHIFAA-Current-Authority-Map-v1.md)

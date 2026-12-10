@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-10",
+  "startingMain": "115b0a3710059bf56d9b01822dc9a6a126e0b0e4",
+  "pullRequest": 687,
+  "scope": "Admitted disposable synthetic engineering",
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "task": "T029",
+  "issue": 540,
+  "status": "CLINIC_UI_VERIFICATION_PASSED",
+  "prerequisites": ["T028"],
+  "focusedVerification": {
+    "testedSource": "49b0ef007ceba136293ec2aa5bcfc91972f9db7a",
+    "commands": [
+      {
+        "failed": 0,
+        "exit": 0,
+        "skipped": 0,
+        "command": "corepack pnpm --filter @shifaa/clinic test",
+        "executed": 91,
+        "passed": 91
+      },
+      {
+        "command": "corepack pnpm --filter @shifaa/clinic typecheck",
+        "exit": 0
+      },
+      {
+        "command": "node tools/generate-feature-012-client.mjs --check",
+        "exit": 0
+      },
+      {
+        "command": "node tools/generate-feature-012-contract.mjs --check",
+        "exit": 0
+      }
+    ]
+  },
+  "browserVerification": {
+    "testedSource": "7f67fabd776c6e45d1b903dca9a08413f7033290",
+    "command": [
+      "node",
+      "node_modules/playwright/cli.js",
+      "test",
+      "--config",
+      "tools/feature-012-prescribing-playwright.config.ts"
+    ],
+    "profile": "Chromium with intercepted Auth and F012 responses",
+    "cases": {
+      "executed": 18,
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0
+    },
+    "exit": 0,
+    "locales": ["ar-EG", "en-EG"],
+    "viewports": ["360x800", "412x915", "768x1024", "1440x900"],
+    "observations": [
+      "Prepare, check, correct, and recovery",
+      "Keyboard and focus",
+      "Shared dark styling and 200% text scaling",
+      "Conflict, stale evidence, loss of connectivity, required producer outage, and unknown mutation outcome",
+      "Original-key and same-account recovery"
+    ],
+    "report": {
+      "path": "browser.json",
+      "sha256": "a5b3f7fd56c6cc57fd544beb8722809ed163dc81b0449102ffb2971f50f9e2cd",
+      "bytes": 21966
+    },
+    "screenshots": [
+      {
+        "file": "screenshots/feature-012-prescribing-ar-4aed6-eck-and-correct-at-768×1024/saved-dark.png",
+        "sha256": "982426bc1b173b00e0653b2d3b5eba27bd1a437abfee04ddaadb369a0cf568fe",
+        "bytes": 100988
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-ar-587a4-til-a-current-check-returns/stale.png",
+        "sha256": "5c3b8c9fd04767cd9c549cdf0177d4f77a43fe49a33672a498d99ad3a27d937a",
+        "bytes": 116986
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-ar-64bf6-heck-and-correct-at-360×800/saved-dark.png",
+        "sha256": "92441f57504d4309d85f6f78c36a918142bfead84bf6634dd190b4e8301ffbd4",
+        "bytes": 104430
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-ar-6b9a4-entication-and-revalidation/uncertain.png",
+        "sha256": "5ce8b308a9c4c794a34b7cebfae73e12e109f88e6f16e50ae48e6ad78f9ed0f1",
+        "bytes": 121800
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-ar-934e4-eck-and-correct-at-1440×900/saved-dark.png",
+        "sha256": "7d079f1add7da5db11a09d808dc261a665a30341a31b1abd659349caee45f58f",
+        "bytes": 108560
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-ar-c61e9-heck-and-correct-at-412×915/saved-dark.png",
+        "sha256": "10cb3a9ca5ecbe1fa40669c6765110b2601c12f311e2821a83a4da2494799c11",
+        "bytes": 103718
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-en-060d7-til-a-current-check-returns/stale.png",
+        "sha256": "431b41decf5495e73aad553ffb5d70f0cfbd525f9c64f2c4833923cbd8ba93cc",
+        "bytes": 201489
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-en-6727d-eck-and-correct-at-1440×900/saved-dark.png",
+        "sha256": "7d49ec7188c1e02df2dafcc280d62cf251953163d5f3c2b7e3c3ea79623b6d64",
+        "bytes": 188280
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-en-a4708-heck-and-correct-at-360×800/saved-dark.png",
+        "sha256": "741f005ccd49aa9ae301bdb1ef952b07c5095601922d27350f68cd9d80c89b72",
+        "bytes": 186286
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-en-d081b-eck-and-correct-at-768×1024/saved-dark.png",
+        "sha256": "f9faeacee9ad9a6ffa35a7a44212fc2be16661e2409ccb058724ffe83fab51ff",
+        "bytes": 177818
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-en-d1a21-entication-and-revalidation/uncertain.png",
+        "sha256": "10f448655f0cb772497cf49b1ad80bed420490ce17c92388cb222734afd24ea9",
+        "bytes": 213802
+      },
+      {
+        "file": "screenshots/feature-012-prescribing-en-fc158-heck-and-correct-at-412×915/saved-dark.png",
+        "sha256": "e0fc33775213acfe16ae46d3a16df03a30b0cee448d03d83a47a53b7a5b0ac26",
+        "bytes": 188446
+      }
+    ]
+  },
+  "installedNativeVerification": "t028.json",
+  "evidenceCustody": {
+    "custodian": "Amira Saad",
+    "location": "artifacts/feature-012/us1-clinic",
+    "verification": "Re-read preserved original bytes and matched the browser report and twelve screenshot SHA-256 hashes to the retained index"
+  },
+  "exclusions": [
+    "Human bilingual acceptance",
+    "Native assistive technology and physical-device acceptance",
+    "T030 integrated US1 checkpoint"
+  ]
+}

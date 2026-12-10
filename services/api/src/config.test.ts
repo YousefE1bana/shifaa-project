@@ -146,3 +146,48 @@ describe('SEC-002 production cryptographic key policy', () => {
     expect(Buffer.from(synthetic.preauthHmacKey)).toEqual(Buffer.alloc(32, 2));
   });
 });
+
+describe('F012 synthetic native TOTP selection', () => {
+  const subject = 'f0120000-0000-4000-8000-000000000001';
+  const factor = 'f0120000-0000-4000-8000-000000000002';
+  const binding = subject + ':' + factor;
+  const admitted = {
+    NODE_ENV: 'test',
+    SHIFAA_SYNTHETIC_MODE: 'true',
+    AUTH_ADAPTER: 'supabase',
+    REPOSITORY_ADAPTER: 'postgres',
+    SUPABASE_URL: 'https://synthetic-auth.example',
+    SUPABASE_ANON_KEY: 'synthetic-key-placeholder',
+    SUPABASE_SERVICE_ROLE_KEY: 'synthetic-service-key-placeholder',
+    SUPABASE_JWKS_URL: 'https://synthetic-auth.example/auth/v1/.well-known/jwks.json',
+    SUPABASE_JWT_ISSUER: 'https://synthetic-auth.example/auth/v1',
+    F012_US1_SYNTHETIC_ENABLED: 'true',
+    F012_WRITER_DEPLOYMENT_ID: 'f0120000-0000-4000-8000-000000000003',
+    F012_WRITER_ADMISSION_EPOCH: 'f0120000-0000-4000-8000-000000000005',
+    F012_US1_AUTH_INSTANCE_ID: 'f0120000-0000-4000-8000-000000000004',
+    F012_US1_PAYLOAD_KEY: Buffer.alloc(32, 10).toString('base64'),
+  };
+
+  it('selects a factor only with an explicit binding in the admitted profile', () => {
+    expect(loadConfig(admitted).f012Us1Synthetic?.totpFactors.size).toBe(0);
+    expect(
+      loadConfig({ ...admitted, F012_US1_TOTP_FACTOR_BINDINGS: binding }).f012Us1Synthetic
+        ?.totpFactors,
+    ).toEqual(new Map([[subject, factor]]));
+  });
+
+  it('rejects bindings with the synthetic profile disabled', () => {
+    expect(() => loadConfig({ NODE_ENV: 'test', F012_US1_TOTP_FACTOR_BINDINGS: binding })).toThrow(
+      /bindings require the F012 synthetic profile/,
+    );
+  });
+
+  it.each(['not-a-binding', binding + ',' + binding])(
+    'rejects malformed or duplicate factor selection',
+    (input) => {
+      expect(() => loadConfig({ ...admitted, F012_US1_TOTP_FACTOR_BINDINGS: input })).toThrow(
+        /Invalid or duplicate F012 native TOTP binding/,
+      );
+    },
+  );
+});

@@ -38,7 +38,11 @@ export interface ApiConfig {
   supabaseJwtAudience: string;
   auditExportServiceCredential?: string;
   healthProbeServiceCredential?: string;
-  f012Us1Synthetic?: { instanceId: string; payloadKey: Uint8Array };
+  f012Us1Synthetic?: {
+    instanceId: string;
+    payloadKey: Uint8Array;
+    totpFactors: ReadonlyMap<string, string>;
+  };
   f012WriterAdmission?: { deploymentId: string; admissionEpoch: string };
 }
 
@@ -123,7 +127,13 @@ function f012Us1Synthetic(
   environment: RuntimeEnvironment,
   existingKeys: ReadonlyArray<readonly [string, Uint8Array]>,
 ) {
-  if (!readBoolean(env['F012_US1_SYNTHETIC_ENABLED'], false)) return {};
+  const factorBindings = env['F012_US1_TOTP_FACTOR_BINDINGS'];
+  if (!readBoolean(env['F012_US1_SYNTHETIC_ENABLED'], false)) {
+    if (factorBindings !== undefined) {
+      throw new ConfigurationError('Native TOTP bindings require the F012 synthetic profile.');
+    }
+    return {};
+  }
   const instanceId = env['F012_US1_AUTH_INSTANCE_ID'];
   if (
     environment === 'production' ||
@@ -142,7 +152,25 @@ function f012Us1Synthetic(
   const keyName = 'F012_US1_PAYLOAD_KEY';
   const payloadKey = readKey(keyName, env[keyName]);
   assertDistinctKeys([...existingKeys, [keyName, payloadKey]]);
-  return { f012Us1Synthetic: { instanceId, payloadKey } };
+  const totpFactors = new Map<string, string>();
+  if (factorBindings !== undefined) {
+    const pair =
+      /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
+    const bindings = factorBindings.split(',');
+    if (bindings.length > 32) {
+      throw new ConfigurationError('Too many F012 native TOTP bindings.');
+    }
+    for (const binding of bindings) {
+      const parsed = pair.exec(binding);
+      const subject = parsed?.[1];
+      const factor = parsed?.[2];
+      if (!subject || !factor || totpFactors.has(subject)) {
+        throw new ConfigurationError('Invalid or duplicate F012 native TOTP binding.');
+      }
+      totpFactors.set(subject, factor);
+    }
+  }
+  return { f012Us1Synthetic: { instanceId, payloadKey, totpFactors } };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
