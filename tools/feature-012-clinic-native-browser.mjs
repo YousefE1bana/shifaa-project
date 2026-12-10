@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { createServer, request as requestHttp } from 'node:http';
+import { createServer as createPortProbe } from 'node:net';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,13 +11,14 @@ import { expect } from 'playwright/test';
 import { prescribingCopy } from '../apps/clinic/src/app/prescriptions/prescribing-copy.ts';
 
 export const clinicNativeOrigin = 'http://127.0.0.1:18129';
+const nextOrigin = 'http://127.0.0.1:18130';
 const encounter = 'f0110000-0000-4000-8400-000000000001';
 
 async function waitForClinic(next) {
   for (let count = 0; count < 120; count++) {
     assert.equal(next.exitCode, null, 'The owned Clinic server exited during startup');
     try {
-      const response = await fetch(clinicNativeOrigin + '/prescriptions', {
+      const response = await fetch(nextOrigin + '/prescriptions', {
         signal: AbortSignal.timeout(3000),
       });
       if (response.ok) return;
@@ -28,9 +30,9 @@ async function waitForClinic(next) {
   assert.fail('The loopback Clinic did not become ready');
 }
 
-async function requireFreePort() {
-  const server = createServer();
-  server.listen(18129, '127.0.0.1', { exclusive: true });
+async function requireFreePort(port) {
+  const server = createPortProbe();
+  server.listen(port, '127.0.0.1', { exclusive: true });
   await once(server, 'listening');
   server.close();
   await once(server, 'close');
@@ -69,6 +71,58 @@ function relay(child) {
     return current;
   }
   return { receive, call };
+}
+
+async function openBrowserGateway(call, evidence) {
+  function unavailable(response) {
+    if (response.headersSent) response.destroy();
+    else response.writeHead(502).end();
+  }
+
+  const server = createServer(async (request, response) => {
+    if (!request.url.startsWith('/v1/')) {
+      const upstream = requestHttp(
+        {
+          hostname: '127.0.0.1',
+          port: 18130,
+          path: request.url,
+          method: request.method,
+          headers: request.headers,
+        },
+        (result) => {
+          response.writeHead(result.statusCode, result.headers);
+          result.pipe(response);
+        },
+      );
+      upstream.on('error', () => unavailable(response));
+      request.pipe(upstream);
+      return;
+    }
+
+    try {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const result = await call({
+        op: 'api',
+        request: {
+          method: request.method,
+          url: new URL(request.url, clinicNativeOrigin).pathname,
+          headers: request.headers,
+          payload: chunks.length ? Buffer.concat(chunks).toString('utf8') : undefined,
+        },
+      });
+      evidence.lastHttpStatus = result.status;
+      response.writeHead(result.status, result.headers).end(result.body);
+    } catch (error) {
+      evidence.transportFailed = true;
+      const proof = /^Core API observation: ([a-z-]+)$/.exec(error?.message);
+      if (proof) evidence.transportProof = proof[1];
+      unavailable(response);
+    }
+  });
+  server.listen(18129, '127.0.0.1', { exclusive: true });
+  await once(server, 'listening');
+  return server;
 }
 
 async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
@@ -179,7 +233,8 @@ export async function runClinicNativeBrowser({
   evidence,
 }) {
   evidence.phase = 'loopback-port-admission';
-  await requireFreePort();
+  await requireFreePort(18129);
+  await requireFreePort(18130);
   const clinic = resolve(root, 'apps/clinic');
   const nextEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
@@ -195,7 +250,7 @@ export async function runClinicNativeBrowser({
       '--hostname',
       '127.0.0.1',
       '--port',
-      '18129',
+      '18130',
     ],
     {
       cwd: clinic,
@@ -210,6 +265,7 @@ export async function runClinicNativeBrowser({
   );
   let api;
   let browser;
+  let gateway;
   try {
     evidence.phase = 'clinic-startup';
     await waitForClinic(next);
@@ -217,6 +273,8 @@ export async function runClinicNativeBrowser({
     api = startApi();
     const { receive, call } = relay(api);
     assert.deepEqual(await receive(), { ready: true });
+    evidence.phase = 'browser-gateway-startup';
+    gateway = await openBrowserGateway(call, evidence);
     evidence.phase = 'chromium-launch';
     browser = await chromium.launch();
     const page = await browser.newPage({
@@ -226,40 +284,6 @@ export async function runClinicNativeBrowser({
     });
     page.setDefaultTimeout(15_000);
     evidence.phase = 'browser-cases';
-    await page.route(clinicNativeOrigin + '/v1/**', async (route) => {
-      const request = route.request();
-      let phase = 'core-api';
-      try {
-        const result = await call({
-          op: 'api',
-          request: {
-            method: request.method(),
-            url: new URL(request.url()).pathname,
-            headers: await request.allHeaders(),
-            payload: request.postData() ?? undefined,
-          },
-        });
-        evidence.lastHttpStatus = result.status;
-        phase = 'chromium-response';
-        // Browser transport only. All status codes and bodies come from the installed Core API.
-        await route.fulfill({
-          status: result.status,
-          headers: Object.fromEntries(
-            Object.entries(result.headers).map(([key, value]) => [
-              key,
-              [].concat(value).join('\n'),
-            ]),
-          ),
-          body: result.body,
-        });
-      } catch (error) {
-        evidence.transportFailed = true;
-        evidence.transportPhase = phase;
-        const proof = /^Core API observation: ([a-z-]+)$/.exec(error?.message);
-        if (proof) evidence.transportProof = proof[1];
-        await route.abort('failed');
-      }
-    });
     const result = await browserSteps(page, call, stopAuth, expireSession, evidence);
     assert.equal(evidence.transportFailed, undefined, 'The browser transport failed');
     evidence.phase = 'shutdown';
@@ -272,6 +296,10 @@ export async function runClinicNativeBrowser({
     try {
       if (browser) await browser.close();
     } finally {
+      if (gateway) {
+        gateway.close();
+        gateway.closeAllConnections();
+      }
       if (api?.exitCode === null) api.stdin.end();
       if (next.exitCode === null) next.kill();
     }
