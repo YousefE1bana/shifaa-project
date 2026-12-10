@@ -326,14 +326,17 @@ function startAuth(
   });
 }
 
-function startRecoveryGateway(anonToken) {
+function startRecoveryGateway(anonToken, clinicNative) {
   // Auth route from the pinned Supabase CLI's Kong declaration. The other
   // CLI services and its dashboard are outside this disposable focus.
+  const outageBound = clinicNative
+    ? '    connect_timeout: 1000\n    read_timeout: 10000\n    write_timeout: 10000\n    retries: 0\n'
+    : '';
   const route = `_format_version: "1.1"
 services:
   - name: auth-v1
     url: http://auth:9999/
-    routes:
+${outageBound}    routes:
       - name: auth-v1-all
         strip_path: true
         paths:
@@ -6954,7 +6957,9 @@ async function runNativeAdmission({
     Boolean(mail),
   );
   if (readSessionPolicy) observeNativePolicy(auth);
-  const gateway = useRecoveryGateway ? startRecoveryGateway(recoveryAnonKey) : undefined;
+  const gateway = useRecoveryGateway
+    ? startRecoveryGateway(recoveryAnonKey, clinicNative)
+    : undefined;
   const probe = create('probe', receipt.images.probe, {
     env: {
       F012_PROBE_PASSWORD: apiPassword,
