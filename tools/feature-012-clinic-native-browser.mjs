@@ -124,6 +124,31 @@ async function openBrowserGateway(call, evidence) {
       unavailable(response);
     }
   });
+  server.on('upgrade', (request, socket, pending) => {
+    if (!/^\/_next\/hmr(?:\?|$)/.test(request.url)) {
+      socket.destroy();
+      return;
+    }
+    // Next development hydration also uses the same-origin framework WebSocket.
+    const upstream = requestHttp(nextOrigin + request.url, { headers: request.headers });
+    upstream.on('upgrade', (response, nextSocket, nextPending) => {
+      const headers = [];
+      for (let index = 0; index < response.rawHeaders.length; index += 2) {
+        headers.push(response.rawHeaders[index] + ': ' + response.rawHeaders[index + 1]);
+      }
+      socket.write('HTTP/1.1 101 Switching Protocols\r\n' + headers.join('\r\n') + '\r\n\r\n');
+      socket.write(nextPending);
+      nextSocket.write(pending);
+      socket.on('close', () => nextSocket.destroy());
+      nextSocket.on('close', () => socket.destroy());
+      socket.on('error', () => nextSocket.destroy());
+      nextSocket.on('error', () => socket.destroy());
+      socket.pipe(nextSocket).pipe(socket);
+    });
+    upstream.on('response', () => socket.destroy());
+    upstream.on('error', () => socket.destroy());
+    upstream.end();
+  });
   server.listen(18129, '127.0.0.1', { exclusive: true });
   await once(server, 'listening');
   return server;
