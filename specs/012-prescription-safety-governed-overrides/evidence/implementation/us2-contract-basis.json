@@ -5,7 +5,82 @@
   "startingMain": "3f53ff6ef8386ed25595f8941d67d14fecc05fba",
   "scope": "T031 to T033, F012 US2 normal pharmacist review",
   "assessment": "not_fully_checked",
-  "status": "CONTRACT_BASIS_RECORDED_NOT_IMPLEMENTED",
+  "status": "AUTHORITY_VERIFIED_IMPLEMENTATION_AUTHORIZED",
+  "authorityVerification": {
+    "recordedAt": "2026-12-11",
+    "verifiedMain": "3f53ff6ef8386ed25595f8941d67d14fecc05fba",
+    "branch": "codex/issue-541-t031-us2-review",
+    "startingCommit": "2d8e79f7e00864b85c03c0c10f3343a35efa7c96",
+    "priorRecord": {
+      "status": "CONTRACT_BASIS_RECORDED_NOT_IMPLEMENTED",
+      "sha256": "0e29aee88d58f67e3c5a674f5a5a7e96e13fd3984e5c88eb7e37a55148f3c1ef",
+      "interpretation": "The sources, resolvedDecisions, openQuestions and nextActions below preserve the initial readback. Apply the verified authority and conflicts in this amendment before using those entries."
+    },
+    "activeSpecification": {
+      "path": "spec.md",
+      "revision": "0.4.0-spec-approval-candidate",
+      "approval": "readiness/specification-approval-2026-10-23.md",
+      "integratedCommit": "d62ec5d15d831552065da256ab7041e7f227964f",
+      "sha256": "f4d2e7f1113467f5997e27809394c7f03a191dba276bfc895e0398a1bb8fa15a"
+    },
+    "activeDataModel": {
+      "path": "data-model.md",
+      "integratedCommit": "d62ec5d15d831552065da256ab7041e7f227964f",
+      "sha256": "c701cc178447cc683f73dedef2f77591e476c40c7f4367822c1ac63098fc7b14",
+      "approval": "readiness/plan-approval-2026-11-12.md",
+      "integration": "readiness/post-merge-plan-approval-2026-11-12.md",
+      "qualifiedBy": {
+        "path": "contract-amendment/plan-closure-consolidated-v0.2.0.md",
+        "sha256": "85d2f5ba8c9c640b500a2aaded34f0fb895610eb6c5f4c73da53094ce766be3e"
+      }
+    },
+    "approvedOpenApi": {
+      "path": "contracts/openapi.yaml",
+      "revision": "0.7.0-final-product-reconciliation",
+      "sha256": "c135c26a4e897a86d6d37ea756e46904a83c5fcc55387003ceeb71c97635fb9d",
+      "operations": {
+        "acknowledgeWarning": "POST /v1/detected-issues/{issueId}/acknowledgements",
+        "requestContraindicatedOverride": "POST /v1/detected-issues/{issueId}/override-requests",
+        "decideOverride": "POST /v1/override-requests/{overrideId}/decisions",
+        "getOverrideReviewCases": "GET /v1/override-review-cases",
+        "transitionOverrideReviewAssignment": "POST /v1/override-requests/{overrideId}/assignment-transitions"
+      }
+    },
+    "roadmap": {
+      "path": "docs/governance/SHIFAA-Remaining-Specs-Roadmap.md",
+      "scope": "F012 owns prescription safety and governed overrides. FR-SAFE-004, FR-SAFE-005 and FR-SAFE-006 are within its closure scope. FR-SAFE-009 and FR-SAFE-010 remain prerequisites. Dispensing and final substitution remain outside F012.",
+      "reviewerSuccessor": "F012-REVIEWER-CONTRACT/0.1.0",
+      "reviewerIntegrationCommit": "e7e606532c97568fa17d1e98c4160b84390db9d5",
+      "graduationRestoration": "decisions/f012-graduation-scope-restoration-2026-12-07.md"
+    },
+    "findings": {
+      "separateClocks": "Under consolidated §§4–5, the whole-second five-minute native TOTP freshness ceiling is inclusive. The nonrenewable assignment ends at the earliest of claim plus five minutes, request expiry, designation end, or applicable authority invalidation. Equality at the assignment or request deadline is expired.",
+      "migration": "Current tasks.md T032 and Issue #543 already name supabase/migrations/20261112001205_f012_review.sql. The referenced harness pattern is for sealed predecessor migrations. The active F012 additive chain has separate explicit path and hash bindings. Five relations are assigned to T032.",
+      "currentRoutes": "The existing F012 route registration serves the three unsigned prescribing operations. Runtime patterns can be reused where compatible, with methods and paths taken from the approved OpenAPI.",
+      "t030": "PR #696 is merged and the integrated task ledger and t030.json record acceptance. Issue #541 still shows OPEN. No T030 source or evidence was edited."
+    },
+    "blockingDecisions": [
+      {
+        "topic": "Override request expiry",
+        "approved": "P1 in readiness/product-p1-p2-p3-approval-2026-10-23.md and consolidated v0.2.0 §5 require an explicit immutable expiry no later than creation plus thirty minutes, bounded by earlier applicable expiry. NormalOverrideRequest requires expiresAt.",
+        "mandate": "The requested exact creation plus thirty minutes would exclude shorter contract-valid values and could override an earlier applicable bound.",
+        "requiredDisposition": "Use the approved P1 bound or provide the approved successor for expiry and the corresponding wire contract."
+      },
+      {
+        "topic": "Task boundaries and acceptance",
+        "approved": "T031 authors tests, T032 implements schema, and T033 implements pure policy after T032. T034 owns case-bound S4 authorization, T035 owns atomic review services, and T036 owns five review route branches including acknowledgeWarning.",
+        "mandate": "Implementing the policy during T031 and requiring four installed routes by T033 crosses the approved task order and the T034 authorization dependency.",
+        "requiredDisposition": "Preserve T031–T033 with route cases deferred to the owning tasks, or authorize a T031–T036 scope with the existing dependency order and all five approved review operations."
+      }
+    ],
+    "scopeDecision": {
+      "source": "Product Owner instruction in the assignment conversation after the authority readback",
+      "expiry": "Preserve P1 and the required explicit immutable expiresAt. The thirty-minute ceiling and any earlier applicable bound both apply. Native TOTP freshness and assignment expiry are separate.",
+      "authorized": "T031 test authoring, T032 review schema and forced RLS, T033 pure review policy in ledger dependency order.",
+      "deferred": "T034 case-bound authorization, T035 atomic operations including acknowledgeWarning, and T036 route registration and installed route testing. Preserve all five operation mappings for those tasks."
+    },
+    "execution": "Authority verification and primary reconciliation completed. The recorded scope decision resolves both blockers. Scope remains synthetic engineering, with independent assurance #658 open, assessment not_fully_checked and clinical and production readiness NOT_APPROVED."
+  },
   "sources": [
     {
       "path": "specs/012-prescription-safety-governed-overrides/spec.md",
