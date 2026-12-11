@@ -271,6 +271,18 @@ describe('current independence, CAS and reliance', () => {
     ).toEqual({ kind: 'unavailable' });
   });
 
+  it('permits claim only when there is no valid holder and currentness is known', () => {
+    expect(evaluateAssignmentTransition({ ...live, holder }, binding, 'claim')).toEqual({
+      kind: 'denied',
+    });
+    expect(
+      evaluateAssignmentTransition({ ...live, holder: { status: 'invalid' } }, binding, 'claim'),
+    ).toMatchObject({ kind: 'allowed', action: 'claim' });
+    expect(
+      evaluateAssignmentTransition({ ...live, holder: { status: 'unknown' } }, binding, 'claim'),
+    ).toEqual({ kind: 'unavailable' });
+  });
+
   it.each(['heartbeat', 'renew', 'replay'] as const)(
     'rejects the %s assignment action',
     (action) => {
