@@ -1,0 +1,226 @@
+\set ON_ERROR_STOP on
+
+CREATE FUNCTION pg_temp.t032_check(label text, ok boolean) RETURNS text LANGUAGE sql AS $$
+  SELECT 'T032|' || label || '|' || CASE WHEN ok IS TRUE THEN 'pass' ELSE 'fail' END;
+$$;
+
+CREATE FUNCTION pg_temp.t032_expect(statement text, expected text) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE statement;
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RETURN false;
+EXCEPTION WHEN OTHERS THEN
+  RETURN SQLSTATE = expected;
+END;
+$$;
+
+SELECT gen_random_uuid() AS prescriber, gen_random_uuid() AS prescriber_account,
+       gen_random_uuid() AS reviewer, gen_random_uuid() AS reviewer_account,
+       gen_random_uuid() AS patient, gen_random_uuid() AS facility, gen_random_uuid() AS encounter,
+       gen_random_uuid() AS prescription, gen_random_uuid() AS revision, gen_random_uuid() AS item,
+       gen_random_uuid() AS roster, gen_random_uuid() AS designation,
+       gen_random_uuid() AS normal_request, gen_random_uuid() AS race_request,
+       gen_random_uuid() AS race_lane
+\gset f_
+
+SELECT deployment_id AS deployment, admission_epoch AS epoch FROM platform.f012_source_admission
+\gset f_
+
+CREATE TEMP VIEW t032_payload AS
+SELECT 'F012_PAYLOAD_AES_256_GCM_V1' AS contract, 'synthetic-t032' AS key_ref,
+       decode(repeat('aa',12),'hex') AS nonce, decode('bb','hex') AS ciphertext,
+       decode(repeat('cc',16),'hex') AS auth_tag;
+
+BEGIN;
+INSERT INTO clinical.safety_source_generations
+VALUES (:'f_deployment', :'f_epoch', 'f012_reviewer_roster', 'deployment', '1', 1, NULL);
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch');
+INSERT INTO identity.people(id, user_id, display_name, profile_status) VALUES
+  (:'f_prescriber', :'f_prescriber_account', 'T032 synthetic prescriber', 'active'),
+  (:'f_reviewer', :'f_reviewer_account', 'T032 synthetic reviewer', 'active'),
+  (:'f_patient', gen_random_uuid(), 'T032 synthetic patient', 'active');
+INSERT INTO identity.patients(person_id, medical_record_number, record_status)
+VALUES (:'f_patient', 'SYNTHETIC-T032', 'active');
+INSERT INTO identity.facilities(id, facility_type, name_ar, name_en, facility_status,
+  governorate_code, city, district, address_line, created_by_person_id)
+VALUES (:'f_facility', 'clinic', 'عيادة اختبار', 'T032 synthetic clinic', 'active',
+  'C', 'Cairo', 'Test', 'Synthetic location', :'f_prescriber');
+INSERT INTO clinical.encounters(id, patient_person_id, facility_id, responsible_clinician_id, encounter_type)
+VALUES (:'f_encounter', :'f_patient', :'f_facility', :'f_prescriber', 'consultation');
+INSERT INTO clinical.prescriptions(id, patient_id, facility_id, encounter_id, prescriber_user_id,
+  prescriber_person_id, substitution_allowed, expires_at, current_revision_id)
+VALUES (:'f_prescription', :'f_patient', :'f_facility', :'f_encounter', :'f_prescriber_account',
+  :'f_prescriber', false, clock_timestamp() + interval '1 day', :'f_revision');
+INSERT INTO clinical.prescription_revisions(id, prescription_id, prescription_version, actor_user_id,
+  actor_person_id, content_digest, payload_contract_id, payload_key_ref, payload_nonce,
+  payload_ciphertext, payload_auth_tag)
+SELECT :'f_revision', :'f_prescription', 1, :'f_prescriber_account', :'f_prescriber',
+       decode(repeat('01',32),'hex'), contract, key_ref, nonce, ciphertext, auth_tag
+FROM t032_payload;
+INSERT INTO clinical.prescription_items(prescription_revision_id, item_id, fixture_case_id,
+  immutable_input_digest, item_status, payload_contract_id, payload_key_ref, payload_nonce,
+  payload_ciphertext, payload_auth_tag)
+SELECT :'f_revision', :'f_item', 'SYNTHETIC_CASE_0001', decode(repeat('02',32),'hex'),
+       'SYNTHETIC_ITEM_STATUS', contract, key_ref, nonce, ciphertext, auth_tag FROM t032_payload;
+
+WITH snapshots AS (
+  INSERT INTO clinical.f012_evidence_snapshots(patient_id, prescription_revision_id, source_set_digest,
+    captured_at, technical_level, mechanism_context, mechanism_approval_ref, payload_contract_id,
+    payload_key_ref, payload_nonce, payload_ciphertext, payload_auth_tag)
+  SELECT :'f_patient', :'f_revision', decode(repeat(digest,32),'hex'), now(), 'T2',
+         context, 'synthetic-t032-mechanism', contract, key_ref, nonce, ciphertext, auth_tag
+  FROM t032_payload CROSS JOIN (VALUES ('W-M','10'), ('W-NA','11'), ('N','12'), ('N','13'), ('E','14')) fixture(context,digest)
+  RETURNING id, mechanism_context, mechanism_approval_ref, source_set_digest
+), checks AS (
+  INSERT INTO clinical.prescription_safety_checks(prescription_id, prescription_revision_id,
+    evidence_snapshot_id, check_digest, mechanism_context, mechanism_approval_ref, check_outcome, created_by_person_id)
+  SELECT :'f_prescription', :'f_revision', id, source_set_digest, mechanism_context,
+         mechanism_approval_ref, 'mechanism_complete', :'f_prescriber'
+  FROM snapshots RETURNING id, mechanism_context, mechanism_approval_ref, check_digest
+)
+INSERT INTO clinical.detected_issues(prescription_id, prescription_revision_id, item_id, safety_check_id,
+  category, issue_status, source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+SELECT :'f_prescription', :'f_revision', :'f_item', id,
+       CASE WHEN mechanism_context IN ('N','E') THEN 'contraindicated' ELSE 'warning' END,
+       'open', 'synthetic-t032', check_digest, mechanism_context, mechanism_approval_ref FROM checks;
+
+INSERT INTO clinical.f012_reviewer_roster_versions(id, deployment_id, admission_epoch, revision,
+  manifest_digest, approved_by_ref)
+VALUES (:'f_roster', :'f_deployment', :'f_epoch', 1, repeat('a',64), :'f_prescriber');
+INSERT INTO clinical.f012_reviewer_designations(id, roster_version_id, person_id, user_id, facility_id,
+  lane, designation_version, valid_from, valid_until)
+VALUES (:'f_designation', :'f_roster', :'f_reviewer', :'f_reviewer_account', :'f_facility',
+  'pharmacist', 1, clock_timestamp() - interval '1 day', clock_timestamp() + interval '1 day');
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch', 1);
+COMMIT;
+
+SELECT pg_temp.t032_check('forced-rls-' || relname, relrowsecurity AND relforcerowsecurity)
+FROM pg_class WHERE oid IN ('clinical.warning_acknowledgements'::regclass, 'clinical.override_requests'::regclass,
+  'clinical.override_review_lanes'::regclass, 'clinical.override_review_assignments'::regclass,
+  'clinical.override_review_decisions'::regclass) ORDER BY relname;
+SELECT pg_temp.t032_check('non-owner-api',
+  NOT rolsuper AND NOT rolbypassrls AND NOT EXISTS (
+    SELECT FROM pg_class WHERE oid = 'clinical.override_requests'::regclass
+      AND pg_has_role('shifaa_api', relowner, 'MEMBER')
+  )) FROM pg_roles WHERE rolname = 'shifaa_api';
+SELECT pg_temp.t032_check('invoker-only-guard-functions',
+  count(*) = 3 AND bool_and(NOT prosecdef
+    AND NOT has_function_privilege('shifaa_api', oid, 'EXECUTE')
+    AND NOT has_function_privilege('authenticated', oid, 'EXECUTE')
+    AND NOT has_function_privilege('service_role', oid, 'EXECUTE')))
+FROM pg_proc WHERE pronamespace = 'clinical'::regnamespace
+  AND proname IN ('f012_review_insert_guard_v1','f012_review_history_guard_v1','f012_review_commit_guard_v1');
+
+PREPARE t032_ack(text, text, uuid, boolean, text) AS
+INSERT INTO clinical.warning_acknowledgements(issue_id, evidence_digest, actor_user_id, actor_person_id,
+  structured_reason, justification_contract_id, justification_key_ref, justification_nonce, justification_ciphertext, justification_auth_tag, monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag,
+  mechanism_context, acknowledgement_digest)
+SELECT issue.id, issue.evidence_digest, $3, :'f_prescriber', $5, contract, key_ref, nonce, ciphertext, auth_tag,
+       CASE WHEN $4 THEN contract END, CASE WHEN $4 THEN key_ref END, CASE WHEN $4 THEN nonce END,
+       CASE WHEN $4 THEN ciphertext END, CASE WHEN $4 THEN auth_tag END,
+       $2, decode(repeat('15',32),'hex')
+FROM clinical.detected_issues issue CROSS JOIN t032_payload WHERE issue.evidence_digest = decode(repeat($1,32),'hex');
+
+SELECT pg_temp.t032_check('wm-requires-monitoring', pg_temp.t032_expect(
+  format('EXECUTE t032_ack(%L,%L,%L,false,%L)', '10','W-M',:'f_prescriber_account','synthetic'), '23514'));
+SELECT pg_temp.t032_check('reason-required', pg_temp.t032_expect(
+  format('EXECUTE t032_ack(%L,%L,%L,false,%L)', '11','W-NA',:'f_prescriber_account',' '), '23514'));
+SELECT pg_temp.t032_check('warning-category-bound', pg_temp.t032_expect(
+  format('EXECUTE t032_ack(%L,%L,%L,false,%L)', '12','W-NA',:'f_prescriber_account','synthetic'), '23514'));
+SELECT pg_temp.t032_check('warning-actor-bound', pg_temp.t032_expect(
+  format('EXECUTE t032_ack(%L,%L,%L,false,%L)', '11','W-NA',:'f_reviewer_account','synthetic'), '23514'));
+EXECUTE t032_ack('10','W-M',:'f_prescriber_account',true,'synthetic');
+EXECUTE t032_ack('11','W-NA',:'f_prescriber_account',false,'synthetic');
+SELECT pg_temp.t032_check('accepted-warning-envelopes', count(*) = 2) FROM clinical.warning_acknowledgements;
+SELECT pg_temp.t032_check('append-only-warning', pg_temp.t032_expect(
+  'UPDATE clinical.warning_acknowledgements SET structured_reason = ''different''', '23514'));
+
+PREPARE t032_request(uuid, uuid, text, text, interval, uuid) AS
+INSERT INTO clinical.override_requests(id, issue_id, patient_id, facility_id, prescription_id,
+  requester_person_id, pathway, evidence_digest, expires_at, predecessor_request_id,
+  rationale_contract_id, rationale_key_ref, rationale_nonce, rationale_ciphertext, rationale_auth_tag, alternatives_contract_id, alternatives_key_ref, alternatives_nonce, alternatives_ciphertext, alternatives_auth_tag, monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag, created_at)
+SELECT $1, issue.id, $2, :'f_facility', :'f_prescription', :'f_prescriber',
+       $4, issue.evidence_digest, statement_timestamp() + $5, $6,
+       contract, key_ref, nonce, ciphertext, auth_tag,
+       contract, key_ref, nonce, ciphertext, auth_tag,
+       contract, key_ref, nonce, ciphertext, auth_tag, statement_timestamp()
+FROM clinical.detected_issues issue CROSS JOIN t032_payload WHERE issue.evidence_digest = decode(repeat($3,32),'hex');
+
+SELECT pg_temp.t032_check('request-expiry-equality-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','0 seconds'), '23514'));
+SELECT pg_temp.t032_check('request-expiry-over-max-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','30 minutes 1 second'), '23514'));
+SELECT pg_temp.t032_check('wrong-pathway-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','emergency','30 minutes'), '23514'));
+SELECT pg_temp.t032_check('missing-normal-lane-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','30 minutes'), '23514'));
+
+BEGIN;
+EXECUTE t032_request(:'f_normal_request',:'f_patient','12','normal','12 minutes',NULL);
+INSERT INTO clinical.override_review_lanes(request_id,lane) VALUES (:'f_normal_request','pharmacist');
+EXECUTE t032_request(:'f_race_request',:'f_patient','13','normal','30 minutes',NULL);
+INSERT INTO clinical.override_review_lanes(id,request_id,lane) VALUES (:'f_race_lane',:'f_race_request','pharmacist');
+COMMIT;
+
+SELECT pg_temp.t032_check('explicit-shorter-expiry', expires_at = created_at + interval '12 minutes')
+FROM clinical.override_requests WHERE id = :'f_normal_request';
+SELECT pg_temp.t032_check('inclusive-request-creation-ceiling', expires_at = created_at + interval '30 minutes')
+FROM clinical.override_requests WHERE id = :'f_race_request';
+SELECT pg_temp.t032_check('initial-unassigned-revision', count(*) = 2 AND bool_and(
+  assignment_version = 1 AND current_assignment_id IS NULL AND decision_state = 'pending'))
+FROM clinical.override_review_lanes;
+SELECT pg_temp.t032_check('request-expiry-immutable', pg_temp.t032_expect(
+  format('UPDATE clinical.override_requests SET expires_at=expires_at+interval ''1 minute'',version=2 WHERE id=%L', :'f_normal_request'), '23514'));
+SELECT pg_temp.t032_check('one-live-evidence-pathway', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','30 minutes'), '23505'));
+SELECT pg_temp.t032_check('live-predecessor-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,%L)', :'f_patient','13','normal','30 minutes',:'f_normal_request'), '23514'));
+SELECT pg_temp.t032_check('missing-emergency-lanes-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','14','emergency','30 minutes'), '23514'));
+SELECT pg_temp.t032_check('rejection-needs-decision', pg_temp.t032_expect(
+  format('UPDATE clinical.override_requests SET state=''rejected'',version=2 WHERE id=%L', :'f_normal_request'), '23514'));
+SELECT pg_temp.t032_check('stale-request-version-denied', pg_temp.t032_expect(
+  format('UPDATE clinical.override_requests SET state=''invalidated'' WHERE id=%L', :'f_normal_request'), '23514'));
+
+BEGIN;
+UPDATE clinical.override_requests SET state = 'invalidated', version = 2 WHERE id = :'f_normal_request';
+SELECT pg_temp.t032_check('terminal-request-no-reopen', pg_temp.t032_expect(
+  format('UPDATE clinical.override_requests SET state=''live'',version=3 WHERE id=%L', :'f_normal_request'), '23514'));
+COMMIT;
+
+PREPARE t032_claim(uuid, uuid, interval, interval) AS
+INSERT INTO clinical.override_review_assignments(lane_id,assignee_person_id,assignee_user_id,
+  designation_id,designation_version,roster_revision,claimed_at,expires_at)
+VALUES (:'f_race_lane',$1,$2,:'f_designation',1,1,
+        statement_timestamp() - $4,statement_timestamp() + $3);
+SELECT pg_temp.t032_check('seven-minute-lease-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','7 minutes','0 seconds'), '23514'));
+SELECT pg_temp.t032_check('expired-assignment-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','0 seconds','1 minute'), '23514'));
+SELECT pg_temp.t032_check('assignment-account-substitution-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_prescriber_account','3 minutes','0 seconds'), '23514'));
+SELECT pg_temp.t032_check('assignment-owner-independence-denied', pg_temp.t032_expect(
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_prescriber',:'f_prescriber_account','3 minutes','0 seconds'), '23514'));
+SELECT pg_temp.t032_check('assignment-needs-current-pointer', pg_temp.t032_expect(
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','3 minutes','0 seconds'), '23514'));
+
+SET SESSION AUTHORIZATION shifaa_api;
+SELECT pg_temp.t032_check('non-owner-direct-request-denied',
+  pg_temp.t032_expect('SELECT * FROM clinical.override_requests', '42501'));
+SELECT pg_temp.t032_check('non-owner-direct-protected-payload-denied',
+  pg_temp.t032_expect('SELECT justification_ciphertext FROM clinical.warning_acknowledgements', '42501'));
+SELECT pg_temp.t032_check('non-owner-direct-lane-update-denied',
+  pg_temp.t032_expect('UPDATE clinical.override_review_lanes SET assignment_version=2', '42501'));
+RESET SESSION AUTHORIZATION;
+
+-- The grant is confined to this disposable transaction. Prove actual row
+-- filtering even when schema/table privileges are present under a non-owner.
+BEGIN;
+GRANT SELECT ON clinical.override_requests, clinical.warning_acknowledgements TO shifaa_api;
+SET SESSION AUTHORIZATION shifaa_api;
+SELECT pg_temp.t032_check('forced-rls-no-review-metadata', count(*) = 0) FROM clinical.override_requests;
+SELECT pg_temp.t032_check('forced-rls-no-warning-payload', count(*) = 0) FROM clinical.warning_acknowledgements;
+ROLLBACK;
+
+SELECT 'T032_RACE', :'f_race_request', :'f_race_lane', :'f_reviewer', :'f_reviewer_account', :'f_designation';
+SELECT 'T032_COMPLETE';

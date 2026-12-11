@@ -38,6 +38,10 @@ const additions = new Map([
     'cf5c25598ea558c0db2766ad9ad0b1a75a7318312308c5f9865f0f203865f3bb',
   ],
   [
+    `${directory}/20261112001205_f012_review.sql`,
+    '2e253d48ebeac4ff9b73f28b073b07405fabe63ec53d3e6df80ed811430fb336',
+  ],
+  [
     `${directory}/20261112001209_f003_workforce_eligibility.sql`,
     'dc5130a7288e77584d3c049f5be36076ec0456baca27065632ca116980a25cb4',
   ],
