@@ -22,7 +22,8 @@ type Effects = {
   assignments: number;
   decisions: number;
   acknowledgements: number;
-  signatures: number;
+  reviewSignatures: number;
+  prescriptionSignatures: number;
   audit: number;
   outbox: number;
   receipts: number;
@@ -97,7 +98,8 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
     const after = await scenario.effects();
     expect(after.acknowledgements).toBe(before.acknowledgements + 1);
     expect(after.requests).toBe(before.requests);
-    expect(after.signatures).toBe(before.signatures);
+    expect(after.reviewSignatures).toBe(before.reviewSignatures);
+    expect(after.prescriptionSignatures).toBe(before.prescriptionSignatures);
   });
 
   it.each(['rationale', 'alternativesConsidered', 'monitoringPlan', 'expiresAt'])(
@@ -123,7 +125,8 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
     await accept({ actor: 'reviewer', action: 'decide', patch: { decision: 'approve' } }, 200);
     const after = await scenario.effects();
     expect(after.decisions).toBe(before.decisions + 1);
-    expect(after.signatures).toBe(before.signatures);
+    expect(after.reviewSignatures).toBe(before.reviewSignatures + 1);
+    expect(after.prescriptionSignatures).toBe(before.prescriptionSignatures);
   });
 
   it('denies the requester acting through a second account', async () => {
@@ -184,10 +187,15 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
 
   it('records rejection once and denies a late decision', async () => {
     await claim();
+    const before = await scenario.effects();
     await accept({ actor: 'reviewer', action: 'decide', patch: { decision: 'reject' } }, 200);
     expect((await scenario.request()).state).toBe('rejected');
+    const after = await scenario.effects();
+    expect(after.decisions).toBe(before.decisions + 1);
+    expect(after.reviewSignatures).toBe(before.reviewSignatures + 1);
+    // The separate sign operation must also exercise rejection when it is installed.
+    expect(after.prescriptionSignatures).toBe(before.prescriptionSignatures);
     await deny({ actor: 'reviewer', action: 'decide', patch: { decision: 'approve' } }, 409);
-    expect((await scenario.effects()).signatures).toBe(0);
   });
 
   it.each(['requestExpiry', 'assignmentExpiry'] as const)(

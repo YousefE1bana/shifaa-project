@@ -46,11 +46,18 @@ type NormalRequestInput = Readonly<{
   rationale: string;
   alternatives: readonly string[];
   monitoring: string;
-  createdAt: number;
   expiresAt?: number | undefined;
-  earlierBound?: number | undefined;
   evidenceRevision: string;
-  predecessor?: Readonly<{ ref: string; state: RequestState; evidenceRevision: string }>;
+  predecessorRef?: string;
+}>;
+
+type NormalRequestContext = Readonly<{
+  createdAt: number;
+  earlierBound?: number;
+  evidence: ReviewEvidence;
+  history:
+    | Readonly<{ kind: 'first_request' | 'live_request' | 'unavailable' }>
+    | Readonly<{ kind: 'terminal_request'; ref: string; evidenceRevision: string }>;
 }>;
 
 type WarningInput = Readonly<{
@@ -100,12 +107,13 @@ function evidenceRefusal(evidence: ReviewEvidence, expectedRevision: string): Re
 
 export function evaluateNormalRequest(
   input: NormalRequestInput,
-  evidence: ReviewEvidence,
+  context: NormalRequestContext,
 ): Refusal | { kind: 'allowed'; expiresAt: number } {
   if (input.context !== 'N') return { kind: 'denied' };
-  const refusal = evidenceRefusal(evidence, input.evidenceRevision);
+  const refusal = evidenceRefusal(context.evidence, input.evidenceRevision);
   if (refusal) return refusal;
-  const { createdAt, expiresAt, earlierBound, predecessor } = input;
+  const { expiresAt, predecessorRef } = input;
+  const { createdAt, earlierBound, history } = context;
   const deadline = Math.min(createdAt + THIRTY_MINUTES, earlierBound ?? Infinity);
   if (
     expiresAt === undefined ||
@@ -119,9 +127,14 @@ export function evaluateNormalRequest(
   )
     return { kind: 'invalid_input' };
 
+  if (history.kind === 'unavailable') return { kind: 'unavailable' };
+  if (history.kind === 'first_request' && predecessorRef === undefined) {
+    return { kind: 'allowed', expiresAt };
+  }
   if (
-    predecessor &&
-    (predecessor.state === 'live' || predecessor.evidenceRevision === input.evidenceRevision)
+    history.kind !== 'terminal_request' ||
+    predecessorRef !== history.ref ||
+    input.evidenceRevision === history.evidenceRevision
   ) {
     return { kind: 'denied' };
   }
@@ -230,7 +243,8 @@ export function evaluateReviewDecision(
   const refusal = currentReview(state, expected);
   if (refusal) return refusal;
   if (state.holder.status === 'unknown') return { kind: 'unavailable' };
-  if (!pendingLive(state) || ownCurrentAssignment(state)?.assignmentRef !== assignmentRef) {
+  const assignment = ownCurrentAssignment(state);
+  if (!pendingLive(state) || !assignment || assignment.assignmentRef !== assignmentRef) {
     return { kind: 'denied' };
   }
   return decision === 'approve'

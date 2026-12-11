@@ -14,7 +14,7 @@
     "priorRecord": {
       "status": "CONTRACT_BASIS_RECORDED_NOT_IMPLEMENTED",
       "sha256": "0e29aee88d58f67e3c5a674f5a5a7e96e13fd3984e5c88eb7e37a55148f3c1ef",
-      "interpretation": "The sources, resolvedDecisions, openQuestions and nextActions below preserve the initial readback. Apply the verified authority and conflicts in this amendment before using those entries."
+      "interpretation": "The sources, resolvedDecisions, openQuestions and nextActions below preserve the initial readback. The migration-path and fixed request-duration entries in resolvedDecisions, the provisional T032 relation-count locator, and the implementation steps in nextActions are superseded. Apply the approved 01205 migration, five-relation contract, explicit bounded request expiry and task order in authorityVerification."
     },
     "activeSpecification": {
       "path": "spec.md",

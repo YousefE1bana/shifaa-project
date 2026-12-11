@@ -57,7 +57,7 @@ CREATE TABLE clinical.override_requests (
   monitoring_auth_tag bytea NOT NULL CHECK (octet_length(monitoring_auth_tag) = 16),
   version integer NOT NULL DEFAULT 1 CHECK (version > 0),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
   retention_class text NOT NULL DEFAULT 'PRESCRIPTION_DISPENSE' CHECK (retention_class = 'PRESCRIPTION_DISPENSE'),
   FOREIGN KEY (prescription_id, patient_id, facility_id)
     REFERENCES clinical.prescriptions(id, patient_id, facility_id) ON DELETE RESTRICT,
@@ -95,7 +95,7 @@ CREATE TABLE clinical.override_review_assignments (
   designation_id uuid NOT NULL REFERENCES clinical.f012_reviewer_designations(id) ON DELETE RESTRICT,
   designation_version integer NOT NULL CHECK (designation_version > 0),
   roster_revision integer NOT NULL CHECK (roster_revision > 0),
-  claimed_at timestamptz NOT NULL,
+  claimed_at timestamptz NOT NULL DEFAULT statement_timestamp(),
   expires_at timestamptz NOT NULL,
   released_at timestamptz,
   invalidated_at timestamptz,
@@ -167,7 +167,8 @@ BEGIN
         AND issue.prescription_revision_id = prescription.current_revision_id
     ) THEN RETURN NEW; END IF;
   ELSIF TG_TABLE_NAME = 'override_requests' THEN
-    IF NEW.version = 1 AND NEW.state = 'live' AND NEW.expires_at > checked_at
+    IF NEW.version = 1 AND NEW.state = 'live'
+      AND NEW.created_at = pg_catalog.statement_timestamp() AND NEW.expires_at > checked_at
       AND EXISTS (
         SELECT FROM clinical.detected_issues issue
         JOIN clinical.prescriptions prescription ON prescription.id = issue.prescription_id
@@ -176,13 +177,24 @@ BEGIN
           AND issue.evidence_digest = NEW.evidence_digest AND issue.category = 'contraindicated'
           AND issue.mechanism_context = CASE NEW.pathway WHEN 'normal' THEN 'N' ELSE 'E' END
           AND NEW.expires_at <= prescription.expires_at
-      ) AND (NEW.predecessor_request_id IS NULL OR EXISTS (
+      ) AND (
+        (NEW.predecessor_request_id IS NULL AND NOT EXISTS (
+          SELECT FROM clinical.override_requests previous
+          JOIN clinical.detected_issues previous_issue ON previous_issue.id = previous.issue_id
+          JOIN clinical.detected_issues next_issue ON next_issue.id = NEW.issue_id
+          WHERE previous.prescription_id = NEW.prescription_id AND previous.pathway = NEW.pathway
+            AND previous_issue.item_id = next_issue.item_id
+            AND (previous.state <> 'live' OR previous.expires_at <= checked_at)
+        )) OR EXISTS (
         SELECT FROM clinical.override_requests predecessor
         JOIN clinical.prescriptions old_origin ON old_origin.id = predecessor.prescription_id
         JOIN clinical.prescriptions new_origin ON new_origin.id = NEW.prescription_id
+        JOIN clinical.detected_issues old_issue ON old_issue.id = predecessor.issue_id
+        JOIN clinical.detected_issues new_issue ON new_issue.id = NEW.issue_id
         WHERE predecessor.id = NEW.predecessor_request_id AND predecessor.state <> 'live'
           AND predecessor.patient_id = NEW.patient_id AND predecessor.facility_id = NEW.facility_id
           AND old_origin.encounter_id = new_origin.encounter_id
+          AND old_issue.item_id = new_issue.item_id
           AND predecessor.pathway = NEW.pathway AND predecessor.evidence_digest <> NEW.evidence_digest
       )) THEN RETURN NEW; END IF;
   ELSIF TG_TABLE_NAME = 'override_review_lanes' THEN
@@ -196,7 +208,7 @@ BEGIN
     IF request.state = 'live' AND request.expires_at > checked_at AND review_lane.decision_state = 'pending' THEN
       IF TG_TABLE_NAME = 'override_review_assignments' THEN
         IF NEW.released_at IS NULL AND NEW.invalidated_at IS NULL
-          AND NEW.claimed_at <= checked_at AND NEW.expires_at > checked_at AND NEW.expires_at <= request.expires_at
+          AND NEW.claimed_at = pg_catalog.statement_timestamp() AND NEW.expires_at > checked_at
           AND NEW.assignee_person_id <> request.requester_person_id
           AND EXISTS (
             SELECT FROM clinical.prescriptions origin
@@ -217,7 +229,10 @@ BEGIN
               AND roster.revision = NEW.roster_revision AND designation.person_id = NEW.assignee_person_id
               AND designation.user_id = NEW.assignee_user_id AND designation.facility_id = request.facility_id
               AND designation.lane = review_lane.lane AND designation.valid_from <= NEW.claimed_at
-              AND NEW.expires_at <= designation.valid_until AND designation.revoked_at IS NULL
+              AND designation.revoked_at IS NULL
+              -- Clock-driven authority loss is rechecked independently of this stored lease.
+              AND NEW.expires_at = LEAST(NEW.claimed_at + interval '5 minutes',
+                                         request.expires_at, designation.valid_until)
           ) THEN RETURN NEW; END IF;
       ELSE
         SELECT * INTO assignment FROM clinical.override_review_assignments
@@ -251,12 +266,14 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME = 'override_requests' THEN
     IF (OLD.state = 'live' OR NEW.state = OLD.state)
+      AND OLD.xmin <> pg_catalog.pg_current_xact_id()::xid
       AND NEW.version = OLD.version + 1 AND NEW.updated_at >= OLD.updated_at
       AND (NEW.state <> 'expired' OR pg_catalog.clock_timestamp() >= OLD.expires_at)
       AND (to_jsonb(NEW) - ARRAY['state','version','updated_at']) =
           (to_jsonb(OLD) - ARRAY['state','version','updated_at']) THEN RETURN NEW; END IF;
   ELSIF TG_TABLE_NAME = 'override_review_lanes' THEN
-    IF NEW.assignment_version = OLD.assignment_version + 1
+    IF OLD.xmin <> pg_catalog.pg_current_xact_id()::xid
+      AND NEW.assignment_version = OLD.assignment_version + 1
       AND (NEW.current_assignment_id IS DISTINCT FROM OLD.current_assignment_id
         OR NEW.decision_id IS DISTINCT FROM OLD.decision_id)
       AND (OLD.decision_id IS NULL OR (
@@ -327,11 +344,18 @@ BEGIN
     END IF;
   END IF;
   SELECT * INTO STRICT request FROM clinical.override_requests WHERE id = origin_id;
-  IF TG_TABLE_NAME = 'override_review_lanes' AND TG_OP = 'UPDATE' AND NOT EXISTS (
-    SELECT FROM clinical.override_requests
-    WHERE id = origin_id AND xmin = pg_catalog.pg_current_xact_id()::xid
-  ) THEN
-    RAISE EXCEPTION 'F012 lane advance requires the guarded request advance' USING ERRCODE = '23514';
+  IF TG_TABLE_NAME = 'override_review_lanes' AND TG_OP = 'UPDATE' THEN
+    -- Each separate review action advances one existing lane and its existing request.
+    IF request.version = 1 OR NOT EXISTS (
+      SELECT FROM clinical.override_requests
+      WHERE id = origin_id AND xmin = pg_catalog.pg_current_xact_id()::xid
+    ) OR EXISTS (
+      SELECT FROM clinical.override_review_lanes
+      WHERE request_id = origin_id AND id <> review_lane_id AND assignment_version > 1
+        AND xmin = pg_catalog.pg_current_xact_id()::xid
+    ) THEN
+      RAISE EXCEPTION 'F012 lane advance requires a distinct guarded request advance' USING ERRCODE = '23514';
+    END IF;
   END IF;
   IF NOT EXISTS (
     SELECT FROM clinical.override_review_lanes WHERE request_id = origin_id AND lane = 'pharmacist'

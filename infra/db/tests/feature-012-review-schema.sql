@@ -4,13 +4,14 @@ CREATE FUNCTION pg_temp.t032_check(label text, ok boolean) RETURNS text LANGUAGE
   SELECT 'T032|' || label || '|' || CASE WHEN ok IS TRUE THEN 'pass' ELSE 'fail' END;
 $$;
 
-CREATE FUNCTION pg_temp.t032_expect(statement text, expected text) RETURNS boolean LANGUAGE plpgsql AS $$
+CREATE FUNCTION pg_temp.t032_expect(statement text, expected text, expected_message text DEFAULT NULL)
+RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
   EXECUTE statement;
   SET CONSTRAINTS ALL IMMEDIATE;
   RETURN false;
 EXCEPTION WHEN OTHERS THEN
-  RETURN SQLSTATE = expected;
+  RETURN SQLSTATE = expected AND (expected_message IS NULL OR SQLERRM = expected_message);
 END;
 $$;
 
@@ -140,7 +141,7 @@ SELECT pg_temp.t032_check('accepted-warning-envelopes', count(*) = 2) FROM clini
 SELECT pg_temp.t032_check('append-only-warning', pg_temp.t032_expect(
   'UPDATE clinical.warning_acknowledgements SET structured_reason = ''different''', '23514'));
 
-PREPARE t032_request(uuid, uuid, text, text, interval, uuid) AS
+PREPARE t032_request(uuid, uuid, text, text, interval, uuid, interval) AS
 INSERT INTO clinical.override_requests(id, issue_id, patient_id, facility_id, prescription_id,
   requester_person_id, pathway, evidence_digest, expires_at, predecessor_request_id,
   rationale_contract_id, rationale_key_ref, rationale_nonce, rationale_ciphertext, rationale_auth_tag, alternatives_contract_id, alternatives_key_ref, alternatives_nonce, alternatives_ciphertext, alternatives_auth_tag, monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag, created_at)
@@ -148,22 +149,25 @@ SELECT $1, issue.id, $2, :'f_facility', :'f_prescription', :'f_prescriber',
        $4, issue.evidence_digest, statement_timestamp() + $5, $6,
        contract, key_ref, nonce, ciphertext, auth_tag,
        contract, key_ref, nonce, ciphertext, auth_tag,
-       contract, key_ref, nonce, ciphertext, auth_tag, statement_timestamp()
+       contract, key_ref, nonce, ciphertext, auth_tag, statement_timestamp() + $7
 FROM clinical.detected_issues issue CROSS JOIN t032_payload WHERE issue.evidence_digest = decode(repeat($3,32),'hex');
 
 SELECT pg_temp.t032_check('request-expiry-equality-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','0 seconds'), '23514'));
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,interval ''0'')', :'f_patient','12','normal','0 seconds'), '23514'));
 SELECT pg_temp.t032_check('request-expiry-over-max-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','30 minutes 1 second'), '23514'));
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,interval ''0'')', :'f_patient','12','normal','30 minutes 1 second'), '23514'));
+SELECT pg_temp.t032_check('request-clock-must-be-database-derived', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,%L)', :'f_patient','12','normal','40 minutes','20 minutes'),
+  '23514', 'F012 invalid review insertion binding'));
 SELECT pg_temp.t032_check('wrong-pathway-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','emergency','30 minutes'), '23514'));
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,interval ''0'')', :'f_patient','12','emergency','30 minutes'), '23514'));
 SELECT pg_temp.t032_check('missing-normal-lane-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','30 minutes'), '23514'));
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,interval ''0'')', :'f_patient','12','normal','30 minutes'), '23514'));
 
 BEGIN;
-EXECUTE t032_request(:'f_normal_request',:'f_patient','12','normal','12 minutes',NULL);
+EXECUTE t032_request(:'f_normal_request',:'f_patient','12','normal','12 minutes',NULL,interval '0');
 INSERT INTO clinical.override_review_lanes(request_id,lane) VALUES (:'f_normal_request','pharmacist');
-EXECUTE t032_request(:'f_race_request',:'f_patient','13','normal','30 minutes',NULL);
+EXECUTE t032_request(:'f_race_request',:'f_patient','13','normal','30 minutes',NULL,interval '0');
 INSERT INTO clinical.override_review_lanes(id,request_id,lane) VALUES (:'f_race_lane',:'f_race_request','pharmacist');
 COMMIT;
 
@@ -177,11 +181,11 @@ FROM clinical.override_review_lanes;
 SELECT pg_temp.t032_check('request-expiry-immutable', pg_temp.t032_expect(
   format('UPDATE clinical.override_requests SET expires_at=expires_at+interval ''1 minute'',version=2 WHERE id=%L', :'f_normal_request'), '23514'));
 SELECT pg_temp.t032_check('one-live-evidence-pathway', pg_temp.t032_expect(
-  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','12','normal','30 minutes'), '23505'));
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,interval ''0'')', :'f_patient','12','normal','30 minutes'), '23505'));
 SELECT pg_temp.t032_check('live-predecessor-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,%L)', :'f_patient','13','normal','30 minutes',:'f_normal_request'), '23514'));
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,%L,interval ''0'')', :'f_patient','13','normal','30 minutes',:'f_normal_request'), '23514'));
 SELECT pg_temp.t032_check('missing-emergency-lanes-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL)', :'f_patient','14','emergency','30 minutes'), '23514'));
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,interval ''0'')', :'f_patient','14','emergency','30 minutes'), '23514'));
 SELECT pg_temp.t032_check('rejection-needs-decision', pg_temp.t032_expect(
   format('UPDATE clinical.override_requests SET state=''rejected'',version=2 WHERE id=%L', :'f_normal_request'), '23514'));
 SELECT pg_temp.t032_check('stale-request-version-denied', pg_temp.t032_expect(
@@ -193,6 +197,10 @@ SELECT pg_temp.t032_check('terminal-request-no-reopen', pg_temp.t032_expect(
   format('UPDATE clinical.override_requests SET state=''live'',version=3 WHERE id=%L', :'f_normal_request'), '23514'));
 COMMIT;
 
+SELECT pg_temp.t032_check('retry-requires-terminal-predecessor', pg_temp.t032_expect(
+  format('EXECUTE t032_request(gen_random_uuid(),%L,%L,%L,%L,NULL,interval ''0'')', :'f_patient','16','normal','30 minutes'),
+  '23514', 'F012 invalid review insertion binding'));
+
 PREPARE t032_claim(uuid, uuid, interval, interval) AS
 INSERT INTO clinical.override_review_assignments(lane_id,assignee_person_id,assignee_user_id,
   designation_id,designation_version,roster_revision,claimed_at,expires_at)
@@ -202,15 +210,21 @@ SELECT pg_temp.t032_check('seven-minute-lease-denied', pg_temp.t032_expect(
   format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','7 minutes','0 seconds'), '23514'));
 SELECT pg_temp.t032_check('expired-assignment-denied', pg_temp.t032_expect(
   format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','0 seconds','1 minute'), '23514'));
+SELECT pg_temp.t032_check('lease-must-match-database-bound', pg_temp.t032_expect(
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','3 minutes','0 seconds'),
+  '23514', 'F012 invalid review insertion binding'));
 SELECT pg_temp.t032_check('assignment-account-substitution-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_prescriber_account','3 minutes','0 seconds'), '23514'));
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_prescriber_account','5 minutes','0 seconds'),
+  '23514', 'F012 invalid review insertion binding'));
 SELECT pg_temp.t032_check('assignment-owner-independence-denied', pg_temp.t032_expect(
-  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_prescriber',:'f_prescriber_account','3 minutes','0 seconds'), '23514'));
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_prescriber',:'f_prescriber_account','5 minutes','0 seconds'),
+  '23514', 'F012 invalid review insertion binding'));
 SELECT pg_temp.t032_check('assignment-needs-current-pointer', pg_temp.t032_expect(
-  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','3 minutes','0 seconds'), '23514'));
+  format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','5 minutes','0 seconds'),
+  '23514', 'F012 incomplete review lane binding'));
 
 BEGIN;
-EXECUTE t032_request(:'f_decision_request',:'f_patient','16','normal','30 minutes',:'f_normal_request');
+EXECUTE t032_request(:'f_decision_request',:'f_patient','16','normal','30 minutes',:'f_normal_request',interval '0');
 INSERT INTO clinical.override_review_lanes(id, request_id, lane) VALUES
   (:'f_decision_lane', :'f_decision_request', 'pharmacist');
 COMMIT;
@@ -235,7 +249,8 @@ SELECT pg_temp.t032_check('claim-no-renewal', pg_temp.t032_expect(
 SELECT pg_temp.t032_check('second-open-holder-denied',pg_temp.t032_expect(format(
   'INSERT INTO clinical.override_review_assignments(lane_id,assignee_person_id,assignee_user_id,
     designation_id,designation_version,roster_revision,claimed_at,expires_at)
-   SELECT lane_id,assignee_person_id,assignee_user_id,designation_id,designation_version,roster_revision,claimed_at,expires_at
+   SELECT lane_id,assignee_person_id,assignee_user_id,designation_id,designation_version,roster_revision,
+          statement_timestamp(),statement_timestamp()+interval ''5 minutes''
    FROM clinical.override_review_assignments WHERE id=%L', :'f_assignment_id'), '23505'));
 
 PREPARE t032_decision(integer, uuid) AS
@@ -275,6 +290,13 @@ SELECT pg_temp.t032_check('decision-history-immutable',pg_temp.t032_expect(
   format('DELETE FROM clinical.override_review_decisions WHERE id=%L', :'f_decision_id'),'23514'));
 SELECT pg_temp.t032_check('terminal-version-alone-denied',pg_temp.t032_expect(
   format('UPDATE clinical.override_requests SET version=4 WHERE id=%L', :'f_decision_request'),'23514'));
+SELECT pg_temp.t032_check('release-without-request-advance-denied', pg_temp.t032_expect(
+  format($sql$
+    UPDATE clinical.override_review_assignments SET released_at=clock_timestamp() WHERE id=%L;
+    UPDATE clinical.override_review_lanes SET current_assignment_id=NULL, assignment_version=4 WHERE id=%L;
+  $sql$, :'f_assignment_id', :'f_decision_lane'),
+  '23514', 'F012 lane advance requires a distinct guarded request advance'));
+
 BEGIN;
 UPDATE clinical.override_requests SET version=4 WHERE id=:'f_decision_request' AND version=3;
 UPDATE clinical.override_review_assignments SET released_at=clock_timestamp() WHERE id=:'f_assignment_id';

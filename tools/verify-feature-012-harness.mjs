@@ -6531,11 +6531,11 @@ async function runPrescribingSchema(db, upgrade, review = false) {
     result.assertions.stdout.split(/\r?\n/).includes(task + '_COMPLETE'),
     `Incomplete ${task} transcript`,
   );
-  assert.equal(cases.length, review ? 47 : 48, `Expected every contracted ${task} observation`);
+  assert.equal(cases.length, review ? 51 : 48, `Expected every contracted ${task} observation`);
   assert.equal(
     new Set(cases.map(({ name }) => name)).size,
     cases.length,
-    'Duplicate T023 observation',
+    `Duplicate ${task} observation`,
   );
   const failed = cases.filter(({ result }) => result === 'fail');
   assert.deepEqual(failed, [], `${task} schema assertions failed`);
@@ -6576,7 +6576,7 @@ async function runReviewClaimRace(db, proof) {
         lane_id,assignee_person_id,assignee_user_id,designation_id,designation_version,
         roster_revision,claimed_at,expires_at)
       VALUES ('${lane}','${person}','${account}','${designation}',1,1,
-              statement_timestamp(),statement_timestamp()+interval '3 minutes')
+              statement_timestamp(),statement_timestamp()+interval '5 minutes')
       RETURNING id AS assignment \gset
       UPDATE clinical.override_review_lanes
       SET current_assignment_id=:'assignment', assignment_version=2

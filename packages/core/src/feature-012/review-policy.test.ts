@@ -22,10 +22,10 @@ const requestInput = {
   rationale: 'Synthetic rationale',
   alternatives: ['Synthetic alternative'],
   monitoring: 'Synthetic monitoring',
-  createdAt: now,
   expiresAt: now + 8 * minute,
   evidenceRevision: 'e1',
 } as const;
+const firstRequest = { createdAt: now, evidence, history: { kind: 'first_request' } } as const;
 const warningInput = {
   reason: 'synthetic-reason',
   justification: 'Synthetic justification',
@@ -88,8 +88,16 @@ describe('P1 authoritative deadlines', () => {
   it.each([8, 30])('keeps the explicitly selected %i minute request expiry', (minutes) => {
     const expiresAt = now + minutes * minute;
     const input = { ...requestInput, expiresAt };
-    expect(evaluateNormalRequest(input, evidence)).toEqual({ kind: 'allowed', expiresAt });
-    expect(evaluateNormalRequest(input, evidence)).toEqual({ kind: 'allowed', expiresAt });
+    expect(evaluateNormalRequest(input, firstRequest)).toEqual({ kind: 'allowed', expiresAt });
+  });
+
+  it('accepts expiry at the earlier authoritative ceiling', () => {
+    expect(
+      evaluateNormalRequest(requestInput, {
+        ...firstRequest,
+        earlierBound: requestInput.expiresAt,
+      }),
+    ).toEqual({ kind: 'allowed', expiresAt: requestInput.expiresAt });
   });
 
   it.each([
@@ -98,7 +106,8 @@ describe('P1 authoritative deadlines', () => {
     ['after an earlier applicable bound', now + 8 * minute, now + 8 * minute - 1],
     ['missing explicit expiry', undefined, undefined],
   ] as const)('denies request expiry %s', (_label, expiresAt, earlierBound) => {
-    expect(evaluateNormalRequest({ ...requestInput, expiresAt, earlierBound }, evidence)).toEqual({
+    const context = earlierBound === undefined ? firstRequest : { ...firstRequest, earlierBound };
+    expect(evaluateNormalRequest({ ...requestInput, expiresAt }, context)).toEqual({
       kind: 'invalid_input',
     });
   });
@@ -158,22 +167,43 @@ describe('approved W-M, W-NA and N review inputs', () => {
   it.each([{ rationale: '' }, { alternatives: [] }, { alternatives: [' '] }, { monitoring: '' }])(
     'requires complete rationale, alternatives, and monitoring for N (%j)',
     (missing) => {
-      expect(evaluateNormalRequest({ ...requestInput, ...missing }, evidence)).toEqual({
+      expect(evaluateNormalRequest({ ...requestInput, ...missing }, firstRequest)).toEqual({
         kind: 'invalid_input',
       });
     },
   );
 
-  it('requires a fresh linked request using corrected evidence after rejection', () => {
-    const predecessor = { ref: 'previous', state: 'rejected', evidenceRevision: 'e1' } as const;
-    expect(evaluateNormalRequest({ ...requestInput, predecessor }, evidence)).toEqual({
+  it('requires a fresh request linked to the server-resolved terminal request using corrected evidence', () => {
+    const history = { kind: 'terminal_request', ref: 'previous', evidenceRevision: 'e1' } as const;
+    const input = { ...requestInput, predecessorRef: history.ref };
+    expect(evaluateNormalRequest(input, { ...firstRequest, history })).toEqual({
       kind: 'denied',
     });
-    const current = { status: 'current', revision: 'e2' } as const;
+    const corrected = { ...requestInput, evidenceRevision: 'e2' };
+    const context = {
+      ...firstRequest,
+      history,
+      evidence: { status: 'current', revision: 'e2' },
+    } as const;
+    expect(evaluateNormalRequest(corrected, context)).toEqual({ kind: 'denied' });
+    expect(evaluateNormalRequest({ ...corrected, predecessorRef: 'other' }, context)).toEqual({
+      kind: 'denied',
+    });
+    expect(evaluateNormalRequest({ ...corrected, predecessorRef: history.ref }, context)).toEqual({
+      kind: 'allowed',
+      expiresAt: requestInput.expiresAt,
+    });
+  });
+
+  it('rejects a caller-selected predecessor for a first request and denies unavailable history', () => {
     expect(
-      evaluateNormalRequest({ ...requestInput, evidenceRevision: 'e2', predecessor }, current),
-    ).toEqual({ kind: 'allowed', expiresAt: requestInput.expiresAt });
-    expect(predecessor.state).toBe('rejected');
+      evaluateNormalRequest({ ...requestInput, predecessorRef: 'other' }, firstRequest),
+    ).toEqual({
+      kind: 'denied',
+    });
+    expect(
+      evaluateNormalRequest(requestInput, { ...firstRequest, history: { kind: 'unavailable' } }),
+    ).toEqual({ kind: 'unavailable' });
   });
 
   it('preserves the historical acknowledgement when its evidence changes', () => {
@@ -227,7 +257,7 @@ describe('current independence, CAS and reliance', () => {
       expect(evaluateReviewDecision(state, binding, 'a1', 'approve')).toEqual({ kind });
       expect(
         normalApprovalCurrent(
-          state,
+          { ...state, decisionState: 'approved' },
           { evidenceRevision: 'e1', assignmentRef: 'a1', relianceDigest: 'bound' },
           'bound',
         ),
