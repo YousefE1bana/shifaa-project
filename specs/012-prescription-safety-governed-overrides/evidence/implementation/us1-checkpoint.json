@@ -1,0 +1,214 @@
+{
+  "schemaVersion": 1,
+  "checkpoint": "F012 US1",
+  "task": "T030",
+  "issue": 541,
+  "pullRequest": 696,
+  "scope": "Admitted disposable synthetic engineering US1 checkpoint inside the approved verification harness",
+  "recordedAt": "2026-12-11",
+  "startingIntegratedMain": "d1e216e3a1fabf880bee989521ace4f76c2322c3",
+  "testedCommit": "e3c50db5d09c909c5b28b3074736738040dc5cd3",
+  "predecessorCandidate": "13259f2423ef4edec99dae869eed4ca4b26f0b8b",
+  "preservedDraftPullRequest": 688,
+  "prerequisites": ["T022", "T023", "T024", "T025", "T026", "T027", "T029"],
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "source": {
+    "approvedPlan": "../../plan.md",
+    "specification": "../../spec.md",
+    "taskDefinition": "../../tasks.md",
+    "sealedPredecessor": "fbd2b5312a5038aad21db0001a17dac22bdcbf7e",
+    "dependencyInputs": "3907d5cbac41ec1a2a15075e730dff31a4a4549f76bc84b03162a274384aa9e0",
+    "runtime": "GitHub-hosted ubuntu-latest job for the exact candidate; local Windows docker-desktop disposable containers for independent installed readback",
+    "roles": {
+      "guardedApi": "shifaa_api, non-owner, NOBYPASSRLS",
+      "sqlNegativeMatrix": "Actual isolated roles from T020",
+      "owner": "Independent synthetic encounter, prescription, and revision creation"
+    }
+  },
+  "successorReconciliation": {
+    "comparison": "13259f2423ef4edec99dae869eed4ca4b26f0b8b to e3c50db5d09c909c5b28b3074736738040dc5cd3",
+    "changedPaths": 9,
+    "productOrMigrationChanges": 0,
+    "detail": "Only the engineering delivery dashboard, generated project intelligence and native CI receipt tooling, and the two native verification tools changed; no migration, Core API route, Clinic screen, shared package, contract, or checkpoint tool changed, so inherited installed results remain tied to their tested revisions and the exact-head hosted run re-proves the bound surfaces",
+    "checkpointToolsByteIdentical": [
+      "tools/feature-012-clinic-native-browser.mjs",
+      "tools/feature-012-clinic-native-probe.mjs",
+      "tools/feature-012-prescribing-probe.mjs",
+      "tools/feature-012-core-api-writer.mjs",
+      "tools/verify-feature-012-harness.mjs"
+    ]
+  },
+  "verification": [
+    {
+      "surface": "Exact-head hosted candidate proofs",
+      "commit": "e3c50db5d09c909c5b28b3074736738040dc5cd3",
+      "run": 48695703090,
+      "job": 149682155991,
+      "workflow": ".github/workflows/f012-migration-chain-candidate.yml",
+      "conclusion": "success",
+      "stages": [
+        "Original seals and complete extended inventory",
+        "Source fence from scratch and from the sealed baseline",
+        "T023 prescribing schema on fresh and existing installations",
+        "Pinned disposable dependency image",
+        "Installed T015 roster",
+        "Installed native authority, foundation forced-RLS, and checkpoint composition",
+        "Real Clinic native TOTP entry"
+      ],
+      "summaryArtifacts": {
+        "source-fence-summary.json": "7f0147a1267188c12f8ae4939537c0f55626ba722e12f7db068d619a93565edd",
+        "source-fence-upgrade-summary.json": "7f0147a1267188c12f8ae4939537c0f55626ba722e12f7db068d619a93565edd",
+        "prescribing-schema-summary.json": "9424c8d4951ace5af5a4440b3c402fa9eaa49ba5cc0314fc5eb7a653215dcebd",
+        "prescribing-schema-upgrade-summary.json": "3727f94994a680b16b8d7116a16825a5b1fabfb2b4b6c7eec4e99266d9b1c81a",
+        "roster-summary.json": "46c0843819430293ead6905e86ee8f7cf6bd0d6ad094fe9fbef0bfa0c9b30b01",
+        "foundation-rls-summary.json": "e0b017fbe7877ffb0d3e8cadab4a385b6b05c7763889927d0623720d62da8db9",
+        "foundation-checkpoint-summary.json": "25ea4e39af7450828f523476ff9e4955948b490bc2bae7633c142e181f75af3d",
+        "native-retained-guard-summary.json": "cc00b897c4a057a5adbab8cc0b22cc820dcc13e0fe9b4b8626d80856a3f6b0e2",
+        "clinic-native-auth-summary.json": "63845d02b44ef248999776fb31bae922449fc1d6bd659ccc8dc0800b87e001a7"
+      }
+    },
+    {
+      "surface": "Installed Clinic native TOTP journey",
+      "commit": "e3c50db5d09c909c5b28b3074736738040dc5cd3",
+      "cases": { "executed": 14, "passed": 14, "failed": 0, "skipped": 0 },
+      "resourcesPreserved": true,
+      "caseNames": [
+        "missing-owned-factor",
+        "unverified-factor",
+        "incorrect-totp-arabic",
+        "native-aal2-entry-and-unsigned-create",
+        "explicit-check-of-unsigned-draft",
+        "correction-response-loss",
+        "original-correction-reconciliation",
+        "corrected-draft-current-evidence",
+        "native-aal1-prescribing-denied",
+        "native-logout-and-revoked-session-denied",
+        "substituted-native-account-denied",
+        "stale-native-totp-denied",
+        "expired-native-session-denied",
+        "native-auth-outage-denied"
+      ],
+      "denialsObserved": [
+        "unverified or missing second factor precedes any session",
+        "AAL1 session cannot write a prescription (403)",
+        "revoked session after logout (403)",
+        "substituted native account (403)",
+        "aged TOTP (403)",
+        "expired session (403)",
+        "auth provider outage surfaces as 503 without a silent success"
+      ],
+      "databaseEffects": {
+        "prescriptions": 1,
+        "unsigned": true,
+        "revisions": 2,
+        "version": 2,
+        "checks": 4,
+        "snapshots": 4,
+        "completedReceipts": 4,
+        "originalHistoryPreserved": true,
+        "atomicEffects": [
+          ["createPrescription", 1],
+          ["runPrescriptionSafety", 1],
+          ["runPrescriptionSafety", 2],
+          ["updatePrescription", 2]
+        ]
+      },
+      "responseLoss": "The correction committed server-side while the response was interrupted; the original-idempotency-key replay returned the original receipt and the original revision hash with no duplicate prescription, revision, or receipt"
+    },
+    {
+      "surface": "Installed draft and route cases",
+      "testedCommit": "13259f2423ef4edec99dae869eed4ca4b26f0b8b",
+      "reasonForInheritedRevision": "Checkpoint tools and all product, migration, contract, and shared code are byte-identical between the inherited revision and the successor head",
+      "receipts": [
+        {
+          "status": "PASS_T027_INSTALLED_T022_DRAFT_CASES",
+          "run": "ef198661-b7a1-43f9-8940-eda65399a3b8",
+          "exit": 0,
+          "cases": { "executed": 29, "passed": 29, "failed": 0, "skipped": 0 },
+          "receiptSha256": "0d3ce8830633650d5bd07621b352ff6a8ee45da5c57326cae0a0f08a243a2b4c"
+        },
+        {
+          "status": "PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE",
+          "run": "29a4e01c-9c2a-476b-b414-ee6ac2a4ff11",
+          "exit": 0,
+          "cases": { "executed": 10, "passed": 10, "failed": 0, "skipped": 0 },
+          "receiptSha256": "02fb359df99c3d68ec8d9509ec21745c21d4f4b7778c699978be16cb5a4e1ddf"
+        }
+      ]
+    },
+    {
+      "surface": "Atomic evidence and producer negatives in raw SQL",
+      "testedCommit": "13259f2423ef4edec99dae869eed4ca4b26f0b8b",
+      "status": "EXECUTED_ATOMICITY_SQL",
+      "run": "edd727d0-6f01-40ec-9721-21089ad00f32",
+      "sqlFixtureSha256": "4fac878688d455e182b3e16d2f4e999684d41811bee6c4fdc4d61c327fe84ebf",
+      "exit": 0,
+      "observations": [
+        "precommit failure after a pre-commit raise (22012) left zero audit, outbox, receipt, obligation, processing, idempotency, head, and probe rows",
+        "missing receipt tuple rejected (23514) with zero rows written",
+        "committed-without-response produced exactly one audit, outbox, receipt, obligation, idempotency, head, and probe row with receipt digest 860a512c24f5ff313fef190ecf48b43714ede730415d228637c59f3cd7173465",
+        "original-key replay returned true with the same receipt digest",
+        "changed body rejected (23505) and changed action rejected (42501)",
+        "revoked original key rejected (42501) while the original receipt remained readable",
+        "post-negative readback still showed exactly one receipt-bearing mutation with the unchanged digest"
+      ],
+      "receiptSha256": "d89d6858ebe43c91098fafe576a77994420dc20ad00731654f00035270d7d80d"
+    },
+    {
+      "surface": "Non-owner forced-RLS, coordinator, roster, and schema",
+      "commit": "e3c50db5d09c909c5b28b3074736738040dc5cd3",
+      "results": [
+        { "suite": "T020 foundation forced-RLS", "status": "PASS_T020_FOUNDATION_RLS", "passed": 55, "failed": 0 },
+        { "suite": "Installed coordinator", "passed": 16, "failed": 0, "skipped": 0 },
+        { "suite": "Installed T015 roster", "status": "PASS_T015_ROSTER", "passed": 21, "failed": 0 },
+        { "suite": "T023 prescribing schema fresh", "status": "PASS_T023_PRESCRIBING_SCHEMA", "passed": 48, "failed": 0 },
+        { "suite": "T023 prescribing schema upgrade", "status": "PASS_T023_PRESCRIBING_SCHEMA", "passed": 48, "failed": 0 },
+        { "suite": "Source fence", "status": "PASS_SOURCE_FENCE_SQL", "fresh": true, "upgrade": true }
+      ],
+      "resourcesPreserved": true
+    },
+    {
+      "surface": "Clinic prescribing UI",
+      "inheritedReceipt": "t029.json",
+      "testedCommit": "7f67fabd776c6e45d1b903dca9a08413f7033290",
+      "cases": { "executed": 18, "passed": 18, "failed": 0, "skipped": 0 },
+      "detail": "Intercepted Chromium cases across ar-EG and en-EG at 360x800, 412x915, 768x1024, and 1440x900 covering prepare, check, correct, conflict, stale evidence, connectivity loss, required producer outage, and unknown mutation outcome"
+    }
+  ],
+  "reusedEvidence": [
+    "t022.json for authored draft and route assertions",
+    "t023.json for prescribing schema",
+    "t029.json for the intercepted Clinic UI and its retained screenshots",
+    "foundation-checkpoint.json for the T021 atomicity composition"
+  ],
+  "earlierRuns": {
+    "baselineMain": "d7fd69cc5b4dd393f06fd9d121b48b676d65b24e",
+    "predecessorHostedRun": 48610879257,
+    "note": "The predecessor 14/14 native run at 13259f2 and the baseline 29/10/48/55/16 runs stay tied to their tested revisions; the exact-head run above supersedes them for integration because it exercises the same tools and cases on the successor commit"
+  },
+  "limitations": [
+    "Synthetic engineering evidence only; it establishes no clinical, legal, professional, facility, or production approval",
+    "No human live Arabic or English acceptance",
+    "No native screen-reader (NVDA or TalkBack) or physical-device acceptance",
+    "Amira Saad's private handheld raw receipt index was not accessible in this workspace, so those exact private bytes were not re-hashed; the hosted run and the preserved draft remain the attributable public locators",
+    "Independent specialist assurance under #658 remains OPEN",
+    "Clinical assessment remains not_fully_checked and clinical and production readiness remain NOT_APPROVED"
+  ],
+  "acceptance": {
+    "status": "PASS_T030_US1_CHECKPOINT",
+    "criterion": "Current prescriber creates, checks, and corrects a synthetic unsigned draft with honest complete or incomplete evidence and atomic producer failure recovery; no reviewer or patient release is exercised",
+    "coveredCriteria": ["AC-01", "AC-02", "AC-03", "AC-06", "AC-12", "AC-14", "AC-15"]
+  },
+  "exclusions": [
+    "Human bilingual acceptance",
+    "Native assistive technology and physical-device acceptance",
+    "US2 reviewer, override, and assignment capability",
+    "Clinical or production readiness"
+  ]
+}

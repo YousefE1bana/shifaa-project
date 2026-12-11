@@ -225,9 +225,9 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Depends on: `T028`
   - Acceptance evidence: [Task receipt](evidence/implementation/t029.json) — 18 Chromium cases with intercepted HTTP responses passed, with representative states at 360x800, 412x915, 768x1024, and 1440x900 in both locales. Tests covered action restrictions under stale/conflict/producer/uncertain states. Native screen-reader acceptance remains separate. AC-01, AC-03, AC-15.
 
-- [ ] T030 [US1] [FR-SAFE-001, FR-SAFE-003, NFR-SEC-001, NFR-DATA-001] Run independent US1 checkpoint with synthetic encounter/current prescriber, unsigned positive path and all evidence/atomic failure negatives — `specs/012-prescription-safety-governed-overrides/evidence/implementation/us1-checkpoint.json`
+- [x] T030 [US1] [FR-SAFE-001, FR-SAFE-003, NFR-SEC-001, NFR-DATA-001] Run independent US1 checkpoint with synthetic encounter/current prescriber, unsigned positive path and all evidence/atomic failure negatives — `specs/012-prescription-safety-governed-overrides/evidence/implementation/us1-checkpoint.json`
   - Depends on: `T022, T023, T024, T025, T026, T027, T029`
-  - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t030.json` — Attach API + non-owner raw SQL observations for AC-01/02/03/06/12/14 and UI results; successful incomplete evidence versus failed producer outcomes are visibly distinct. No sign or reviewer completion is needed; AC-01, AC-02, AC-03, AC-06, AC-12, AC-14, AC-15.
+  - Acceptance evidence: [Task receipt](evidence/implementation/t030.json) — Candidate `e3c50db5d09c909c5b28b3074736738040dc5cd3` passed the hosted 14/14 native Clinic TOTP journey with resources preserved, plus 55/55 non-owner forced-RLS, 16/16 checkpoint composition, 21/21 roster, 48/48 fresh and 48/48 upgrade schema, and both source fences. The 29/29 draft, 10/10 route, and atomicity SQL receipts stay bound to `13259f2` because no product, migration, contract, or checkpoint tool differs there. Successful incomplete evidence is visibly distinct from failed producer outcomes. Native screen-reader and human bilingual acceptance remain separate. AC-01, AC-02, AC-03, AC-06, AC-12, AC-14, AC-15.
 
 ## Phase 4 — US2 / J-02: warning and normal independent review
 
