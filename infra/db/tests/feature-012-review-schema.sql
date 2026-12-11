@@ -20,7 +20,9 @@ SELECT gen_random_uuid() AS prescriber, gen_random_uuid() AS prescriber_account,
        gen_random_uuid() AS prescription, gen_random_uuid() AS revision, gen_random_uuid() AS item,
        gen_random_uuid() AS roster, gen_random_uuid() AS designation,
        gen_random_uuid() AS normal_request, gen_random_uuid() AS race_request,
-       gen_random_uuid() AS race_lane
+       gen_random_uuid() AS race_lane, gen_random_uuid() AS decision_request,
+       gen_random_uuid() AS decision_lane, gen_random_uuid() AS decision_id,
+       gen_random_uuid() AS assignment_id, gen_random_uuid() AS signature_id
 \gset f_
 
 SELECT deployment_id AS deployment, admission_epoch AS epoch FROM platform.f012_source_admission
@@ -71,7 +73,8 @@ WITH snapshots AS (
   SELECT :'f_patient', :'f_revision', decode(repeat(digest,32),'hex'), now(), 'T2',
          context, 'synthetic-t032-mechanism', decode(repeat('19',32),'hex'), 'synthetic-t032-source',
          contract, key_ref, nonce, ciphertext, auth_tag
-  FROM t032_payload CROSS JOIN (VALUES ('W-M','10'), ('W-NA','11'), ('N','12'), ('N','13'), ('E','14')) fixture(context,digest)
+  FROM t032_payload CROSS JOIN
+    (VALUES ('W-M','10'), ('W-NA','11'), ('N','12'), ('N','13'), ('E','14'), ('N','16')) fixture(context,digest)
   RETURNING id, mechanism_context, mechanism_approval_ref, source_set_digest
 ), checks AS (
   INSERT INTO clinical.prescription_safety_checks(prescription_id, prescription_revision_id,
@@ -205,6 +208,84 @@ SELECT pg_temp.t032_check('assignment-owner-independence-denied', pg_temp.t032_e
   format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_prescriber',:'f_prescriber_account','3 minutes','0 seconds'), '23514'));
 SELECT pg_temp.t032_check('assignment-needs-current-pointer', pg_temp.t032_expect(
   format('EXECUTE t032_claim(%L,%L,%L,%L)', :'f_reviewer',:'f_reviewer_account','3 minutes','0 seconds'), '23514'));
+
+BEGIN;
+EXECUTE t032_request(:'f_decision_request',:'f_patient','16','normal','30 minutes',:'f_normal_request');
+INSERT INTO clinical.override_review_lanes(id, request_id, lane) VALUES
+  (:'f_decision_lane', :'f_decision_request', 'pharmacist');
+COMMIT;
+SELECT pg_temp.t032_check('fresh-request-keeps-invalidated-predecessor',
+  EXISTS (SELECT FROM clinical.override_requests saved WHERE saved.id = :'f_decision_request'
+    AND saved.state = 'live' AND saved.predecessor_request_id = :'f_normal_request') AND
+  EXISTS (SELECT FROM clinical.override_requests predecessor WHERE predecessor.id = :'f_normal_request'
+    AND predecessor.state = 'invalidated' AND predecessor.version = 2));
+
+BEGIN;
+UPDATE clinical.override_requests SET version=2 WHERE id=:'f_decision_request' AND version=1;
+INSERT INTO clinical.override_review_assignments(id,lane_id,assignee_person_id,assignee_user_id,
+  designation_id,designation_version,roster_revision,claimed_at,expires_at)
+VALUES (:'f_assignment_id',:'f_decision_lane',:'f_reviewer',:'f_reviewer_account',:'f_designation',1,1,
+  statement_timestamp(),statement_timestamp()+interval '5 minutes');
+UPDATE clinical.override_review_lanes SET current_assignment_id=:'f_assignment_id',assignment_version=2
+WHERE id=:'f_decision_lane' AND assignment_version=1;
+COMMIT;
+SELECT pg_temp.t032_check('claim-no-renewal', pg_temp.t032_expect(
+  format('UPDATE clinical.override_review_assignments SET expires_at=expires_at+interval ''1 second'' WHERE id=%L',
+    :'f_assignment_id'), '23514'));
+SELECT pg_temp.t032_check('second-open-holder-denied',pg_temp.t032_expect(format(
+  'INSERT INTO clinical.override_review_assignments(lane_id,assignee_person_id,assignee_user_id,
+    designation_id,designation_version,roster_revision,claimed_at,expires_at)
+   SELECT lane_id,assignee_person_id,assignee_user_id,designation_id,designation_version,roster_revision,claimed_at,expires_at
+   FROM clinical.override_review_assignments WHERE id=%L', :'f_assignment_id'), '23505'));
+
+PREPARE t032_decision(integer, uuid) AS
+INSERT INTO clinical.override_review_decisions(id,request_id,lane_id,assignment_id,actor_user_id,
+  actor_person_id,decision,evidence_digest,reliance_digest,request_version_at_decision,
+  assignment_version_at_decision,designation_version,roster_revision,comment_contract_id, comment_key_ref, comment_nonce, comment_ciphertext, comment_auth_tag,signature_evidence_id)
+SELECT :'f_decision_id',:'f_decision_request',:'f_decision_lane',:'f_assignment_id',:'f_reviewer_account',
+       :'f_reviewer','reject',decode(repeat('16',32),'hex'),decode(repeat('18',32),'hex'),
+       $1,2,1,1,contract,key_ref,nonce,ciphertext,auth_tag,$2 FROM t032_payload;
+
+BEGIN;
+-- Synthetic structural signature evidence only. No runtime sign operation or
+-- reviewer authority is established by this administrator fixture.
+INSERT INTO audit.signature_evidence(id,resource_type,resource_id,resource_version,signer_person_id,
+  signer_role,decision,artifact_digest,audit_event_id,audit_event_occurred_at)
+SELECT :'f_signature_id','clinical.override_review_decisions',:'f_decision_id',1,:'f_reviewer',
+  'medical_reviewer','rejected',decode(repeat('18',32),'hex'),event_id,event_occurred_at
+FROM audit.append_event_v1(gen_random_uuid(),'t032-structural-review','review.synthetic_fixture',
+  'clinical.override_review_decisions','success',NULL,:'f_reviewer',NULL,NULL,NULL,
+  'audit_review',:'f_decision_id',1);
+SELECT pg_temp.t032_check('stale-decision-version-denied',pg_temp.t032_expect(
+  format('EXECUTE t032_decision(1,%L)', :'f_signature_id'),'23514'));
+SELECT pg_temp.t032_check('unbound-signature-denied',pg_temp.t032_expect(
+  'EXECUTE t032_decision(2,gen_random_uuid())','23514'));
+EXECUTE t032_decision(2,:'f_signature_id');
+UPDATE clinical.override_review_lanes SET decision_state='rejected', decision_id=:'f_decision_id',
+  assignment_version=3 WHERE id=:'f_decision_lane' AND assignment_version=2;
+UPDATE clinical.override_requests SET state='rejected',version=3 WHERE id=:'f_decision_request' AND version=2;
+COMMIT;
+SELECT pg_temp.t032_check('terminal-decision-recorded', request.state='rejected' AND request.version=3
+  AND lane.assignment_version=3 AND lane.decision_state='rejected' AND decision.decision='reject')
+FROM clinical.override_requests request JOIN clinical.override_review_lanes lane ON lane.request_id=request.id
+JOIN clinical.override_review_decisions decision ON decision.id=lane.decision_id WHERE request.id=:'f_decision_request';
+SELECT pg_temp.t032_check('terminal-late-decision-denied',pg_temp.t032_expect(
+  format('EXECUTE t032_decision(3,%L)', :'f_signature_id'),'23514'));
+SELECT pg_temp.t032_check('decision-history-immutable',pg_temp.t032_expect(
+  format('DELETE FROM clinical.override_review_decisions WHERE id=%L', :'f_decision_id'),'23514'));
+SELECT pg_temp.t032_check('terminal-version-alone-denied',pg_temp.t032_expect(
+  format('UPDATE clinical.override_requests SET version=4 WHERE id=%L', :'f_decision_request'),'23514'));
+BEGIN;
+UPDATE clinical.override_requests SET version=4 WHERE id=:'f_decision_request' AND version=3;
+UPDATE clinical.override_review_assignments SET released_at=clock_timestamp() WHERE id=:'f_assignment_id';
+UPDATE clinical.override_review_lanes SET current_assignment_id=NULL, assignment_version=4
+WHERE id=:'f_decision_lane' AND assignment_version=3;
+COMMIT;
+SELECT pg_temp.t032_check('terminal-own-release-preserves-rejection', request.state='rejected'
+  AND request.version=4 AND lane.assignment_version=4 AND lane.current_assignment_id IS NULL
+  AND lane.decision_id=:'f_decision_id' AND assignment.released_at IS NOT NULL)
+FROM clinical.override_requests request JOIN clinical.override_review_lanes lane ON lane.request_id=request.id
+JOIN clinical.override_review_assignments assignment ON assignment.lane_id=lane.id WHERE request.id=:'f_decision_request';
 
 SET SESSION AUTHORIZATION shifaa_api;
 SELECT pg_temp.t032_check('non-owner-direct-request-denied',

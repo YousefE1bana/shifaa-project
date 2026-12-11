@@ -327,6 +327,12 @@ BEGIN
     END IF;
   END IF;
   SELECT * INTO STRICT request FROM clinical.override_requests WHERE id = origin_id;
+  IF TG_TABLE_NAME = 'override_review_lanes' AND TG_OP = 'UPDATE' AND NOT EXISTS (
+    SELECT FROM clinical.override_requests
+    WHERE id = origin_id AND xmin = pg_catalog.pg_current_xact_id()::xid
+  ) THEN
+    RAISE EXCEPTION 'F012 lane advance requires the guarded request advance' USING ERRCODE = '23514';
+  END IF;
   IF NOT EXISTS (
     SELECT FROM clinical.override_review_lanes WHERE request_id = origin_id AND lane = 'pharmacist'
   ) OR (request.pathway = 'emergency') <> EXISTS (
