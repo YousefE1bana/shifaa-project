@@ -6531,7 +6531,7 @@ async function runPrescribingSchema(db, upgrade, review = false) {
     result.assertions.stdout.split(/\r?\n/).includes(task + '_COMPLETE'),
     `Incomplete ${task} transcript`,
   );
-  assert.equal(cases.length, review ? 51 : 48, `Expected every contracted ${task} observation`);
+  assert.equal(cases.length, review ? 53 : 48, `Expected every contracted ${task} observation`);
   assert.equal(
     new Set(cases.map(({ name }) => name)).size,
     cases.length,

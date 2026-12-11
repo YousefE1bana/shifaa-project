@@ -75,7 +75,7 @@ WITH snapshots AS (
          context, 'synthetic-t032-mechanism', decode(repeat('19',32),'hex'), 'synthetic-t032-source',
          contract, key_ref, nonce, ciphertext, auth_tag
   FROM t032_payload CROSS JOIN
-    (VALUES ('W-M','10'), ('W-NA','11'), ('N','12'), ('N','13'), ('E','14'), ('N','16')) fixture(context,digest)
+    (VALUES ('W-M','10'), ('W-NA','11'), ('N','12'), ('N','13'), ('E','14'), ('N','16'), ('N','17')) fixture(context,digest)
   RETURNING id, mechanism_context, mechanism_approval_ref, source_set_digest
 ), checks AS (
   INSERT INTO clinical.prescription_safety_checks(prescription_id, prescription_revision_id,
@@ -190,6 +190,23 @@ SELECT pg_temp.t032_check('rejection-needs-decision', pg_temp.t032_expect(
   format('UPDATE clinical.override_requests SET state=''rejected'',version=2 WHERE id=%L', :'f_normal_request'), '23514'));
 SELECT pg_temp.t032_check('stale-request-version-denied', pg_temp.t032_expect(
   format('UPDATE clinical.override_requests SET state=''invalidated'' WHERE id=%L', :'f_normal_request'), '23514'));
+
+SELECT gen_random_uuid() AS request_id, gen_random_uuid() AS lane_id, gen_random_uuid() AS assignment_id
+\gset no_cas_
+SELECT pg_temp.t032_check('new-request-insert-does-not-count-as-a-cas', pg_temp.t032_expect(
+  format($sql$
+    EXECUTE t032_request(%1$L,%2$L,'17','normal','12 minutes',NULL,interval '0');
+    INSERT INTO clinical.override_review_lanes(id,request_id,lane) VALUES (%3$L,%1$L,'pharmacist');
+    INSERT INTO clinical.override_review_assignments(id,lane_id,assignee_person_id,assignee_user_id,
+      designation_id,designation_version,roster_revision,claimed_at,expires_at)
+    VALUES (%4$L,%3$L,%5$L,%6$L,%7$L,1,1,statement_timestamp(),statement_timestamp()+interval '5 minutes');
+    UPDATE clinical.override_review_lanes SET current_assignment_id=%4$L, assignment_version=2 WHERE id=%3$L;
+  $sql$, :'no_cas_request_id', :'f_patient', :'no_cas_lane_id', :'no_cas_assignment_id',
+         :'f_reviewer', :'f_reviewer_account', :'f_designation'),
+  '23514', 'F012 lane advance requires a distinct guarded request advance')
+  AND NOT EXISTS (SELECT FROM clinical.override_requests WHERE id=:'no_cas_request_id')
+  AND NOT EXISTS (SELECT FROM clinical.override_review_lanes WHERE id=:'no_cas_lane_id')
+  AND NOT EXISTS (SELECT FROM clinical.override_review_assignments WHERE id=:'no_cas_assignment_id'));
 
 BEGIN;
 UPDATE clinical.override_requests SET state = 'invalidated', version = 2 WHERE id = :'f_normal_request';
@@ -317,6 +334,15 @@ SELECT pg_temp.t032_check('non-owner-direct-protected-payload-denied',
 SELECT pg_temp.t032_check('non-owner-direct-lane-update-denied',
   pg_temp.t032_expect('UPDATE clinical.override_review_lanes SET assignment_version=2', '42501'));
 RESET SESSION AUTHORIZATION;
+
+SELECT pg_temp.t032_check('online-role-grants-denied', bool_and(
+  NOT has_table_privilege(role_name, relation, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+)) FROM unnest(ARRAY['anon','authenticated','service_role','shifaa_api','shifaa_worker']) AS roles(role_name)
+CROSS JOIN unnest(ARRAY[
+  'clinical.warning_acknowledgements'::regclass, 'clinical.override_requests'::regclass,
+  'clinical.override_review_lanes'::regclass, 'clinical.override_review_assignments'::regclass,
+  'clinical.override_review_decisions'::regclass
+]) AS review_relations(relation);
 
 -- The grant is confined to this disposable transaction. Prove actual row
 -- filtering even when schema/table privileges are present under a non-owner.
