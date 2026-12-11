@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-11",
+  "startingMain": "d1e216e3a1fabf880bee989521ace4f76c2322c3",
+  "pullRequest": 696,
+  "preservedDraftPullRequest": 688,
+  "scope": "Admitted disposable synthetic engineering",
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "task": "T030",
+  "issue": 541,
+  "status": "US1_CHECKPOINT_PASSED",
+  "prerequisites": ["T022", "T023", "T024", "T025", "T026", "T027", "T029"],
+  "checkpoint": "us1-checkpoint.json",
+  "ownership": {
+    "decision": "Product Owner exceptional ownership reconciliation recorded on #541 at 2026-12-11T02:05:10Z",
+    "owner": "YousefE1bana",
+    "previousImplementer": "AmiraSaad747",
+    "handoff": "Amira Saad verified the transfer and recorded her verification handoff on #541 at 2026-12-11T07:28:52Z",
+    "preservedWork": {
+      "pullRequest": 688,
+      "branch": "codex/issue-541-f012-us1-checkpoint",
+      "candidate": "13259f2423ef4edec99dae869eed4ca4b26f0b8b",
+      "action": "Preserved unchanged as historical implementation and verification evidence"
+    }
+  },
+  "exactHeadVerification": {
+    "testedCommit": "e3c50db5d09c909c5b28b3074736738040dc5cd3",
+    "hostedRun": 48695703090,
+    "hostedJob": 149682155991,
+    "conclusion": "success",
+    "stages": {
+      "sealsAndInventory": "pass",
+      "sourceFenceFreshAndUpgrade": "PASS_SOURCE_FENCE_SQL",
+      "prescribingSchemaFresh": "48/48",
+      "prescribingSchemaUpgrade": "48/48",
+      "installedRoster": "21/21",
+      "foundationForcedRls": "55/55",
+      "checkpointComposition": "16/16",
+      "clinicNativeTotpJourney": "14/14"
+    },
+    "resourcesPreserved": true
+  },
+  "inheritedEvidence": {
+    "testedCommit": "13259f2423ef4edec99dae869eed4ca4b26f0b8b",
+    "stillCurrent": true,
+    "reason": "No migration, Core API route, Clinic screen, shared package, contract, or checkpoint tool differs between the inherited revision and the successor head",
+    "receipts": [
+      { "status": "PASS_T027_INSTALLED_T022_DRAFT_CASES", "cases": "29/29" },
+      { "status": "PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE", "cases": "10/10" },
+      { "status": "EXECUTED_ATOMICITY_SQL", "observation": "Precommit and missing-receipt failures left zero rows; committed-without-response wrote exactly one audit, outbox, receipt, obligation, idempotency, head, and probe row; original-key replay returned the same digest; changed body and changed action were rejected; revoked key was rejected without losing the original receipt" }
+    ]
+  },
+  "reconciliation": {
+    "missingBeforeThisRecord": [
+      "us1-checkpoint.json checkpoint composition",
+      "t030.json task receipt",
+      "F012 ledger and application dashboard acceptance update",
+      "technical review and protected integration"
+    ],
+    "duplicates": [
+      "The 14 native Clinic cases existed in the predecessor hosted run 48610879257 and were re-proved at the successor head by run 48695703090 because the head and native tooling changed; no further local repetition was performed"
+    ],
+    "outdated": [
+      "Baseline runs at d7fd69cc5b4dd393f06fd9d121b48b676d65b24e remain valid only for that baseline and are superseded for acceptance by the exact-head run",
+      "PR #688 still describes expanded native verification as in progress; the completed 14/14 result is recorded here"
+    ],
+    "conflicts": []
+  },
+  "acceptance": {
+    "criterion": "Attach API and non-owner raw SQL observations for AC-01, AC-02, AC-03, AC-06, AC-12, and AC-14 plus UI results, with successful incomplete evidence visibly distinct from failed producer outcomes, and no sign or reviewer completion",
+    "result": "Satisfied inside the disposable synthetic harness; the unsigned draft is checked, corrected, reconciled by original key, and revalidated, while producer and evidence failures are rejected atomically",
+    "noReviewerOrSigning": true
+  },
+  "evidenceCustody": {
+    "custodian": "YousefE1bana",
+    "location": "D:/ECU/SHIFAA-Overnight-Delivery-2026-12-11 with the hosted run artifact retained under t030-hosted-artifact",
+    "verification": "Re-read the retained raw receipts and matched their SHA-256 digests, and re-downloaded the hosted run artifact to compare each summary digest",
+    "unavailable": "Amira Saad's private handheld raw receipt index was not accessible here, so those exact private bytes were not re-hashed; #688, its branch, and hosted run 48610879257 remain the attributable public locators"
+  },
+  "exclusions": [
+    "Human bilingual acceptance",
+    "Native assistive technology and physical-device acceptance",
+    "Clinical or production readiness"
+  ]
+}

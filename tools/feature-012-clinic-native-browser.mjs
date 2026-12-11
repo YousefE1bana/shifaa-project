@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { prescribingCopy } from '../apps/clinic/src/app/prescriptions/prescribing-copy.ts';
+import { feature012Copy } from '../packages/i18n/src/feature-012.ts';
 
 export const clinicNativeOrigin = 'http://127.0.0.1:18129';
 const nextOrigin = 'http://127.0.0.1:18130';
@@ -74,6 +75,7 @@ function relay(child) {
 }
 
 async function openBrowserGateway(call, evidence) {
+  let loseCorrection = false;
   function unavailable(response) {
     if (response.headersSent) response.destroy();
     else response.writeHead(502).end();
@@ -106,16 +108,30 @@ async function openBrowserGateway(call, evidence) {
     try {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
+      const path = new URL(request.url, clinicNativeOrigin).pathname;
       const result = await call({
         op: 'api',
         request: {
           method: request.method,
-          url: new URL(request.url, clinicNativeOrigin).pathname,
+          url: path,
           headers: request.headers,
           payload: chunks.length ? Buffer.concat(chunks).toString('utf8') : undefined,
         },
       });
       evidence.lastHttpStatus = result.status;
+      if (
+        loseCorrection &&
+        request.method === 'PATCH' &&
+        /^\/v1\/prescriptions\/[^/]+$/.test(path)
+      ) {
+        // Truncate the response after the real Core API has committed. Sending headers first
+        // prevents Chromium from treating the closed connection as an unsent request.
+        loseCorrection = false;
+        evidence.lostCorrectionHttpStatus = result.status;
+        response.writeHead(result.status, result.headers);
+        response.write(result.body.slice(0, 1), () => response.destroy());
+        return;
+      }
       response.writeHead(result.status, result.headers).end(result.body);
     } catch (error) {
       evidence.transportFailed = true;
@@ -151,10 +167,22 @@ async function openBrowserGateway(call, evidence) {
   });
   server.listen(18129, '127.0.0.1', { exclusive: true });
   await once(server, 'listening');
-  return server;
+  return {
+    loseNextCorrection: () => {
+      loseCorrection = true;
+    },
+    close: () => {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
 }
 
-async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
+async function browserSteps(
+  page,
+  rpc,
+  { stopAuth, expireSession, preserveRevision, gateway, evidence },
+) {
   const { cases } = evidence;
   let trial = 'initialization';
   const c = prescribingCopy['en-EG'];
@@ -226,6 +254,61 @@ async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
       page.locator(':focus:is([aria-labelledby="rx-draft"], [aria-labelledby="rx-recovery"])'),
     ).toHaveCount(1);
     cases.push('native-aal2-entry-and-unsigned-create');
+
+    const safety = page.getByRole('region', { name: c.safety });
+    const check = page.getByRole('button', { name: c.check, exact: true });
+    const correction = page.getByRole('button', { name: c.correct, exact: true });
+    const version = (number) => draft.getByText(new RegExp(c.version + '\\s*' + number + '$'));
+    trial = 'explicit-check-of-unsigned-draft';
+    const initial = await clickSafetyCheck(page, check);
+    await expectSavedCheck(safety, initial, 1);
+    await expect(version(1)).toBeVisible();
+    cases.push(trial);
+    await preserveRevision();
+
+    trial = 'correction-response-loss';
+    await draft.getByRole('checkbox', { name: c.substitution, exact: true }).check();
+    await expect(draft.getByText(c.changes, { exact: true })).toBeVisible();
+    await expect(check).toBeDisabled();
+    gateway.loseNextCorrection();
+    await correction.click();
+    evidence.step = 'uncertain-outcome-focus';
+    await expect(
+      page.getByRole('region', {
+        name: feature012Copy['en-EG'].errors.uncertain.title,
+        exact: true,
+      }),
+    ).toBeFocused();
+    assert.equal(evidence.lostCorrectionHttpStatus, 200);
+    evidence.step = 'last-saved-revision-during-recovery';
+    await expect(version(1)).toBeVisible();
+    await expect(correction).toBeDisabled();
+    evidence.step = 'previous-check-during-recovery';
+    await expect(safety.getByRole('heading', { name: c.historical, exact: true })).toBeVisible();
+    cases.push(trial);
+
+    trial = 'original-correction-reconciliation';
+    await page
+      .getByRole('button', {
+        name: feature012Copy['en-EG'].actions.reconcileOriginalKey,
+        exact: true,
+      })
+      .click();
+    await expect(version(2)).toBeVisible();
+    await expect(draft.getByText(c.noChanges, { exact: true })).toBeVisible();
+    await expect(correction).toBeDisabled();
+    cases.push(trial);
+
+    trial = 'corrected-draft-current-evidence';
+    const recheck = page.getByRole('button', { name: c.recheck, exact: true });
+    const current = await clickSafetyCheck(page, recheck);
+    await expectSavedCheck(safety, current, 2);
+    assert.notEqual(current.checkRef, initial.checkRef);
+    assert.notEqual(current.receipt.receiptId, initial.receipt.receiptId);
+    await expect(page.locator('[data-assessment="not_fully_checked"]')).toBeVisible();
+    await expect(recheck).toHaveCount(0);
+    cases.push(trial);
+
     trial = 'aal1-denial';
     await rpc({ op: 'aal1' });
     cases.push('native-aal1-prescribing-denied');
@@ -283,11 +366,37 @@ async function browserSteps(page, rpc, stopAuth, expireSession, evidence) {
   }
 }
 
+async function clickSafetyCheck(page, button) {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (item) =>
+        new URL(item.url()).pathname.endsWith('/safety-checks') &&
+        item.request().method() === 'POST',
+    ),
+    button.click(),
+  ]);
+  assert.equal(response.status(), 200);
+  return response.json();
+}
+
+async function expectSavedCheck(safety, result, version) {
+  const c = prescribingCopy['en-EG'];
+  assert.equal(result.prescriptionVersion, version);
+  assert.equal(result.overallAssessment, 'not_fully_checked');
+  assert.equal(result.mechanismOutcome, 'not_fully_checked');
+  assert.ok(result.sources.some(({ sourceState }) => sourceState === 'verified_empty'));
+  await expect(safety.getByRole('heading', { name: c.result, exact: true })).toBeVisible();
+  await expect(safety.getByText(c.incomplete, { exact: true })).toBeVisible();
+  await expect(safety.getByText(result.evidenceRevision, { exact: true })).toBeVisible();
+  await expect(safety.getByText(result.receipt.receiptId, { exact: true })).toBeVisible();
+}
+
 export async function runClinicNativeBrowser({
   root,
   startApi,
   stopAuth,
   expireSession,
+  preserveRevision,
   evidence,
 }) {
   evidence.phase = 'loopback-port-admission';
@@ -351,7 +460,13 @@ export async function runClinicNativeBrowser({
     });
     page.setDefaultTimeout(15_000);
     evidence.phase = 'browser-cases';
-    const result = await browserSteps(page, call, stopAuth, expireSession, evidence);
+    const result = await browserSteps(page, call, {
+      stopAuth,
+      expireSession,
+      preserveRevision,
+      gateway,
+      evidence,
+    });
     assert.equal(evidence.transportFailed, undefined, 'The browser transport failed');
     evidence.phase = 'shutdown';
     const apiExit = once(api, 'exit');
@@ -363,10 +478,7 @@ export async function runClinicNativeBrowser({
     try {
       if (browser) await browser.close();
     } finally {
-      if (gateway) {
-        gateway.close();
-        gateway.closeAllConnections();
-      }
+      gateway?.close();
       if (api?.exitCode === null) api.stdin.end();
       if (next.exitCode === null) next.kill();
     }

@@ -71,6 +71,7 @@ function requireProof(condition, observation) {
 
 const encounter = '/v1/encounters/f0110000-0000-4000-8400-000000000001/prescriptions';
 let originalAuthorizedRequest;
+let committedCorrection;
 let lastSession;
 const calls = [];
 
@@ -126,6 +127,20 @@ async function invoke(input) {
   if (request.url === encounter && response.statusCode === 201) {
     assert.equal(body.safetyResult.overallAssessment, 'not_fully_checked');
     originalAuthorizedRequest = request;
+  }
+  if (request.method === 'PATCH' && response.statusCode === 200) {
+    const key = request.headers['idempotency-key'];
+    const requestId = response.headers['x-request-id'];
+    requireProof(key && requestId && body.prescription.version === 2, 'corrected-draft-version');
+    if (committedCorrection) {
+      requireProof(key === committedCorrection.key, 'original-correction-key');
+      requireProof(requestId === committedCorrection.requestId, 'original-correction-request');
+      requireProof(response.payload === committedCorrection.payload, 'original-correction-receipt');
+      observation.name = 'original-correction-replayed';
+    } else {
+      committedCorrection = { key, requestId, payload: response.payload };
+      observation.name = 'correction-committed';
+    }
   }
   calls.push(observation);
   return { status: response.statusCode, headers: response.headers, body: response.payload };

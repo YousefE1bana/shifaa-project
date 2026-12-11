@@ -6250,7 +6250,7 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gatew
   const instance = sql(db, "SELECT instance_id FROM auth.users WHERE id='" + actor + "';").trim();
   assert.match(instance, /^[a-f0-9-]{36}$/);
   if (gateway) {
-    stage = 'T028 real Clinic browser through Core API and disposable native Auth';
+    stage = 'US1 real Clinic browser through Core API and disposable native Auth';
     const { runClinicNativeBrowser } = await import('./feature-012-clinic-native-browser.mjs');
     const args = [
       ...settings.prefix,
@@ -6264,9 +6264,30 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gatew
       instance,
     ];
     result.browserProgress = { cases: [] };
+    const originalHistory = () =>
+      sql(
+        db,
+        `
+      SELECT encode(sha256(convert_to(jsonb_build_object(
+        'revision', to_jsonb(r),
+        'items', (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id)
+          FROM clinical.prescription_items i WHERE i.prescription_revision_id=r.id),
+        'checks', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id)
+          FROM clinical.prescription_safety_checks c WHERE c.prescription_revision_id=r.id),
+        'snapshots', (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id)
+          FROM clinical.f012_evidence_snapshots s WHERE s.prescription_revision_id=r.id)
+      )::text, 'UTF8')), 'hex')
+      FROM clinical.prescription_revisions r WHERE r.prescription_version=1;
+    `,
+      ).trim();
+    let historyBeforeCorrection;
     result.browser = await runClinicNativeBrowser({
       root,
       evidence: result.browserProgress,
+      preserveRevision: () => {
+        historyBeforeCorrection = originalHistory();
+        assert.match(historyBeforeCorrection, /^[a-f0-9]{64}$/);
+      },
       startApi: () => {
         assert.equal(checkContainer(probe).State.Running, true);
         return spawn(hostExecutable('docker', settings.options.env), args, {
@@ -6296,16 +6317,62 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gatew
     assert.equal(result.browser.calls.filter(({ status }) => status === 201).length, 1);
     assert.equal(result.browser.calls.find(({ url }) => url === '/v1/auth/logout')?.status, 200);
     assert.equal(result.browser.calls.at(-1)?.status, 503);
-    const effects = sql(
-      db,
-      'SELECT (SELECT count(*) FROM clinical.prescriptions),' +
-        ' (SELECT count(*) FROM clinical.prescription_revisions),' +
-        ' (SELECT count(*) FROM clinical.prescription_safety_checks),' +
-        ' (SELECT count(*) FROM platform.idempotency_records WHERE ' +
-        " resource_type='f012-canonical-receipt' AND state='completed');",
+    assert.equal(
+      result.browser.calls.filter(({ name }) => name === 'correction-committed').length,
+      1,
     );
-    assert.equal(effects.trim(), '1|1|1|1');
-    result.effects = { prescriptions: 1, revisions: 1, checks: 1, completedReceipts: 1 };
+    assert.equal(
+      result.browser.calls.filter(({ name }) => name === 'original-correction-replayed').length,
+      1,
+    );
+    assert.equal(originalHistory(), historyBeforeCorrection);
+    const effects = JSON.parse(
+      sql(
+        db,
+        `
+        SELECT jsonb_build_object(
+          'prescriptions', (SELECT count(*) FROM clinical.prescriptions),
+          'version', p.version,
+          'substitutionAllowed', p.substitution_allowed,
+          'unsigned', p.status='draft' AND p.signed_revision_id IS NULL,
+          'revisions', (SELECT count(*) FROM clinical.prescription_revisions),
+          'checks', (SELECT count(*) FROM clinical.prescription_safety_checks),
+          'snapshots', (SELECT count(*) FROM clinical.f012_evidence_snapshots),
+          'completedReceipts', (SELECT count(*) FROM platform.idempotency_records
+            WHERE resource_type='f012-canonical-receipt' AND state='completed'),
+          'atomicEffects', (SELECT jsonb_agg(jsonb_build_array(o.action, r.prescription_version)
+            ORDER BY r.prescription_version, o.action)
+            FROM clinical.f012_unsigned_commit_obligations o
+            JOIN clinical.prescription_safety_checks c ON c.id=o.check_id
+            JOIN clinical.prescription_revisions r ON r.id=c.prescription_revision_id
+            JOIN audit.events a ON a.id=o.audit_event_id AND a.occurred_at=o.audit_at
+              AND a.resource_id=p.id AND a.resource_version=r.prescription_version
+              AND a.outcome='success'
+            JOIN platform.outbox_events b ON b.id=o.outbox_event_id AND b.payload='{}'::jsonb
+            JOIN platform.idempotency_records i ON i.id=o.receipt_record_id AND i.resource_id=p.id
+              AND i.state='completed'
+            WHERE o.prescription_id=p.id)
+        ) FROM clinical.prescriptions p;
+      `,
+      ),
+    );
+    assert.deepEqual(effects, {
+      prescriptions: 1,
+      version: 2,
+      substitutionAllowed: true,
+      unsigned: true,
+      revisions: 2,
+      checks: 4,
+      snapshots: 4,
+      completedReceipts: 4,
+      atomicEffects: [
+        ['createPrescription', 1],
+        ['runPrescriptionSafety', 1],
+        ['runPrescriptionSafety', 2],
+        ['updatePrescription', 2],
+      ],
+    });
+    result.effects = { ...effects, originalHistoryPreserved: true };
     return;
   }
   if (draftCases) {

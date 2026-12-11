@@ -97,6 +97,25 @@ remain `NOT_APPROVED`.
 · [T028 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t028.json)
 · [T029 evidence](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t029.json)
 
+## F012 US1 checkpoint update, 2026-12-11
+
+T030 closes the US1 engineering checkpoint on candidate
+`e3c50db5d09c909c5b28b3074736738040dc5cd3`. The hosted candidate job passed the
+real Clinic native TOTP entry journey 14/14 with resources preserved, alongside
+55/55 non-owner forced-RLS assertions, 16/16 checkpoint composition, 21/21
+roster, 48/48 fresh and 48/48 upgrade schema, and both source fences. The
+inherited 29/29 draft, 10/10 route, and atomicity SQL receipts stay bound to
+`13259f2`, where no product, migration, contract, or checkpoint tool differs.
+The predecessor implementation by Amira Saad stays preserved in draft PR #688
+after the recorded ownership reconciliation on #541. Native screen-reader and
+human bilingual acceptance remain separate, independent specialist assurance
+stays OPEN under #658, and clinical and production readiness remain
+`NOT_APPROVED`.
+
+[T030 receipt](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/t030.json)
+· [US1 checkpoint](../../specs/012-prescription-safety-governed-overrides/evidence/implementation/us1-checkpoint.json)
+· [Preserved draft PR #688](https://github.com/YousefE1bana/shifaa-project/pull/688)
+
 [F012 task ledger](../../specs/012-prescription-safety-governed-overrides/tasks.md)
 · [Current GitHub PRs](https://github.com/YousefE1bana/shifaa-project/pulls)
 · [Authority map](SHIFAA-Current-Authority-Map-v1.md)
