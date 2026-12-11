@@ -39,7 +39,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001205_f012_review.sql`,
-    '2e253d48ebeac4ff9b73f28b073b07405fabe63ec53d3e6df80ed811430fb336',
+    '86c86e52b61f9e12c4e640711d56b6957c93ad5a385c1879542341d163298ad7',
   ],
   [
     `${directory}/20261112001209_f003_workforce_eligibility.sql`,

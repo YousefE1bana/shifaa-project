@@ -65,10 +65,12 @@ SELECT :'f_revision', :'f_item', 'SYNTHETIC_CASE_0001', decode(repeat('02',32),'
 
 WITH snapshots AS (
   INSERT INTO clinical.f012_evidence_snapshots(patient_id, prescription_revision_id, source_set_digest,
-    captured_at, technical_level, mechanism_context, mechanism_approval_ref, payload_contract_id,
+    captured_at, technical_level, mechanism_context, mechanism_approval_ref,
+    mechanism_manifest_digest, source_set_revision, payload_contract_id,
     payload_key_ref, payload_nonce, payload_ciphertext, payload_auth_tag)
   SELECT :'f_patient', :'f_revision', decode(repeat(digest,32),'hex'), now(), 'T2',
-         context, 'synthetic-t032-mechanism', contract, key_ref, nonce, ciphertext, auth_tag
+         context, 'synthetic-t032-mechanism', decode(repeat('19',32),'hex'), 'synthetic-t032-source',
+         contract, key_ref, nonce, ciphertext, auth_tag
   FROM t032_payload CROSS JOIN (VALUES ('W-M','10'), ('W-NA','11'), ('N','12'), ('N','13'), ('E','14')) fixture(context,digest)
   RETURNING id, mechanism_context, mechanism_approval_ref, source_set_digest
 ), checks AS (

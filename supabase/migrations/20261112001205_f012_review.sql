@@ -250,7 +250,8 @@ BEGIN
     RAISE EXCEPTION 'F012 review history cannot be deleted' USING ERRCODE = '23514';
   END IF;
   IF TG_TABLE_NAME = 'override_requests' THEN
-    IF OLD.state = 'live' AND NEW.version = OLD.version + 1 AND NEW.updated_at >= OLD.updated_at
+    IF (OLD.state = 'live' OR NEW.state = OLD.state)
+      AND NEW.version = OLD.version + 1 AND NEW.updated_at >= OLD.updated_at
       AND (NEW.state <> 'expired' OR pg_catalog.clock_timestamp() >= OLD.expires_at)
       AND (to_jsonb(NEW) - ARRAY['state','version','updated_at']) =
           (to_jsonb(OLD) - ARRAY['state','version','updated_at']) THEN RETURN NEW; END IF;
@@ -288,6 +289,16 @@ DECLARE
   request clinical.override_requests%ROWTYPE;
   review_lane clinical.override_review_lanes%ROWTYPE;
 BEGIN
+  IF TG_TABLE_NAME = 'override_requests' AND TG_OP = 'UPDATE' THEN
+    IF OLD.state <> 'live' AND NOT EXISTS (
+      SELECT FROM clinical.override_review_lanes lane
+      JOIN clinical.override_review_assignments assignment ON assignment.lane_id = lane.id
+      WHERE lane.request_id = NEW.id AND lane.current_assignment_id IS NULL
+        AND assignment.released_at IS NOT NULL AND assignment.xmin = pg_catalog.pg_current_xact_id()::xid
+    ) THEN
+      RAISE EXCEPTION 'F012 terminal request only records own release' USING ERRCODE = '23514';
+    END IF;
+  END IF;
   CASE TG_TABLE_NAME
     WHEN 'override_requests' THEN origin_id := NEW.id;
     WHEN 'override_review_lanes' THEN review_lane_id := NEW.id;
