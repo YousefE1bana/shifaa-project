@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-11",
+  "branch": "codex/issue-541-t031-us2-review",
+  "startingMain": "3f53ff6ef8386ed25595f8941d67d14fecc05fba",
+  "scope": "T031 to T033, F012 US2 normal pharmacist review",
+  "assessment": "not_fully_checked",
+  "status": "CONTRACT_BASIS_RECORDED_NOT_IMPLEMENTED",
+  "sources": [
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/spec.md",
+      "used": {
+        "lines 183-185": "FR-SAFE-004/005/006 requirement statements",
+        "lines 240-268": "guarded transition table and independence rules; every action re-evaluates native session, action, purpose, facility, roster validity, independence and evidence",
+        "line 63 and 80": "assignment lease, request lifetime, separate mechanism clock; equality at expiry denies"
+      }
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/data-model.md",
+      "used": {
+        "§1 lines 10-14": "identity, version, digest, protected payload, RESTRICT FK rules",
+        "§2 lines 27-31": "exact proposed columns for warning_acknowledgements, override_requests, override_review_lanes, override_review_assignments, override_review_decisions",
+        "§3 lines 41-43": "clinicalEvidenceDigest and relianceDigest composition",
+        "§4 lines 49-60": "claim/release/takeover/decision guards and denied behavior",
+        "§5 lines 86-108": "lock ranks, race outcomes including decision/release and equality expiry",
+        "§6 lines 111-123": "forced RLS and field disclosure ceilings"
+      }
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/tasks.md",
+      "used": {
+        "T031": "policy boundaries 5/30 minutes, min rule, equality expired, no renewal; normal review claim/release/takeover/reject; independence; AC-04/05/06/08/10",
+        "T032": "four review tables, capture relations, forced RLS, named functions, non-owner negatives",
+        "T033": "four narrow mutations, reject blocks sign, one valid holder, stale conflict without old payload"
+      }
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/contracts/openapi.yaml",
+      "used": {
+        "lines 530-560": "POST /detected-issues/{issueId}/override-requests (requestContraindicatedOverride)",
+        "lines 604-650": "POST /override-requests/{overrideId}/decisions (decideOverride, approve or reject only)",
+        "lines 955-1000": "GET /override-review-cases (getOverrideReviewCases, scoped metadata only)",
+        "lines 1103-1160": "POST /override-requests/{overrideId}/assignment-transitions (transitionOverrideReviewAssignment: claim, release_own, takeover_invalid; server-derived assignee; initial assignmentVersion 1; no clinical payload)"
+      }
+    },
+    {
+      "path": "packages/core/src/feature-012",
+      "used": {
+        "digests.ts": "relianceDigest already exists and is the decision binding input",
+        "prescribing-policy.ts": "pure policy style, closed value sets, no runtime I/O",
+        "index.ts": "public export surface"
+      }
+    },
+    {
+      "path": "supabase/migrations/20261112001204_f012_prescribing.sql",
+      "used": {
+        "lines 181-378": "established pattern: clinical tables, forced RLS loop over relations, per-relation shifaa_api SELECT policies, executor role grants"
+      }
+    },
+    {
+      "path": "supabase/migrations/20261112001216_f012_prescribing_routes.sql",
+      "used": {
+        "lines 5-79": "route-level policies and dedicated executor with fixed search_path; EXECUTE granted only to shifaa_api"
+      }
+    }
+  ],
+  "resolvedDecisions": [
+    {
+      "decision": "Migration is authored as supabase/migrations/20261112001217_f012_review.sql, not infra/db/migrations/feature-012-review.sql",
+      "basis": "tools/verify-feature-012-harness.mjs asserts the filename pattern ^supabase/migrations/\\d{14}_[a-z0-9_]+\\.sql$ and every F012 schema migration since T023 lives there",
+      "effect": "tasks.md wording for the path is stale; the deliverable is unchanged"
+    },
+    {
+      "decision": "Assignment deadline is exactly min(claimed_at + 5 minutes, request.expires_at, designation.valid_until, plus any earlier evidence invalidity)",
+      "basis": "data-model §2 override_review_assignments and §4 claim/expiry rows",
+      "effect": "the deadline is derived from immutable claimed_at at read time and never materialized as extendable authority"
+    },
+    {
+      "decision": "Request deadline is immutable created_at + 30 minutes with no extension, and equality now >= deadline denies",
+      "basis": "data-model §2 override_requests and §4 expiry rows",
+      "effect": "replay and heartbeat recompute the same deadline; no renewal path is exposed"
+    },
+    {
+      "decision": "Independence compares underlying persons, not accounts; a second account of an already involved person cannot claim or decide",
+      "basis": "spec lines 260-261 and AC-06",
+      "effect": "policy preflight takes person identities for requester, attending, second physician and pharmacist"
+    },
+    {
+      "decision": "Reject is terminal for the request and blocks signing; a second terminal or late decision is denied rather than rewritten",
+      "basis": "data-model §4 lane decision and sign rows",
+      "effect": "T033 adds the reject path only; approve remains bound to the US2 lane decision without exercising sign"
+    },
+    {
+      "decision": "Assignment transitions stay a single narrow operation with claim, release_own and takeover_invalid only, and the assignee is always server-derived",
+      "basis": "OpenAPI transitionOverrideReviewAssignment and data-model §4",
+      "effect": "no caller-supplied assignee and no fourth transition"
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Does T031's 'less than 5 min availability' mean the native qualifying-factor freshness ceiling or the assignment lease window?",
+      "resolution": "The OpenAPI authorization clause refers to a qualifying factor of at most 5 minutes while data-model §2 refers to a 5-minute assignment lease; both must hold, so the tests assert the native freshness probe and the lease boundary separately rather than merging them",
+      "blocking": false
+    },
+    {
+      "question": "Which route paths does the runtime expose for the four review operations before generated-client publication?",
+      "resolution": "Follow the installed T026 prescribing-route pattern in services/api/src/modules/feature-012 rather than inventing new paths",
+      "blocking": false
+    }
+  ],
+  "nextActions": [
+    "T031: author review-policy tests plus the pure policy module for the 5/30 minute boundaries, min rule, equality expiry, no renewal, independence and transition preflight",
+    "T031: author normal review integration tests for claim, release, takeover and reject, including the second-account self-review negative",
+    "T032: author the review migration with forced RLS, route policies, named functions and non-owner SQL negatives",
+    "T033: author the four narrow mutations with reject blocking sign, one valid holder and stale-binding conflict without old payload"
+  ]
+}
