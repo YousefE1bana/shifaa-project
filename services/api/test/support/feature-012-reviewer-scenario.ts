@@ -1905,9 +1905,9 @@ async function runInstalledReviewerCurrentness() {
       assert.ok(priorCheck?.live);
       await fixtureWriter(
         (tx) => tx`
-        UPDATE f012_s4_fixture.heads SET head = ${digest(['material synthetic allergy change'])},
+        UPDATE f012_s4_fixture.heads SET head = ${digest(['material synthetic content change'])},
           member = ${randomUUID()}::uuid, updated_at = clock_timestamp()
-        WHERE producer = ${allergy.producer}
+        WHERE producer = ${content.producer}
       `,
       );
       const checkedIssue = await captureCorrectedIssue(3, true);
@@ -1919,7 +1919,7 @@ async function runInstalledReviewerCurrentness() {
         fixtureWriter(
           (tx) => tx`
         UPDATE f012_s4_fixture.captured SET contract = ${contract}
-        WHERE snapshot = ${newerIssue.snapshotId}::uuid AND producer = ${allergy.producer}
+        WHERE snapshot = ${newerIssue.snapshotId}::uuid AND producer = ${content.producer}
       `,
         );
       await setPriorContract('wrong');
