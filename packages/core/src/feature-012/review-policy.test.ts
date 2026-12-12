@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  assignmentDeadline,
+  assignmentEffectiveDeadline,
+  assignmentLeaseCeiling,
   evaluateAssignmentTransition,
   evaluateNormalRequest,
   evaluateReviewDecision,
@@ -56,7 +57,7 @@ const holder = {
   personId: 'reviewer',
   accountId: 'reviewer-account',
   assignmentRef: 'a1',
-  expiresAt: now + minute,
+  leaseExpiresAt: now + minute,
 } as const;
 
 describe('P1 authoritative deadlines', () => {
@@ -64,26 +65,38 @@ describe('P1 authoritative deadlines', () => {
     ['claim plus five minutes', {}, 5 * minute],
     ['request expiry', { requestExpiresAt: now + 4 * minute }, 4 * minute],
     ['designation end', { designationExpiresAt: now + 3 * minute }, 3 * minute],
-    ['earlier evidence invalidity', { evidenceInvalidAt: now + 2 * minute }, 2 * minute],
     [
       'earliest of overlapping bounds',
       {
         requestExpiresAt: now + 4 * minute,
         designationExpiresAt: now + 2 * minute,
-        evidenceInvalidAt: now + 3 * minute,
       },
       2 * minute,
     ],
-  ] as const)('limits an assignment by %s', (_label, bounds, duration) => {
-    expect(assignmentDeadline({ ...caps, ...bounds })).toBe(now + duration);
+  ] as const)('limits the immutable lease by %s', (_label, bounds, duration) => {
+    expect(assignmentLeaseCeiling({ ...caps, ...bounds })).toBe(now + duration);
   });
 
-  it('never extends a lease when any source limit moves earlier', () => {
-    for (const minutes of [0, 1, 2, 4, 5, 7, 30]) {
-      const earlier = assignmentDeadline({ ...caps, evidenceInvalidAt: now + minutes * minute });
-      expect(earlier).toBeLessThanOrEqual(assignmentDeadline(caps));
-    }
-  });
+  it.each([
+    [undefined, 5],
+    [2, 2],
+    [5, 5],
+    [7, 5],
+  ])(
+    'applies evidence cutoff %s against the same stored lease ceiling',
+    (cutoffMinutes, effectiveMinutes) => {
+      const leaseExpiresAt = assignmentLeaseCeiling(caps);
+      const deadline =
+        cutoffMinutes === undefined
+          ? assignmentEffectiveDeadline({ leaseExpiresAt })
+          : assignmentEffectiveDeadline({
+              leaseExpiresAt,
+              evidenceInvalidAt: now + cutoffMinutes * minute,
+            });
+      expect(deadline).toBe(now + effectiveMinutes * minute);
+      expect(leaseExpiresAt).toBe(now + 5 * minute);
+    },
+  );
 
   it.each([8, 30])('keeps the explicitly selected %i minute request expiry', (minutes) => {
     const expiresAt = now + minutes * minute;
@@ -114,7 +127,8 @@ describe('P1 authoritative deadlines', () => {
 
   it.each([
     ['request', { requestExpiresAt: now }],
-    ['assignment', { holder: { ...holder, expiresAt: now } }],
+    ['assignment lease', { holder: { ...holder, leaseExpiresAt: now } }],
+    ['earlier evidence cutoff', { holder: { ...holder, evidenceInvalidAt: now } }],
   ] as const)('denies a decision exactly at %s expiry', (_label, state) => {
     expect(evaluateReviewDecision({ ...live, holder, ...state }, binding, 'a1', 'approve')).toEqual(
       {
@@ -124,7 +138,7 @@ describe('P1 authoritative deadlines', () => {
   });
 
   it('allows a current holder one millisecond before the deadline', () => {
-    const state = { ...live, holder: { ...holder, expiresAt: now + 1 } };
+    const state = { ...live, holder: { ...holder, evidenceInvalidAt: now + 1 } };
     expect(evaluateReviewDecision(state, binding, 'a1', 'approve')).toEqual({
       kind: 'allowed',
       laneState: 'approved',
@@ -282,19 +296,26 @@ describe('current independence, CAS and reliance', () => {
   });
 
   it('protects a valid holder and permits takeover only with established invalidity', () => {
-    expect(evaluateAssignmentTransition({ ...live, holder }, binding, 'takeover_invalid')).toEqual({
+    const contender = {
+      ...live,
+      reviewer: { personId: 'contender', accountId: 'contender-account', authority: 'current' },
+    } as const;
+    const beforeCutoff = { ...contender, holder: { ...holder, evidenceInvalidAt: now + 1 } };
+    expect(evaluateAssignmentTransition(beforeCutoff, binding, 'takeover_invalid')).toEqual({
       kind: 'denied',
     });
-    expect(evaluateAssignmentTransition(live, binding, 'takeover_invalid')).toEqual({
+    expect(evaluateAssignmentTransition(contender, binding, 'takeover_invalid')).toEqual({
       kind: 'denied',
     });
-    const invalid = { ...live, holder: { ...holder, expiresAt: now } };
-    expect(evaluateAssignmentTransition(invalid, binding, 'takeover_invalid')).toMatchObject({
+    const atCutoff = { ...beforeCutoff, now: now + 1 };
+    expect(evaluateAssignmentTransition(atCutoff, binding, 'takeover_invalid')).toEqual({
       kind: 'allowed',
+      action: 'takeover_invalid',
+      assignee: { personId: 'contender', accountId: 'contender-account' },
     });
     expect(
       evaluateAssignmentTransition(
-        { ...live, holder: { status: 'unknown' } },
+        { ...contender, holder: { status: 'unknown' } },
         binding,
         'takeover_invalid',
       ),
@@ -385,5 +406,25 @@ describe('current independence, CAS and reliance', () => {
       ),
     ).toBe(false);
     expect(approved.relianceDigest).toBe('bound');
+  });
+
+  it('ends own release and approval reliance at the authoritative evidence cutoff', () => {
+    const beforeCutoff = {
+      ...live,
+      decisionState: 'approved',
+      holder: { ...holder, evidenceInvalidAt: now + 1 },
+    } as const;
+    const atCutoff = { ...beforeCutoff, now: now + 1 };
+    const approved = { evidenceRevision: 'e1', assignmentRef: 'a1', relianceDigest: 'bound' };
+
+    expect(evaluateAssignmentTransition(beforeCutoff, binding, 'release_own')).toEqual({
+      kind: 'allowed',
+      action: 'release_own',
+    });
+    expect(evaluateAssignmentTransition(atCutoff, binding, 'release_own')).toEqual({
+      kind: 'denied',
+    });
+    expect(normalApprovalCurrent(beforeCutoff, approved, 'bound')).toBe(true);
+    expect(normalApprovalCurrent(atCutoff, approved, 'bound')).toBe(false);
   });
 });

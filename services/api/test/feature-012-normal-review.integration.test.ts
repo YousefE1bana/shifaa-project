@@ -6,7 +6,7 @@ type ReviewAction =
   | 'discover'
   | 'detail'
   | 'claim'
-  | 'release'
+  | 'release_own'
   | 'takeover'
   | 'decide';
 type Actor = 'prescriber' | 'reviewer' | 'otherReviewer' | 'prescriberSecondAccount';
@@ -29,13 +29,32 @@ type Effects = {
   receipts: number;
 };
 
+type ReviewReadback = {
+  requestVersion: number;
+  assignmentVersion: number;
+  laneState: 'pending' | 'approved' | 'rejected';
+  currentAssignmentRef: string | null;
+  assignment: {
+    ref: string;
+    claimedAt: string;
+    leaseExpiresAt: string;
+    releasedAt: string | null;
+  };
+  decision: Readonly<{
+    ref: string;
+    evidenceRevision: string;
+    signatureEvidenceRef: string;
+    signatureDigest: string;
+  }> | null;
+};
+
 // T034–T036 supply the admitted identities, installed API driver, and independent SQL readback.
 type AdmittedReviewScenario = {
   prepare(context: 'W-M' | 'W-NA' | 'N'): Promise<void>;
   invoke(input: ScenarioInput): Promise<Response>;
   effects(): Promise<Effects>;
   request(): Promise<{ createdAt: string; expiresAt: string; state: string }>;
-  assignmentDeadline(): Promise<string>;
+  reviewReadback(): Promise<ReviewReadback>;
   setActionClock(boundary: 'requestExpiry' | 'assignmentExpiry'): Promise<void>;
   setNativeFactorAge(milliseconds: number): Promise<void>;
   invalidateEvidence(): Promise<void>;
@@ -78,6 +97,33 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
   async function claim() {
     await openRequest();
     await accept({ actor: 'reviewer', action: 'claim' }, 200);
+  }
+
+  async function releaseOwn() {
+    const before = await scenario.reviewReadback();
+    const request = await scenario.request();
+    const effects = await scenario.effects();
+    expect(before.assignment.releasedAt).toBeNull();
+    expect(before.currentAssignmentRef).toBe(before.assignment.ref);
+    await accept({ actor: 'reviewer', action: 'release_own' }, 200);
+    const after = await scenario.reviewReadback();
+    expect(after).toEqual({
+      ...before,
+      requestVersion: before.requestVersion + 1,
+      assignmentVersion: before.assignmentVersion + 1,
+      currentAssignmentRef: null,
+      assignment: { ...before.assignment, releasedAt: expect.any(String) },
+    });
+    expect(Date.parse(after.assignment.releasedAt ?? '')).toBeGreaterThanOrEqual(
+      Date.parse(before.assignment.claimedAt),
+    );
+    expect(await scenario.request()).toEqual(request);
+    expect(await scenario.effects()).toEqual({
+      ...effects,
+      audit: effects.audit + 1,
+      outbox: effects.outbox + 1,
+      receipts: effects.receipts + 1,
+    });
   }
 
   it.each([
@@ -176,6 +222,39 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
     await deny({ actor: 'reviewer', action: 'detail' }, 403);
   });
 
+  it('releases a current own assignment and ends detail access', async () => {
+    await claim();
+    await accept({ actor: 'reviewer', action: 'detail' }, 200);
+    await releaseOwn();
+    await deny({ actor: 'reviewer', action: 'detail' }, 403);
+    await accept({ actor: 'otherReviewer', action: 'claim' }, 200);
+  });
+
+  it.each([
+    ['a different reviewer', 'otherReviewer', false],
+    ['a revoked holder', 'reviewer', true],
+  ] as const)(
+    'denies release_own by %s with no assignment change',
+    async (_label, actor, revoke) => {
+      await claim();
+      if (revoke) await scenario.revokeHolder();
+      const before = await scenario.reviewReadback();
+      await deny({ actor, action: 'release_own' }, 403);
+      expect(await scenario.reviewReadback()).toEqual(before);
+    },
+  );
+
+  it('releases a still-current terminal readback without altering its rejection or signature', async () => {
+    await claim();
+    await accept({ actor: 'reviewer', action: 'decide', patch: { decision: 'reject' } }, 200);
+    expect((await scenario.request()).state).toBe('rejected');
+    expect((await scenario.reviewReadback()).decision).not.toBeNull();
+    await accept({ actor: 'reviewer', action: 'detail' }, 200);
+    await releaseOwn();
+    await deny({ actor: 'reviewer', action: 'detail' }, 403);
+    await deny({ actor: 'otherReviewer', action: 'claim' }, 409);
+  });
+
   it('conflicts on changed evidence and returns no old case payload', async () => {
     await claim();
     await scenario.invalidateEvidence();
@@ -216,10 +295,10 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
     expect(await scenario.request()).toEqual(originalRequest);
     const assignment = { actor: 'reviewer', action: 'claim', key: 'original-claim' } as const;
     await accept(assignment, 200);
-    const originalDeadline = await scenario.assignmentDeadline();
+    const originalAssignment = await scenario.reviewReadback();
     const committed = await scenario.effects();
     await accept(assignment, 200);
-    expect(await scenario.assignmentDeadline()).toBe(originalDeadline);
+    expect(await scenario.reviewReadback()).toEqual(originalAssignment);
     expect(await scenario.effects()).toEqual(committed);
     await deny({ actor: 'reviewer', action: 'claim', patch: { action: 'heartbeat' } }, 400);
   });

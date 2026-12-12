@@ -22,7 +22,13 @@ export type ReviewBinding = Readonly<{
 }>;
 
 type HeldAssignment = ReviewActor &
-  Readonly<{ status: 'held'; assignmentRef: string; expiresAt: number }>;
+  Readonly<{
+    status: 'held';
+    assignmentRef: string;
+    leaseExpiresAt: number;
+    /** Earlier invalidation established by the server. Unknown evidence uses its own status. */
+    evidenceInvalidAt?: number;
+  }>;
 
 type AssignmentHolder = HeldAssignment | Readonly<{ status: 'unassigned' | 'invalid' | 'unknown' }>;
 
@@ -72,22 +78,23 @@ type AssignmentResult =
   | { kind: 'allowed'; action: 'release_own' }
   | { kind: 'allowed'; action: 'claim' | 'takeover_invalid'; assignee: ReviewActor };
 
-/** Bounds come from the database clock and current authoritative reads. */
-export function assignmentDeadline(
+/** Immutable database lease ceiling. The server supplies all three bounds. */
+export function assignmentLeaseCeiling(
   bounds: Readonly<{
     claimedAt: number;
     requestExpiresAt: number;
     designationExpiresAt: number;
-    evidenceInvalidAt?: number;
   }>,
 ): number {
-  const { claimedAt, requestExpiresAt, designationExpiresAt, evidenceInvalidAt } = bounds;
-  return Math.min(
-    claimedAt + FIVE_MINUTES,
-    requestExpiresAt,
-    designationExpiresAt,
-    evidenceInvalidAt ?? Infinity,
-  );
+  const { claimedAt, requestExpiresAt, designationExpiresAt } = bounds;
+  return Math.min(claimedAt + FIVE_MINUTES, requestExpiresAt, designationExpiresAt);
+}
+
+/** Evaluate current authority against the stored ceiling and any known earlier evidence cutoff. */
+export function assignmentEffectiveDeadline(
+  bounds: Readonly<{ leaseExpiresAt: number; evidenceInvalidAt?: number }>,
+): number {
+  return Math.min(bounds.leaseExpiresAt, bounds.evidenceInvalidAt ?? Infinity);
 }
 
 function reviewText(value: string, limit: number): boolean {
@@ -191,7 +198,7 @@ function ownCurrentAssignment(state: ReviewState): HeldAssignment | undefined {
   const { holder, reviewer } = state;
   if (
     holder.status === 'held' &&
-    unexpired(state.now, holder.expiresAt) &&
+    unexpired(state.now, assignmentEffectiveDeadline(holder)) &&
     holder.personId === reviewer.personId &&
     holder.accountId === reviewer.accountId
   )
@@ -220,11 +227,10 @@ export function evaluateAssignmentTransition(
   if (!pendingLive(state)) return { kind: 'denied' };
 
   const { holder } = state;
+  const heldDeadline = holder.status === 'held' ? assignmentEffectiveDeadline(holder) : undefined;
   const invalidHolder =
     holder.status === 'invalid' ||
-    (holder.status === 'held' &&
-      Number.isFinite(holder.expiresAt) &&
-      state.now >= holder.expiresAt);
+    (heldDeadline !== undefined && Number.isFinite(heldDeadline) && state.now >= heldDeadline);
   const canAcquire = invalidHolder || (action === 'claim' && holder.status === 'unassigned');
   if (!canAcquire) return { kind: 'denied' };
   const { personId, accountId } = state.reviewer;

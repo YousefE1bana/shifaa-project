@@ -8,7 +8,8 @@ export {
 } from './digests.js';
 export { evaluateUnsignedSafety, matchesApprovedUnsignedInput } from './prescribing-policy.js';
 export {
-  assignmentDeadline,
+  assignmentEffectiveDeadline,
+  assignmentLeaseCeiling,
   evaluateAssignmentTransition,
   evaluateNormalRequest,
   evaluateReviewDecision,
