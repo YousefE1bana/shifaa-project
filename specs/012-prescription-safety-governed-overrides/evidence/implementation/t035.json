@@ -99,6 +99,35 @@
       "passed": 53,
       "receiptSha256": "c8caf9ac1dd3af5d09e52c7a6365465c2d4c8e9214d606f319b6b1b0957114a7",
       "retainedResourcesMatched": true
+    },
+    {
+      "source": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
+      "mode": "reviewer-currentness",
+      "passed": 55,
+      "receiptSha256": "aee693546e0ae97ca1fc85cdec0833419e29efc51541c51db73f500dadddafdb",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
+      "mode": "reviewer-authority-native",
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23,
+        "terminalReadback": 7,
+        "nativeAuthority": 15
+      },
+      "receiptSha256": "f1921b9c1a01ae1038e94bf58c3ca1dc2de8c5f59f35aec383aac1a7edd8628c",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
+      "mode": "review-schema-upgrade",
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23
+      },
+      "receiptSha256": "26ee06be06dcec208eb5307e305003538fc3ac02f184f681367498e97cd97c6e",
+      "retainedResourcesMatched": true
     }
   ],
   "assignedDetailApproval": {
@@ -178,12 +207,55 @@
       "reason": "Replay after evidence loss was denied. The assertion expected the wrong public denial code. The corrected assertion checks permission-denied.",
       "receiptSha256": "7f187567a963228fb3cd31357f9a916de131ede74a97aba6c8dd7dfcf3b78851",
       "retainedResourcesMatched": true
+    },
+    {
+      "source": "b201a37ff652c48f3fa44f7ee3aad27c6284b679",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The fixture changed an authoritative head for a verified-empty source. That changed source currentness but did not change the clinical evidence digest.",
+      "receiptSha256": "d9ef5c38992aee87d25dcdd17f65a917b18bcead0fc5503fafda4a17cf0b8948",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "8b012cc4f757383155ca61d261dc2be8577f347e",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "Adding a member to the approved zero-history source made the synthetic mechanism incomplete. The final case changes the already-present content member and head.",
+      "receiptSha256": "894f5d19d1238254f55356508f3b36e7bc93cb9f218320eb61bdfc0460fa0bb9",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "43e40ee54f25507288f4e52407ba5c0f0bf87170",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The approved same-revision successor committed. The composite history assertion failed and was split into individual checks.",
+      "receiptSha256": "50b9f8779b303978c5b85af483b17628973712f8e77305f1272f93bd0cf6f2ac",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "eae447f1882cc34a27f611e2af0009cde7d70388",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The request and lane comparison asserted JSON text parameters against JSONB rows; the structured history comparison was corrected.",
+      "receiptSha256": "d8ab8fc1f42de9ae0937a60606f0cc6e2b06a652ba38604c271a66ddaa626c87",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "69e40216186a8a159033273017f99b01828a1673",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The request history check passed. The prior lane snapshot resolved the lane column instead of the whole row; the fixture now uses an unambiguous row alias.",
+      "receiptSha256": "3b59a5f97e29d55ddb15fbabf8a1b2b3e5f4d9d393d11b32d1035b2700cd2594",
+      "retainedResourcesMatched": true
     }
   ],
-  "implementationCommit": "b1f78fccf1bc78846a55f74c59621f2ebe141ffa",
+  "implementationCommit": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
   "verificationNotes": [
     "The 49-scenario run includes actual service request creation and replay, assigned detail, independent takeover after a real roster revocation, committed own release, terminal-release rollback, decision and exact terminal readback, and same-prescription clock-expired predecessor recovery.",
     "The 52-scenario run verifies exact original decision receipt replay, changed-body conflict, denial after evidence loss, canonical persisted expiry, and atomic invalidation of a corrected live predecessor. The native proof differs from this source only in the installed scenario's denial-code assertion.",
+    "The 55-scenario run verifies a new T2 check on the unchanged prescription revision, authoritative source invalidation of the exact prior capture, rejection of a caller-supplied digest and an unproven predecessor, and atomic linked recovery with immutable predecessor request and lane history.",
+    "The composed normal decision service committed an approval bound to the current roster and original assignment. A targeted receipt completion fault fired after decision, signature, audit and outbox staging and rolled back the entire effect. The installed case verifies current terminal readback and denial after own release within a transaction deliberately rolled back. The historical 52-scenario run retains the installed rejection proof.",
+    "Focused local verification passed 80 core policy tests, 55 API evidence and reviewer-authority tests, 10 migration inventory tests, API type checking, and formatting and diff checks.",
     "The prior read-only delegated review at 148970c0 reported no confirmed defect in its bounded scope. It did not run tests or approve the final candidate."
   ]
 }
