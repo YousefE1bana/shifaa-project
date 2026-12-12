@@ -8,6 +8,11 @@ import postgres, { type TransactionSql } from 'postgres';
 import * as rosterProvisioner from '../../../../tools/provision-feature-012-roster.mjs';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
+  readReviewIssueBasis,
+  resolveReviewIssueScope,
+  retainReviewIssueAggregate,
+} from '../../src/adapters/postgres/feature-012-review-issue.js';
+import {
   retainSourceCapture,
   retainSourceWriter,
 } from '../../src/adapters/postgres/feature-012-source-fence.js';
@@ -100,6 +105,7 @@ async function runInstalledReviewerCurrentness() {
   const mechanism = verifyApprovedScenario('N');
   const roster = randomUUID();
   const designation = randomUUID();
+  const issueId = randomUUID();
   const request = randomUUID();
   const lane = randomUUID();
   const assignment = randomUUID();
@@ -315,19 +321,18 @@ async function runInstalledReviewerCurrentness() {
           date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
           date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes')`;
       await rosterWriter(tx, generation);
-      const [issue] = await tx<{ id: string }[]>`INSERT INTO clinical.detected_issues
-        (prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
+      await tx`INSERT INTO clinical.detected_issues
+        (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
          source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
-        VALUES (${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
+        VALUES (${issueId}::uuid, ${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
           ${safetyResult.checkRef}::uuid, 'contraindicated', 'open', ${captured.sourceSetRevision},
-          decode(${evidenceRevision},'hex'), 'N', ${mechanism.approvalRef}) RETURNING id`;
-      assert.ok(issue);
+          decode(${evidenceRevision},'hex'), 'N', ${mechanism.approvalRef})`;
       await tx`INSERT INTO clinical.override_requests
         (id, issue_id, patient_id, prescription_id, facility_id, requester_person_id, pathway, evidence_digest,
          expires_at, rationale_contract_id, rationale_key_ref, rationale_nonce, rationale_ciphertext, rationale_auth_tag,
          alternatives_contract_id, alternatives_key_ref, alternatives_nonce, alternatives_ciphertext, alternatives_auth_tag,
          monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag)
-        VALUES (${request}::uuid,${issue.id}::uuid,${patientId}::uuid,${prescription.prescriptionRef}::uuid,
+        VALUES (${request}::uuid,${issueId}::uuid,${patientId}::uuid,${prescription.prescriptionRef}::uuid,
           ${facilityId}::uuid,${prescriber}::uuid,'normal',decode(${evidenceRevision},'hex'),
           statement_timestamp()+interval '8 minutes',
           'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('a1',12),'hex'),decode('a2','hex'),decode(repeat('a3',16),'hex'),
@@ -379,15 +384,18 @@ async function runInstalledReviewerCurrentness() {
     const decisionNative = await makeNative(reviewerAuth.token, reviewer, {
       action: 'decideOverride',
     });
-    const asReviewer = (ctx: Native, selector = expected, committedDecisionId?: string) =>
-      api.begin(async (tx) => {
-        await tx`SELECT
+    async function configureNative(tx: TransactionSql, ctx: Native, role: 'CLN' | 'PHA') {
+      await tx`SELECT
         set_config('transaction_timeout','5000',true),set_config('lock_timeout','2000',true),
         set_config('shifaa.person_id',${ctx.personId},true),set_config('shifaa.principal',${ctx.subjectId},true),
-        set_config('shifaa.session_id',${ctx.sessionId},true),set_config('shifaa.actor_role','PHA',true),
+        set_config('shifaa.session_id',${ctx.sessionId},true),set_config('shifaa.actor_role',${role},true),
         set_config('shifaa.aal',${String(ctx.aal)},true),set_config('shifaa.purposes',${ctx.purpose},true),
         set_config('shifaa.facility_id',${ctx.facilityId},true),set_config('shifaa.case_id',${ctx.caseId},true),
         set_config('shifaa.action',${ctx.action},true)`;
+    }
+    const asReviewer = (ctx: Native, selector = expected, committedDecisionId?: string) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, ctx, 'PHA');
         await retainSourceCapture(tx, subject);
         return validateCapturedReview(tx, ctx, selector, committedDecisionId);
       });
@@ -404,6 +412,51 @@ async function runInstalledReviewerCurrentness() {
       cases.push(name);
     }
 
+    const issueNative = await makeNative(prescriberAuth.token, prescriber, {
+      action: 'requestContraindicatedOverride',
+      caseId: issueId,
+    });
+    const readIssue = (ctx: Native) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, ctx, 'CLN');
+        const admission = await retainSourceWriter(tx, subject);
+        await tx`SELECT platform.f012_retain_native_authority_v1(
+          ${ctx.deploymentId}::uuid, ${ctx.admissionEpoch}::uuid, ${ctx.instanceId}::uuid,
+          ${ctx.subjectId}::uuid, ${ctx.sessionId}::uuid, ${ctx.personId}::uuid,
+          ${ctx.aal}::integer, ${ctx.expiresAt}::bigint, ${ctx.totpAt}::bigint,
+          'workforce_sensitive', ${ctx.action}, ${ctx.facilityId}::uuid, ${ctx.purpose}, ${ctx.caseId}::uuid
+        )`;
+        for (const source of sources) await admission.lockGeneration(source);
+        await retainReviewIssueAggregate(tx, ctx);
+        return readReviewIssueBasis(tx, ctx);
+      });
+    const hint = await api.begin(async (tx) => {
+      await configureNative(tx, issueNative, 'CLN');
+      await retainSourceCapture(tx, subject);
+      return resolveReviewIssueScope(tx, issueNative);
+    });
+    assert.deepEqual(hint, {
+      encounterId: encounter,
+      patientId,
+      managedPatientId,
+      facilityId,
+      prescriptionId: prescription.prescriptionRef,
+    });
+    cases.push('normal-request-routing-resolves-minimal-prescriber-issue-scope');
+    assert.equal((await readIssue(issueNative))?.sourceStatus, 'unavailable');
+    cases.push('retained-issue-binding-without-source-proof-is-unavailable');
+    const foreignIssue = await makeNative(foreignAuth.token, foreign, {
+      action: 'requestContraindicatedOverride',
+      caseId: issueId,
+    });
+    await assert.rejects(readIssue(foreignIssue), { code: '42501' });
+    cases.push('unrelated-native-person-cannot-retain-the-prescriber-issue');
+    const warningAction = await makeNative(prescriberAuth.token, prescriber, {
+      action: 'acknowledgeWarning',
+      caseId: issueId,
+    });
+    await assert.rejects(readIssue(warningAction), { code: '42501' });
+    cases.push('normal-contraindication-cannot-be-used-as-a-warning');
     await check('current-holder-before-source-admission-is-unavailable', 'unavailable');
     await fixtureWriter(async (tx) => {
       for (const d of captured.declarations) {
@@ -413,6 +466,13 @@ async function runInstalledReviewerCurrentness() {
           ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
       }
     });
+    const issueBasis = await readIssue(issueNative);
+    assert.equal(issueBasis?.sourceStatus, 'current');
+    assert.equal(issueBasis.prescriptionRevisionId, stored.revision);
+    assert.equal(issueBasis.evidenceId, stored.id);
+    assert.equal(issueBasis.evidenceRevision, evidenceRevision);
+    assert.equal(issueBasis.sourceSetDigest, captured.sourceSetDigest);
+    cases.push('retained-prescriber-issue-rechecks-the-exact-source-capture');
     await check('exact-current-assigned-reviewer-valid-minimal-binding', 'valid');
     await check(
       'exact-current-decider-valid-minimal-binding',
@@ -560,6 +620,8 @@ async function runInstalledReviewerCurrentness() {
       WHERE producer = ${allergy.producer}`,
       );
     await changeHead(digest(['changed', first.sourceRevision]));
+    assert.equal((await readIssue(issueNative))?.sourceStatus, 'stale');
+    cases.push('prescriber-issue-rejects-a-changed-source-head');
     await check('source-head-changed-at-unchanged-generation-invalid', 'invalid');
     await changeHead(first.sourceRevision);
     await fixtureWriter(

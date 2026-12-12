@@ -8,7 +8,7 @@ CREATE FUNCTION clinical.f012_review_capture_currentness_v1(
   p_deployment uuid, p_epoch uuid, p_snapshot uuid, p_source_set_digest bytea,
   p_source_set_revision text, p_patient uuid, p_managed_patient uuid
 ) RETURNS TABLE (status text, eligible_from timestamptz, eligible_until timestamptz)
-LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
   SET shifaa.f012_s4_snapshot = ''
 AS $fn$
 DECLARE
@@ -67,7 +67,7 @@ $fn$;
 REVOKE ALL ON FUNCTION clinical.f012_review_capture_currentness_v1(uuid,uuid,uuid,bytea,text,uuid,uuid)
   FROM PUBLIC, shifaa_api, anon, authenticated, service_role, shifaa_worker;
 GRANT EXECUTE ON FUNCTION clinical.f012_review_capture_currentness_v1(uuid,uuid,uuid,bytea,text,uuid,uuid)
-  TO shifaa_f012_review_executor;
+  TO shifaa_f012_prescribing_executor;
 
 CREATE FUNCTION clinical.f012_s4_validate_case_basis_v2(
   p_deployment uuid, p_epoch uuid, p_instance uuid, p_subject uuid, p_session uuid, p_person uuid,
@@ -307,6 +307,8 @@ REVOKE ALL ON FUNCTION clinical.f012_s4_validate_decision_readback_v1(
 ) FROM PUBLIC, anon, authenticated, service_role, shifaa_worker;
 
 GRANT CREATE ON SCHEMA clinical TO shifaa_f012_review_executor;
+ALTER FUNCTION clinical.f012_review_capture_currentness_v1(uuid,uuid,uuid,bytea,text,uuid,uuid)
+  OWNER TO shifaa_f012_review_executor;
 ALTER FUNCTION clinical.f012_s4_validate_case_basis_v2(
   uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,text,text,uuid,uuid,text,uuid,integer,integer,integer,text,uuid
 ) OWNER TO shifaa_f012_review_executor;
