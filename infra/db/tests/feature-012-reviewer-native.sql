@@ -114,6 +114,61 @@ SELECT set_config('shifaa.person_id', :'f_prescriber', true) AS person_context
 SELECT pg_temp.t034_native_check('prescriber-person-reference-does-not-confer-authority','invalid');
 ROLLBACK;
 
+-- Stage alternate owner-provisioned roster rows under the real writer fence.
+-- Roll back each scenario so revocation and material change each start from
+-- the original held, unexpired, eligible assignment.
+CREATE FUNCTION pg_temp.t034_roster_fixture(ancestor uuid, next_revision integer, version_offset integer)
+RETURNS void LANGUAGE plpgsql AS $fn$
+DECLARE imported uuid;
+BEGIN
+  INSERT INTO clinical.f012_reviewer_roster_versions
+    (deployment_id, admission_epoch, revision, manifest_digest, approved_by_ref)
+  SELECT deployment_id, admission_epoch, next_revision, repeat('c', 64), approved_by_ref
+  FROM clinical.f012_reviewer_roster_versions AS original WHERE original.id = ancestor
+  RETURNING id INTO STRICT imported;
+
+  INSERT INTO clinical.f012_reviewer_designations
+    (roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
+  SELECT imported, person_id, user_id, facility_id, lane,
+         designation_version + version_offset, valid_from, valid_until
+  FROM clinical.f012_reviewer_designations
+  WHERE roster_version_id = ancestor AND version_offset IS NOT NULL;
+END;
+$fn$;
+
+BEGIN;
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch') AS roster_generation \gset
+SELECT pg_temp.t034_roster_fixture(:'f_roster', 3, 0);
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch', :'roster_generation');
+SET LOCAL SESSION AUTHORIZATION shifaa_api;
+SELECT pg_temp.t034_native_check('carried-designation-under-writer-fence-remains-current','unavailable');
+ROLLBACK;
+
+BEGIN;
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch') AS roster_generation \gset
+SELECT pg_temp.t034_roster_fixture(:'f_roster', 3, 1);
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch', :'roster_generation');
+SET LOCAL SESSION AUTHORIZATION shifaa_api;
+SELECT pg_temp.t034_native_check('material-designation-change-under-unexpired-stored-lease-denied','invalid');
+ROLLBACK;
+
+BEGIN;
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch') AS roster_generation \gset
+SELECT pg_temp.t034_roster_fixture(:'f_roster', 3, NULL);
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch', :'roster_generation');
+SET LOCAL SESSION AUTHORIZATION shifaa_api;
+SELECT pg_temp.t034_native_check('removed-designation-under-unexpired-stored-lease-denied','invalid');
+ROLLBACK;
+
+BEGIN;
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch') AS roster_generation \gset
+SELECT pg_temp.t034_roster_fixture(:'f_roster', 3, NULL);
+SELECT pg_temp.t034_roster_fixture(:'f_roster', 4, 0);
+SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch', :'roster_generation');
+SET LOCAL SESSION AUTHORIZATION shifaa_api;
+SELECT pg_temp.t034_native_check('reintroduced-designation-does-not-restore-held-assignment','invalid');
+ROLLBACK;
+
 BEGIN;
 SELECT platform.f012_roster_writer_v1(:'f_deployment', :'f_epoch');
 UPDATE clinical.f012_reviewer_designations

@@ -54,6 +54,21 @@ SELECT pg_temp.t034_check('api-only-entry-and-fixed-executor',
 FROM pg_proc
 WHERE pronamespace = 'clinical'::regnamespace AND proname = 'f012_s4_validate_case_v1';
 
+SELECT pg_temp.t034_check('roster-continuity-proof-is-private-and-boolean',
+  count(*) = 1 AND bool_and(prosecdef AND prorettype = 'boolean'::regtype
+  AND 'search_path=""' = ANY(proconfig)
+  AND NOT executor.rolcanlogin AND NOT executor.rolsuper AND NOT executor.rolbypassrls
+  AND NOT EXISTS (SELECT FROM pg_class WHERE relowner = executor.oid AND oid IN (
+    'clinical.f012_reviewer_designations'::regclass, 'clinical.f012_reviewer_roster_versions'::regclass))
+  AND has_function_privilege('shifaa_f012_review_executor', routine.oid, 'EXECUTE')
+  AND NOT has_function_privilege('shifaa_api', routine.oid, 'EXECUTE')
+  AND NOT has_function_privilege('shifaa_worker', routine.oid, 'EXECUTE')
+  AND NOT has_function_privilege('anon', routine.oid, 'EXECUTE')
+  AND NOT has_function_privilege('authenticated', routine.oid, 'EXECUTE')
+  AND NOT has_function_privilege('service_role', routine.oid, 'EXECUTE')))
+FROM pg_proc routine JOIN pg_roles executor ON executor.oid = routine.proowner
+WHERE routine.pronamespace = 'clinical'::regnamespace AND routine.proname = 'f012_s4_roster_continues_v1';
+
 SELECT pg_temp.t034_check('returned-fields-are-status-and-opaque-binding',
   count(*) = 1 AND bool_and(proargnames[19:20] = ARRAY['status', 'binding']::text[]))
 FROM pg_proc
@@ -149,6 +164,8 @@ SELECT pg_temp.t034_check('wrong-case-context-is-denied',
   pg_temp.t034_probe('care', request => gen_random_uuid()));
 SELECT pg_temp.t034_check('no-direct-case-browse',
   pg_temp.t034_denied('SELECT id FROM clinical.override_requests LIMIT 1'));
+SELECT pg_temp.t034_check('no-direct-roster-continuity-probe',
+  pg_temp.t034_denied('SELECT clinical.f012_s4_roster_continues_v1(NULL,NULL,NULL)'));
 SELECT pg_temp.t034_check('no-direct-protected-snapshot-read',
   count(payload_ciphertext) = 0) FROM clinical.f012_evidence_snapshots;
 SELECT set_config('shifaa.actor_role', 'CLN', true) AS role_context,

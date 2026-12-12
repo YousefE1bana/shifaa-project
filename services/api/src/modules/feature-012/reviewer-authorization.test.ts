@@ -32,10 +32,13 @@ const held = {
     id: 'captured-designation',
     version: 5,
     rosterRevision: 7,
-    currentId: 'captured-designation',
-    currentVersion: 5,
-    currentRosterRevision: 7,
-    currentExpiresAt: now + 90_000,
+    continuation: {
+      designationId: 'captured-designation',
+      designationVersion: 5,
+      originalRosterRevision: 7,
+      currentRosterRevision: 7,
+      expiresAt: now + 90_000,
+    },
   },
   assigneePersonId: 'reviewer',
   assigneeAccountId: 'reviewer-account',
@@ -44,6 +47,13 @@ const held = {
   released: false,
   invalidated: false,
   capturedBinding: 'stored-case-binding',
+} as const satisfies RetainedAssignment;
+const continued = {
+  ...held,
+  designation: {
+    ...held.designation,
+    continuation: { ...held.designation.continuation, currentRosterRevision: 8 },
+  },
 } as const satisfies RetainedAssignment;
 
 function native(
@@ -124,10 +134,6 @@ describe('assigned reviewer S4 input and result boundary', () => {
     ['exact lease expiry', { leaseExpiresAt: now }],
     ['exact earlier evidence cutoff', { evidenceInvalidAt: now }],
     ['exact request expiry', { requestExpiresAt: now }],
-    ['different designation', { designation: { ...held.designation, currentId: 'replacement' } }],
-    ['changed designation version', { designation: { ...held.designation, currentVersion: 6 } }],
-    ['changed roster', { designation: { ...held.designation, currentRosterRevision: 8 } }],
-    ['exact designation expiry', { designation: { ...held.designation, currentExpiresAt: now } }],
   ] satisfies [string, Partial<RetainedAssignment>][])('denies %s', async (_label, change) => {
     const authority = reviewAuthority({ ...held, ...change });
     authority.validateCapturedBinding = async () => {
@@ -135,6 +141,45 @@ describe('assigned reviewer S4 input and result boundary', () => {
     };
     const reviewed = await validateCapturedSet(tx, await native(), assignment, authority);
     expect(reviewed).toEqual({ status: 'invalid' });
+  });
+
+  it.each([
+    ['missing continuity proof', null],
+    ['different designation', { ...held.designation.continuation, designationId: 'replacement' }],
+    ['different designation version', { ...held.designation.continuation, designationVersion: 6 }],
+    ['different original roster', { ...held.designation.continuation, originalRosterRevision: 6 }],
+    [
+      'current roster before the original',
+      { ...held.designation.continuation, currentRosterRevision: 6 },
+    ],
+    ['exact designation expiry', { ...held.designation.continuation, expiresAt: now }],
+  ] as const)('denies %s', async (_label, continuation) => {
+    const authority = reviewAuthority({
+      ...held,
+      designation: { ...held.designation, continuation },
+    });
+    const reviewed = await validateCapturedSet(tx, await native(), assignment, authority);
+    expect(reviewed).toEqual({ status: 'invalid' });
+  });
+
+  it('retains assigned detail across an unrelated roster revision', async () => {
+    const reviewed = await validateCapturedSet(
+      tx,
+      await native(),
+      assignment,
+      reviewAuthority(continued),
+    );
+    expect(reviewed).toEqual(currentProof);
+  });
+
+  it('uses the current roster CAS for a decision while preserving the original binding', async () => {
+    const decision = await validateCapturedSet(
+      tx,
+      await native('decideOverride'),
+      { ...assignment, rosterRevision: 8 },
+      reviewAuthority({ ...continued, action: 'decideOverride' }),
+    );
+    expect(decision).toEqual(currentProof);
   });
 
   it('checks native factor freshness separately from the still-current assignment', async () => {
@@ -192,14 +237,14 @@ describe('assigned reviewer S4 input and result boundary', () => {
     expect(decision).toEqual({ status: 'invalid' });
   });
 
-  it.each([undefined, 8])(
+  it.each([undefined, 7])(
     'denies an absent or stale decision roster %j',
     async (rosterRevision) => {
       const reviewed = await validateCapturedSet(
         tx,
         await native('decideOverride'),
         { ...assignment, ...(rosterRevision === undefined ? {} : { rosterRevision }) },
-        reviewAuthority({ ...held, action: 'decideOverride' }),
+        reviewAuthority({ ...continued, action: 'decideOverride' }),
       );
       expect(reviewed).toEqual({ status: 'invalid' });
     },

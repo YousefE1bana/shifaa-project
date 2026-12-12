@@ -8,6 +8,7 @@ import {
 } from './native-authority.js';
 
 type DetailSelector = Omit<Extract<Feature012ReviewQuery, { view: 'detail' }>, 'view'>;
+// For decision, rosterRevision is the caller's expected current roster head.
 export type AssignedReview = Readonly<
   DetailSelector & { assignmentId?: string; rosterRevision?: number }
 >;
@@ -33,10 +34,13 @@ type RetainedAssignment = AssignedReview &
       id: string;
       version: number;
       rosterRevision: number;
-      currentId: string;
-      currentVersion: number;
-      currentRosterRevision: number;
-      currentExpiresAt: number;
+      continuation: {
+        designationId: string;
+        designationVersion: number;
+        originalRosterRevision: number;
+        currentRosterRevision: number;
+        expiresAt: number;
+      } | null;
     };
     released: boolean;
     invalidated: boolean;
@@ -51,7 +55,8 @@ export type CapturedSetValidation =
 
 export interface AssignedReviewAuthorityPort<Tx> {
   // Resolve on the retained connection under the independent forced-RLS
-  // predicate, including current session, local authority, designation and roster.
+  // predicate. Attest continuation only for the exact claim-time designation
+  // with uninterrupted eligibility in the admitted roster lineage.
   retainCurrentAssignment(
     tx: Tx,
     native: ServerVerifiedNativeContext,
@@ -75,8 +80,6 @@ function matchesCase(
     held.overrideId === expected.overrideId &&
     held.lane === expected.lane &&
     (expected.assignmentId === undefined || held.assignmentId === expected.assignmentId) &&
-    (expected.rosterRevision === undefined ||
-      held.designation.rosterRevision === expected.rosterRevision) &&
     held.requestVersion === expected.requestVersion &&
     held.assignmentVersion === expected.assignmentVersion &&
     held.evidenceRevision === expected.evidenceRevision
@@ -104,14 +107,20 @@ function isCurrentHolder(native: ServerVerifiedNativeContext, held: RetainedAssi
   );
 }
 
-function isCurrentDesignation(held: RetainedAssignment): boolean {
-  const designation = held.designation;
+function isCurrentDesignation(held: RetainedAssignment, expected: AssignedReview): boolean {
+  const { id, version, rosterRevision, continuation } = held.designation;
+  if (!continuation) return false;
+
   return (
-    designation.id === designation.currentId &&
-    designation.version === designation.currentVersion &&
-    designation.rosterRevision === designation.currentRosterRevision &&
-    Number.isFinite(designation.currentExpiresAt) &&
-    held.now < designation.currentExpiresAt
+    continuation.designationId === id &&
+    continuation.designationVersion === version &&
+    continuation.originalRosterRevision === rosterRevision &&
+    Number.isSafeInteger(continuation.currentRosterRevision) &&
+    continuation.currentRosterRevision >= rosterRevision &&
+    (expected.rosterRevision === undefined ||
+      continuation.currentRosterRevision === expected.rosterRevision) &&
+    Number.isFinite(continuation.expiresAt) &&
+    held.now < continuation.expiresAt
   );
 }
 
@@ -167,7 +176,7 @@ export async function validateCapturedSet<Tx>(
   if (
     !matchesCase(native, expected, held) ||
     !isCurrentHolder(native, held) ||
-    !isCurrentDesignation(held) ||
+    !isCurrentDesignation(held, expected) ||
     !permitsUse(native, held)
   )
     return { status: 'invalid' };

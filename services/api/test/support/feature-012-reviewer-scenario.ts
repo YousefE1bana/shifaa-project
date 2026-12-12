@@ -4,6 +4,11 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifaa/core/feature-012';
 import postgres, { type TransactionSql } from 'postgres';
+// @ts-expect-error The offline roster provisioner is an untyped JavaScript module.
+import {
+  digestFeature012Roster,
+  provisionFeature012Roster,
+} from '../../../../tools/provision-feature-012-roster.mjs';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
   retainSourceCapture,
@@ -309,8 +314,9 @@ async function runInstalledReviewerCurrentness() {
       await tx`INSERT INTO clinical.f012_reviewer_designations
         (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
         VALUES (${designation}::uuid, ${roster}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
-          ${facilityId}::uuid, 'pharmacist', 1, clock_timestamp() - interval '1 minute',
-          clock_timestamp() + interval '10 minutes')`;
+          ${facilityId}::uuid, 'pharmacist', 1,
+          date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
+          date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes')`;
       await rosterWriter(tx, generation);
       const [issue] = await tx<{ id: string }[]>`INSERT INTO clinical.detected_issues
         (prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
@@ -349,7 +355,6 @@ async function runInstalledReviewerCurrentness() {
       assignmentId: assignment,
       requestVersion: 2,
       assignmentVersion: 2,
-      rosterRevision: 2,
       evidenceRevision,
     };
     const makeNative = (
@@ -374,6 +379,9 @@ async function runInstalledReviewerCurrentness() {
         'workforce_sensitive',
       );
     const native = await makeNative(reviewerAuth.token, reviewer);
+    const decisionNative = await makeNative(reviewerAuth.token, reviewer, {
+      action: 'decideOverride',
+    });
     const asReviewer = (ctx: Native, selector = expected) =>
       api.begin(async (tx) => {
         await tx`SELECT
@@ -412,8 +420,96 @@ async function runInstalledReviewerCurrentness() {
     await check(
       'exact-current-decider-valid-minimal-binding',
       'valid',
-      asReviewer(await makeNative(reviewerAuth.token, reviewer, { action: 'decideOverride' })),
+      asReviewer(decisionNative, { ...expected, rosterRevision: 2 }),
     );
+    const [window] = await owner<{ valid_from: Date; valid_until: Date }[]>`
+      SELECT valid_from, valid_until FROM clinical.f012_reviewer_designations
+      WHERE id = ${designation}::uuid
+    `;
+    assert.ok(window);
+    const carried = {
+      personId: reviewer,
+      userId: reviewerAuth.subject,
+      facilityId,
+      lane: 'pharmacist',
+      designationVersion: 1,
+      validFrom: window.valid_from.toISOString(),
+      validUntil: window.valid_until.toISOString(),
+    };
+    const manifest = {
+      kind: 'import',
+      revision: 3,
+      designations: [carried, { ...carried, personId: foreign, userId: foreignAuth.subject }],
+    };
+    const admitted = { deploymentId, admissionEpoch };
+    const rosterConfig = {
+      ...admitted,
+      mode: 'isolated-synthetic',
+      sourceIdentity: 'synthetic-t034-roster-approval',
+    };
+    const approvedDigest = digestFeature012Roster(rosterConfig, manifest);
+    const immutableHistory = () => owner`
+      SELECT to_jsonb(a) AS assignment, to_jsonb(d) AS designation, to_jsonb(r) AS roster,
+             l.current_assignment_id AS holder, l.assignment_version AS lane_version,
+             q.version AS request_version, encode(q.evidence_digest, 'hex') AS evidence_digest,
+             (SELECT jsonb_agg(to_jsonb(decision) ORDER BY decision.id)
+              FROM clinical.override_review_decisions decision WHERE decision.lane_id = l.id) AS decisions,
+             (SELECT to_jsonb(capture) FROM clinical.f012_evidence_snapshots capture
+              WHERE capture.id = ${stored.id}::uuid) AS capture
+      FROM clinical.override_review_assignments a
+      JOIN clinical.f012_reviewer_designations d ON d.id = a.designation_id
+      JOIN clinical.f012_reviewer_roster_versions r ON r.id = d.roster_version_id
+      JOIN clinical.override_review_lanes l ON l.id = a.lane_id
+      JOIN clinical.override_requests q ON q.id = l.request_id
+      WHERE a.id = ${assignment}::uuid
+    `;
+    const originalHistory = await immutableHistory();
+    assert.equal(originalHistory.length, 1);
+    const imported = await provisionFeature012Roster(
+      rosterConfig,
+      {
+        approve: async () => ({
+          ...admitted,
+          sourceIdentity: rosterConfig.sourceIdentity,
+          approverPersonId: prescriber,
+          digest: approvedDigest,
+        }),
+      },
+      {
+        actorPersonId: prescriber,
+        pool: owner,
+        authorize: async (kind: string, scope: typeof admitted) => {
+          assert.equal(kind, manifest.kind);
+          assert.deepEqual(scope, admitted);
+        },
+      },
+      manifest,
+      { dryRun: false },
+    );
+    assert.equal(imported.revision, 3);
+    const [currentDesignation] = await owner<{ id: string }[]>`
+      SELECT d.id
+      FROM clinical.f012_reviewer_designations d
+      JOIN clinical.f012_reviewer_roster_versions r ON r.id = d.roster_version_id
+      WHERE (r.deployment_id, r.admission_epoch, r.revision) = (${deploymentId}::uuid, ${admissionEpoch}::uuid, 3)
+        AND d.person_id = ${reviewer}::uuid AND d.user_id = ${reviewerAuth.subject}::uuid
+        AND d.facility_id = ${facilityId}::uuid AND d.lane = 'pharmacist'
+    `;
+    assert.ok(currentDesignation);
+    assert.notEqual(currentDesignation.id, designation);
+    await check('unrelated-roster-import-preserves-assigned-detail', 'valid');
+    await check(
+      'unrelated-roster-import-current-roster-cas-authorizes-decision-guard',
+      'valid',
+      asReviewer(decisionNative, { ...expected, rosterRevision: 3 }),
+    );
+    await check(
+      'unrelated-roster-import-claim-roster-cas-denies-decision-guard',
+      'invalid',
+      asReviewer(decisionNative, { ...expected, rosterRevision: 2 }),
+    );
+    assert.deepEqual(await immutableHistory(), originalHistory);
+    cases.push('roster-import-and-s4-preserve-claim-provenance-and-evidence-history');
     await check(
       'foreign-native-reviewer-denied',
       'invalid',

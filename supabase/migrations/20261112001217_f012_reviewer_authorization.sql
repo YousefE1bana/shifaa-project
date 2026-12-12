@@ -140,9 +140,7 @@ CREATE POLICY f012_s4_exact_snapshot ON clinical.f012_evidence_snapshots
         = (clinical.f012_evidence_snapshots.id, clinical.f012_evidence_snapshots.prescription_revision_id))
   );
 
--- The exact designation is checked against the retained deployment/epoch.
--- The existing roster authority helper separately checks the current head and
--- revocation lineage.
+-- The stored designation and roster bind the assignment at claim time.
 GRANT SELECT (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version)
   ON clinical.f012_reviewer_designations TO shifaa_f012_review_executor;
 CREATE POLICY f012_s4_assigned_designation ON clinical.f012_reviewer_designations
@@ -161,6 +159,48 @@ CREATE POLICY f012_s4_assigned_roster ON clinical.f012_reviewer_roster_versions
     EXISTS (SELECT FROM clinical.f012_reviewer_designations designation
       WHERE designation.roster_version_id = clinical.f012_reviewer_roster_versions.id)
   );
+
+-- A roster import creates new physical rows. Every admitted revision after the
+-- claim must carry the exact designation forward, including its validity.
+-- The roster executor can prove continuity without widening S4 table access.
+CREATE FUNCTION clinical.f012_s4_roster_continues_v1(
+  p_deployment uuid, p_epoch uuid, p_original_designation uuid
+) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $fn$
+  SELECT EXISTS (
+    SELECT
+    FROM clinical.f012_reviewer_designations original
+    JOIN clinical.f012_reviewer_roster_versions origin ON origin.id = original.roster_version_id
+    WHERE session_user = 'shifaa_api'
+      AND platform.f012_holds_admission_v1(p_deployment, p_epoch, false)
+      AND (origin.deployment_id, origin.admission_epoch) = (p_deployment, p_epoch)
+      AND original.id = p_original_designation AND original.revoked_at IS NULL
+      AND original.person_id::text = pg_catalog.current_setting('shifaa.person_id', true)
+      AND original.user_id::text = pg_catalog.current_setting('shifaa.principal', true)
+      AND original.facility_id::text = pg_catalog.current_setting('shifaa.facility_id', true)
+      AND NOT EXISTS (
+        SELECT FROM clinical.f012_reviewer_roster_versions later
+        WHERE (later.deployment_id, later.admission_epoch) = (p_deployment, p_epoch)
+          AND later.revision > origin.revision
+          AND NOT EXISTS (
+            SELECT FROM clinical.f012_reviewer_designations continued
+            WHERE continued.roster_version_id = later.id AND continued.revoked_at IS NULL
+              AND (continued.person_id, continued.user_id, continued.facility_id, continued.lane,
+                   continued.designation_version, continued.valid_from, continued.valid_until)
+                = (original.person_id, original.user_id, original.facility_id, original.lane,
+                   original.designation_version, original.valid_from, original.valid_until)
+          )
+      )
+  );
+$fn$;
+REVOKE ALL ON FUNCTION clinical.f012_s4_roster_continues_v1(uuid, uuid, uuid)
+  FROM PUBLIC, shifaa_api, shifaa_worker, anon, authenticated, service_role;
+GRANT CREATE ON SCHEMA clinical TO shifaa_f012_fence_executor;
+ALTER FUNCTION clinical.f012_s4_roster_continues_v1(uuid, uuid, uuid)
+  OWNER TO shifaa_f012_fence_executor;
+REVOKE CREATE ON SCHEMA clinical FROM shifaa_f012_fence_executor;
+GRANT EXECUTE ON FUNCTION clinical.f012_s4_roster_continues_v1(uuid, uuid, uuid)
+  TO shifaa_f012_review_executor;
 
 -- Private producer-side facts for an exact immutable capture. There is no
 -- admitted product producer for this projection yet. Empty is unavailable.
@@ -298,22 +338,23 @@ BEGIN
   PERFORM pg_catalog.set_config('shifaa.f012_s4_assignment', held.assignment_id::text, true);
 
   action_at := pg_catalog.clock_timestamp();
-  SELECT roster.roster_revision, roster.designation_version, roster.valid_until
+  SELECT roster.valid_until
     INTO eligible
     FROM clinical.f012_roster_eligible_v1(
       p_deployment, p_epoch, p_person, p_subject, p_facility, p_lane,
       held.responsible_clinician_id, NULL, action_at
     ) roster
     JOIN clinical.f012_reviewer_designations designation
-      ON designation.id = held.designation_id AND designation.designation_version = roster.designation_version
+      ON designation.id = held.designation_id AND designation.designation_version = held.designation_version
     JOIN clinical.f012_reviewer_roster_versions version ON version.id = designation.roster_version_id
     WHERE (version.deployment_id, version.admission_epoch, version.revision)
-        = (p_deployment, p_epoch, roster.roster_revision)
+        = (p_deployment, p_epoch, held.roster_revision)
       AND (designation.person_id, designation.user_id, designation.facility_id, designation.lane)
         = (p_person, p_subject, p_facility, p_lane)
-      AND (roster.roster_revision, roster.designation_version)
-        = (held.roster_revision, held.designation_version)
-      AND (p_roster_revision IS NULL OR roster.roster_revision = p_roster_revision);
+      AND roster.designation_version = held.designation_version
+      AND roster.roster_revision >= held.roster_revision
+      AND (p_roster_revision IS NULL OR roster.roster_revision = p_roster_revision)
+      AND clinical.f012_s4_roster_continues_v1(p_deployment, p_epoch, held.designation_id);
   IF NOT FOUND OR clinical.f012_s4_before_cutoff_v1(action_at,
     LEAST(held.request_ends, held.prescription_ends, held.lease_ends, eligible.valid_until)) IS NOT TRUE THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text;
