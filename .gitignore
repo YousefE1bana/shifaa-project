@@ -5,6 +5,7 @@
 .playwright-mcp/
 .worktrees/
 .agents/skills/
+.agents/.shifaa-sync/
 .kimi-code/skills/
 /skills-lock.json
 .specify/.workflow-install.lock
