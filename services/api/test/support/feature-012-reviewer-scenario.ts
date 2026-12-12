@@ -14,7 +14,6 @@ import * as rosterProvisioner from '../../../../tools/provision-feature-012-rost
 import {
   appendReviewOutbox,
   applyNormalReviewDecision,
-  applyNormalReviewRequest,
   applyReviewWarning,
   assertReviewAudit,
 } from '../../src/adapters/postgres/feature-012-review-effects.js';
@@ -35,7 +34,6 @@ import { discoverNormalReviews } from '../../src/adapters/postgres/feature-012-r
 import { validateReviewDetailSelector } from '../../src/adapters/postgres/feature-012-review-detail.js';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
-  readNormalReviewHistory,
   readReviewIssueBasis,
   resolveReviewIssueScope,
   retainReviewIssueAggregate,
@@ -135,8 +133,8 @@ async function runInstalledReviewerCurrentness() {
   const roster = randomUUID();
   const designation = randomUUID();
   const issueId = randomUUID();
-  const request = randomUUID();
-  const lane = randomUUID();
+  let request: string;
+  let lane: string;
   let assignment: string = randomUUID();
   const cases: string[] = [];
   let app: Awaited<ReturnType<typeof buildApp>>['app'] | undefined;
@@ -777,14 +775,13 @@ async function runInstalledReviewerCurrentness() {
     );
     const requestRepository = new PostgresIdentityRepository(url);
     try {
-      const coordinator = createPostgresFeature012Coordinator({
+      const service = createPostgresReviewService({
         repository: requestRepository,
         continuity: new PostgresIdentityContinuityService(requestRepository, randomBytes(32), 'ci'),
-        idempotency: new PostgresIdempotencyStore(requestRepository, randomBytes(32)),
+        idempotencyKey: randomBytes(32),
         protection: requestProtection,
-        role: 'CLN',
+        detail: async () => undefined,
       });
-      const action = 'requestContraindicatedOverride';
       const [time] = await owner<{ expiry: string }[]>`
         SELECT (clock_timestamp() + interval '8 minutes')::text AS expiry
       `;
@@ -798,104 +795,26 @@ async function runInstalledReviewerCurrentness() {
         alternativesConsidered: ['synthetic alternative'],
         monitoringPlan: 'synthetic monitoring',
       };
-      const effect: Extract<ReviewEffect, { action: 'requestContraindicatedOverride' }> = {
-        action,
-        ref: request,
-        resourceVersion: 1,
-        evidenceRevision,
-        laneId: lane,
-        body,
-        payloadDigest: normalOverridePayloadDigest(body),
-        issue: {
-          issueId,
-          patientId,
-          prescriptionId: prescription.prescriptionRef,
-          facilityId,
-          category: 'contraindicated',
-          context: 'N',
-          evidence: { status: 'current', revision: evidenceRevision },
-          history: { kind: 'first_request' },
-        },
-      };
-      const requestId = randomUUID();
-      const installed = await coordinator.execute({
+      const parameters = {
         context: requestNative,
-        request: {
-          method: 'POST',
-          route: '/v1/detected-issues/{issueId}/override-requests',
-          resourceId: issueId,
-          key: randomUUID(),
-          action,
-          body,
-        },
-        sources,
-        async retainF011() {},
-        async retainAggregates(tx) {
-          await retainReviewIssueAggregate(tx, requestNative);
-        },
-        async retainAuthority() {},
-        async retainProjection() {},
-        async capture(_tx, generations) {
-          return captured.declarations.map((declaration) => {
-            const retained = generations.find(
-              ({ source }) =>
-                source.producer === declaration.source.producer &&
-                source.scope === declaration.source.scope,
-            );
-            assert.equal(retained?.generation, BigInt(declaration.generation));
-            return {
-              source: declaration.source,
-              complete: true,
-              memberCount: declaration.members.length,
-            };
-          });
-        },
-        async requireCurrent(tx, phase) {
-          assert.notEqual(phase, 'replay');
-          const basis = await readReviewIssueBasis(tx, requestNative);
-          assert.equal(basis?.sourceStatus, 'current');
-          assert.equal(basis.evidenceRevision, evidenceRevision);
-          const history = await readNormalReviewHistory(tx, requestNative);
-          assert.equal(history.kind, phase === 'effect' ? 'first_request' : 'live_request');
-        },
-        async authorizeReplay() {
-          throw new Error('Original request replay is outside this fixture');
-        },
-        async apply(tx) {
-          const applied = await applyNormalReviewRequest(
-            tx,
-            requestNative,
-            requestProtection,
-            requestId,
-            effect,
-          );
-          return {
-            targetId: request,
-            targetVersion: 1,
-            status: 201,
-            requestId,
-            language: 'en-EG',
-            body: encodeFeature012Canonical({
-              overrideRef: request,
-              committedAt: applied.actionAt,
-            }),
-            evidenceDigest: evidenceRevision,
-            assignmentId: null,
-            rosterRevision: null,
-          };
-        },
-        async appendAudit(tx) {
-          await assertReviewAudit(tx, requestNative, effect);
-        },
-        async appendOutbox(tx) {
-          await appendReviewOutbox(tx, requestNative, effect);
-        },
-      });
+        requestId: randomUUID(),
+        resourceId: issueId,
+        key: randomUUID(),
+        language: 'en-EG' as const,
+      };
+      const installed = await service.requestContraindicatedOverride(parameters, body);
       assert.equal(installed.status, 201);
-      assert.equal(installed.targetId === request, true);
-      const [persisted] = await owner<{ intact: boolean }[]>`
-        SELECT override_request.version = 1 AND override_request.state = 'live'
-          AND override_request.request_payload_digest = decode(${effect.payloadDigest}, 'hex')
+      request = installed.targetId;
+      const replay = await service.requestContraindicatedOverride(
+        { ...parameters, requestId: randomUUID() },
+        body,
+      );
+      assert.equal(replay.targetId === installed.targetId, true);
+      assert.equal(Buffer.from(replay.body).equals(Buffer.from(installed.body)), true);
+      cases.push('normal-request-service-replays-current-exact-native-original-effect');
+      const [persisted] = await owner<{ intact: boolean; laneId: string }[]>`
+        SELECT lane.id AS "laneId", override_request.version = 1 AND override_request.state = 'live'
+          AND override_request.request_payload_digest = decode(${normalOverridePayloadDigest(body)}, 'hex')
           AND lane.lane = 'pharmacist' AND lane.assignment_version = 1 AND lane.decision_state = 'pending'
           AND outbox.payload = '{}'::jsonb AND outbox.aggregate_id = override_request.id
           AND receipt.resource_id = override_request.id AND receipt.state = 'completed' AS intact
@@ -906,7 +825,8 @@ async function runInstalledReviewerCurrentness() {
         JOIN platform.idempotency_records receipt ON receipt.id = obligation.receipt_record_id
         WHERE override_request.id = ${request}::uuid
       `;
-      assert.equal(persisted?.intact, true);
+      assert.ok(persisted?.intact);
+      lane = persisted.laneId;
       cases.push('normal-request-effect-commits-lane-digest-audit-outbox-and-receipt');
     } finally {
       await requestRepository.close();
