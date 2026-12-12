@@ -18,6 +18,7 @@ import {
   applyReviewWarning,
   assertReviewAudit,
 } from '../../src/adapters/postgres/feature-012-review-effects.js';
+import { createPostgresReviewService } from '../../src/adapters/postgres/feature-012-review-store.js';
 import { createPostgresFeature012Coordinator } from '../../src/adapters/postgres/feature-012-receipts.js';
 import { PostgresIdempotencyStore } from '../../src/adapters/postgres/idempotency-store.js';
 import { PostgresIdentityContinuityService } from '../../src/adapters/postgres/identity-continuity-service.js';
@@ -544,6 +545,53 @@ async function runInstalledReviewerCurrentness() {
         `;
         assert.equal(bound?.intact, true);
         cases.push('warning-native-effect-commits-exact-audit-outbox-and-protected-receipt');
+        const service = createPostgresReviewService({
+          repository,
+          continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+          idempotencyKey: randomBytes(32),
+          protection,
+          detail: async () => undefined,
+        });
+        const request = {
+          context: native,
+          requestId: randomUUID(),
+          resourceId: issueId,
+          key: randomUUID(),
+          language: 'en-EG' as const,
+        };
+        const fields = {
+          evidenceRevision,
+          structuredReason: 'synthetic reason',
+          justification: 'synthetic service acknowledgement',
+        };
+        const body =
+          mechanismContext === 'W-M'
+            ? { ...fields, context: 'W-M' as const, monitoringPlan: 'synthetic monitoring' }
+            : { ...fields, context: 'W-NA' as const };
+        const original = await service.acknowledgeWarning(request, body);
+        assert.equal(original.status, 201);
+        cases.push('warning-review-service-commits-with-native-postgres-store');
+        const replay = await service.acknowledgeWarning(
+          { ...request, requestId: randomUUID() },
+          body,
+        );
+        assert.equal(replay.targetId === original.targetId, true);
+        assert.equal(
+          digest(Buffer.from(replay.body).toString()) ===
+            digest(Buffer.from(original.body).toString()),
+          true,
+        );
+        assert.deepEqual(await counts(), { acknowledgement: 2, audit: 2, outbox: 2, receipt: 2 });
+        cases.push('warning-review-service-replays-exact-original-receipt-once');
+        await assert.rejects(
+          service.acknowledgeWarning(request, {
+            ...body,
+            justification: 'synthetic changed input',
+          }),
+          { code: 'idempotency-key-reused' },
+        );
+        assert.deepEqual(await counts(), { acknowledgement: 2, audit: 2, outbox: 2, receipt: 2 });
+        cases.push('warning-review-service-changed-body-conflicts-without-mutation');
       } finally {
         await repository.close();
       }

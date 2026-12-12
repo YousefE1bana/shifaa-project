@@ -37,17 +37,17 @@ import {
 } from '@shifaa/core/feature-012';
 
 import { ApiPolicyError, deny } from '../identity-onboarding/errors.js';
-import type {
-  Feature012Effect,
-  Feature012Mutation,
-  Feature012Receipt,
-  Feature012Source,
-} from './coordinator.js';
+import type { Feature012Effect, Feature012Mutation, Feature012Receipt } from './coordinator.js';
 import {
   assertNativeAuthorityProfile,
   type ServerVerifiedNativeContext,
 } from './native-authority.js';
+import type { PrescribingSource } from './evidence.js';
 import type { AssignedReview, CapturedSetValidation } from './reviewer-authorization.js';
+
+export type ReviewSource =
+  | PrescribingSource
+  | { producer: 'f012_reviewer_roster'; scope: 'deployment' };
 
 export type ReviewReadRequest = Readonly<{
   context: ServerVerifiedNativeContext;
@@ -153,7 +153,7 @@ export interface ReviewStore<Tx> {
     tx: Tx,
     request: ReviewMutationRequest,
     command: ReviewCommand,
-    lockGeneration: (source: Feature012Source) => Promise<bigint>,
+    lockGeneration: (source: ReviewSource) => Promise<bigint>,
   ): Promise<void>;
   retainAggregates(
     tx: Tx,
@@ -647,7 +647,7 @@ export function createReviewService<Tx>({
 }: {
   store: ReviewStore<Tx>;
   coordinator: {
-    execute(mutation: Feature012Mutation<Tx, Feature012Source>): Promise<Feature012Receipt>;
+    execute(mutation: Feature012Mutation<Tx, ReviewSource>): Promise<Feature012Receipt>;
   };
 }) {
   async function reauthorizeReadback(
