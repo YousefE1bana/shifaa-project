@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifaa/core/feature-012';
+import {
+  encodeFeature012Canonical,
+  normalOverridePayloadDigest,
+  type Feature012CanonicalValue,
+} from '@shifaa/core/feature-012';
 import postgres, { type TransactionSql } from 'postgres';
 // @ts-expect-error The offline roster provisioner is an untyped JavaScript module.
 import * as rosterProvisioner from '../../../../tools/provision-feature-012-roster.mjs';
 import {
   appendReviewOutbox,
+  applyNormalReviewRequest,
   applyReviewWarning,
   assertReviewAudit,
 } from '../../src/adapters/postgres/feature-012-review-effects.js';
@@ -20,6 +25,7 @@ import type { ReviewEffect } from '../../src/modules/feature-012/reviews.js';
 import { validateReviewDetailSelector } from '../../src/adapters/postgres/feature-012-review-detail.js';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
+  readNormalReviewHistory,
   readReviewIssueBasis,
   resolveReviewIssueScope,
   retainReviewIssueAggregate,
@@ -556,19 +562,168 @@ async function runInstalledReviewerCurrentness() {
         VALUES (${issueId}::uuid, ${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
           ${safetyResult.checkRef}::uuid, 'contraindicated', 'open', ${captured.sourceSetRevision},
           decode(${evidenceRevision},'hex'), 'N', ${mechanism.approvalRef})`;
-      await tx`INSERT INTO clinical.override_requests
-        (id, issue_id, patient_id, prescription_id, facility_id, requester_person_id, pathway, evidence_digest,
-         expires_at, rationale_contract_id, rationale_key_ref, rationale_nonce, rationale_ciphertext, rationale_auth_tag,
-         alternatives_contract_id, alternatives_key_ref, alternatives_nonce, alternatives_ciphertext, alternatives_auth_tag,
-         monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag)
-        VALUES (${request}::uuid,${issueId}::uuid,${patientId}::uuid,${prescription.prescriptionRef}::uuid,
-          ${facilityId}::uuid,${prescriber}::uuid,'normal',decode(${evidenceRevision},'hex'),
-          statement_timestamp()+interval '8 minutes',
-          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('a1',12),'hex'),decode('a2','hex'),decode(repeat('a3',16),'hex'),
-          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('b1',12),'hex'),decode('b2','hex'),decode(repeat('b3',16),'hex'),
-          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('c1',12),'hex'),decode('c2','hex'),decode(repeat('c3',16),'hex'))`;
-      await tx`INSERT INTO clinical.override_review_lanes(id, request_id, lane)
-        VALUES (${lane}::uuid, ${request}::uuid, 'pharmacist')`;
+    });
+    // The saved issue is fixture setup. A real application transaction owns
+    // the normal request, pharmacist lane, audit, outbox and protected receipt.
+    await admitCapturedFacts();
+    const requestNative = await verifyNativeAuthorityContext(
+      auth,
+      prescriberAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: prescriber,
+        facilityId,
+        caseId: issueId,
+        action: 'requestContraindicatedOverride',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const requestProtection = createLocalFeature012PayloadProtection(
+      'synthetic-normal-review',
+      randomBytes(32),
+    );
+    const requestRepository = new PostgresIdentityRepository(url);
+    try {
+      const coordinator = createPostgresFeature012Coordinator({
+        repository: requestRepository,
+        continuity: new PostgresIdentityContinuityService(requestRepository, randomBytes(32), 'ci'),
+        idempotency: new PostgresIdempotencyStore(requestRepository, randomBytes(32)),
+        protection: requestProtection,
+        role: 'CLN',
+      });
+      const action = 'requestContraindicatedOverride';
+      const [time] = await owner<{ expiry: string }[]>`
+        SELECT (clock_timestamp() + interval '8 minutes')::text AS expiry
+      `;
+      assert.ok(time);
+      const body = {
+        context: 'N' as const,
+        emergency: false as const,
+        evidenceRevision,
+        expiresAt: new Date(time.expiry).toISOString(),
+        rationale: 'synthetic normal review',
+        alternativesConsidered: ['synthetic alternative'],
+        monitoringPlan: 'synthetic monitoring',
+      };
+      const effect: Extract<ReviewEffect, { action: 'requestContraindicatedOverride' }> = {
+        action,
+        ref: request,
+        resourceVersion: 1,
+        evidenceRevision,
+        laneId: lane,
+        body,
+        payloadDigest: normalOverridePayloadDigest(body),
+        issue: {
+          issueId,
+          patientId,
+          prescriptionId: prescription.prescriptionRef,
+          facilityId,
+          category: 'contraindicated',
+          context: 'N',
+          evidence: { status: 'current', revision: evidenceRevision },
+          history: { kind: 'first_request' },
+        },
+      };
+      const requestId = randomUUID();
+      const installed = await coordinator.execute({
+        context: requestNative,
+        request: {
+          method: 'POST',
+          route: '/v1/detected-issues/{issueId}/override-requests',
+          resourceId: issueId,
+          key: randomUUID(),
+          action,
+          body,
+        },
+        sources,
+        async retainF011() {},
+        async retainAggregates(tx) {
+          await retainReviewIssueAggregate(tx, requestNative);
+        },
+        async retainAuthority() {},
+        async retainProjection() {},
+        async capture(_tx, generations) {
+          return captured.declarations.map((declaration) => {
+            const retained = generations.find(
+              ({ source }) =>
+                source.producer === declaration.source.producer &&
+                source.scope === declaration.source.scope,
+            );
+            assert.equal(retained?.generation, BigInt(declaration.generation));
+            return {
+              source: declaration.source,
+              complete: true,
+              memberCount: declaration.members.length,
+            };
+          });
+        },
+        async requireCurrent(tx, phase) {
+          assert.notEqual(phase, 'replay');
+          const basis = await readReviewIssueBasis(tx, requestNative);
+          assert.equal(basis?.sourceStatus, 'current');
+          assert.equal(basis.evidenceRevision, evidenceRevision);
+          const history = await readNormalReviewHistory(tx, requestNative);
+          assert.equal(history.kind, phase === 'effect' ? 'first_request' : 'live_request');
+        },
+        async authorizeReplay() {
+          throw new Error('Original request replay is outside this fixture');
+        },
+        async apply(tx) {
+          const applied = await applyNormalReviewRequest(
+            tx,
+            requestNative,
+            requestProtection,
+            requestId,
+            effect,
+          );
+          return {
+            targetId: request,
+            targetVersion: 1,
+            status: 201,
+            requestId,
+            language: 'en-EG',
+            body: encodeFeature012Canonical({
+              overrideRef: request,
+              committedAt: applied.actionAt,
+            }),
+            evidenceDigest: evidenceRevision,
+            assignmentId: null,
+            rosterRevision: null,
+          };
+        },
+        async appendAudit(tx) {
+          await assertReviewAudit(tx, requestNative, effect);
+        },
+        async appendOutbox(tx) {
+          await appendReviewOutbox(tx, requestNative, effect);
+        },
+      });
+      assert.equal(installed.status, 201);
+      assert.equal(installed.targetId === request, true);
+      const [persisted] = await owner<{ intact: boolean }[]>`
+        SELECT override_request.version = 1 AND override_request.state = 'live'
+          AND override_request.request_payload_digest = decode(${effect.payloadDigest}, 'hex')
+          AND lane.lane = 'pharmacist' AND lane.assignment_version = 1 AND lane.decision_state = 'pending'
+          AND outbox.payload = '{}'::jsonb AND outbox.aggregate_id = override_request.id
+          AND receipt.resource_id = override_request.id AND receipt.state = 'completed' AS intact
+        FROM clinical.override_requests override_request
+        JOIN clinical.override_review_lanes lane ON lane.request_id = override_request.id
+        JOIN clinical.f012_review_commit_obligations obligation ON obligation.target_id = override_request.id
+        JOIN platform.outbox_events outbox ON outbox.id = obligation.outbox_event_id
+        JOIN platform.idempotency_records receipt ON receipt.id = obligation.receipt_record_id
+        WHERE override_request.id = ${request}::uuid
+      `;
+      assert.equal(persisted?.intact, true);
+      cases.push('normal-request-effect-commits-lane-digest-audit-outbox-and-receipt');
+    } finally {
+      await requestRepository.close();
+    }
+    // The currentness regression separately establishes missing-proof denial.
+    await fixtureWriter(async (tx) => {
+      await tx`DELETE FROM f012_s4_fixture.captured WHERE snapshot = ${stored.id}::uuid`;
     });
     await fixtureWriter(async (tx) => {
       await tx`UPDATE clinical.override_requests SET version = 2 WHERE id = ${request}::uuid`;

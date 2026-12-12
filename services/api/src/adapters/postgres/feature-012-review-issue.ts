@@ -3,6 +3,7 @@ import {
   assertNativeAuthorityProfile,
   type ServerVerifiedNativeContext,
 } from '../../modules/feature-012/native-authority.js';
+import type { ReviewIssueState } from '../../modules/feature-012/reviews.js';
 import { deny } from '../../modules/identity-onboarding/errors.js';
 
 type Admission = Pick<ServerVerifiedNativeContext, 'deploymentId' | 'admissionEpoch'>;
@@ -76,4 +77,33 @@ export async function readReviewIssueBasis(
     )
   `;
   return basis;
+}
+
+export async function readNormalReviewHistory(
+  tx: TransactionSql,
+  native: ServerVerifiedNativeContext,
+): Promise<ReviewIssueState['history']> {
+  assertNativeAuthorityProfile(native, 'workforce_sensitive');
+  if (
+    native.action !== 'requestContraindicatedOverride' ||
+    native.purpose !== 'care' ||
+    native.aal !== 2 ||
+    native.totpAt === null ||
+    !native.facilityId ||
+    !native.caseId
+  )
+    deny();
+  const [row] = await tx<{ kind: string; ref: string | null; evidenceRevision: string | null }[]>`
+    SELECT * FROM clinical.f012_read_review_normal_history_v1(
+      ${native.deploymentId}::uuid, ${native.admissionEpoch}::uuid, ${native.instanceId}::uuid,
+      ${native.subjectId}::uuid, ${native.sessionId}::uuid, ${native.personId}::uuid,
+      ${native.expiresAt}::bigint, ${native.totpAt}::bigint, ${native.action},
+      ${native.facilityId}::uuid, ${native.caseId}::uuid
+    )
+  `;
+  if (row?.kind === 'first_request' || row?.kind === 'live_request') return { kind: row.kind };
+  if (row?.kind === 'terminal_request' && row.ref && row.evidenceRevision) {
+    return { kind: 'terminal_request', ref: row.ref, evidenceRevision: row.evidenceRevision };
+  }
+  return { kind: 'unavailable' };
 }

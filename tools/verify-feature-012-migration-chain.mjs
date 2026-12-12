@@ -86,12 +86,20 @@ const additions = new Map([
     'efaf4e52263a694cfc3cd0f402e158948134ea90dccc0a2717085ac6bbf9d461',
   ],
   [
+    `${directory}/20261112001220_f012_review_request_payload_digest.sql`,
+    '3a96537a073b85737ffec3cd26c7ef0bf97c505bca3cedda353c896d294c05bc',
+  ],
+  [
     `${directory}/20261112001221_f012_review_commit_effects.sql`,
     '24126ec32403c1854ea23a96944459cc3c6981823ed051fa5f1f47961b32f95a',
   ],
   [
     `${directory}/20261112001222_f012_review_warning_effect.sql`,
     'a8795db6a1c6992f7eafa98d4b31bdb4a4db8f2167cdd4cad67ca62e85e50233',
+  ],
+  [
+    `${directory}/20261112001223_f012_review_normal_request.sql`,
+    'e4cde1d64d98e128580388899ed8588e18d49071f2c2f2aa84f71030e1cce586',
   ],
   [
     `${directory}/20261112001224_f012_review_detail_selector.sql`,
