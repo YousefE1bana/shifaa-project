@@ -18,20 +18,33 @@ export async function validateCapturedReview(
   tx: TransactionSql,
   native: ServerVerifiedNativeContext,
   expected: AssignedReview,
+  committedDecisionId?: string,
 ): Promise<CapturedSetValidation> {
   if (!admitsAssignedReview(native, expected)) return { status: 'invalid' };
+  if (
+    committedDecisionId !== undefined &&
+    (native.action !== 'decideOverride' || !expected.assignmentId || expected.lane !== 'pharmacist')
+  ) {
+    return { status: 'invalid' };
+  }
 
-  const [result] = await tx<Result[]>`
-    SELECT status, binding FROM clinical.f012_s4_validate_case_v1(
-      ${native.deploymentId}::uuid, ${native.admissionEpoch}::uuid, ${native.instanceId}::uuid,
-      ${native.subjectId}::uuid, ${native.sessionId}::uuid, ${native.personId}::uuid,
-      ${native.expiresAt}::bigint, ${native.totpAt}::bigint, ${native.action}, ${native.purpose},
-      ${native.facilityId}::uuid, ${expected.overrideId}::uuid, ${expected.lane},
-      ${expected.assignmentId ?? null}::uuid, ${expected.requestVersion}::integer,
-      ${expected.assignmentVersion}::integer, ${expected.rosterRevision ?? null}::integer,
-      ${expected.evidenceRevision}
-    )
+  const args = tx`
+    ${native.deploymentId}::uuid, ${native.admissionEpoch}::uuid, ${native.instanceId}::uuid,
+    ${native.subjectId}::uuid, ${native.sessionId}::uuid, ${native.personId}::uuid,
+    ${native.expiresAt}::bigint, ${native.totpAt}::bigint, ${native.action}, ${native.purpose},
+    ${native.facilityId}::uuid, ${expected.overrideId}::uuid, ${expected.lane},
+    ${expected.assignmentId ?? null}::uuid, ${expected.requestVersion}::integer,
+    ${expected.assignmentVersion}::integer, ${expected.rosterRevision ?? null}::integer,
+    ${expected.evidenceRevision}
   `;
+  const [result] =
+    committedDecisionId === undefined
+      ? await tx<Result[]>`SELECT status, binding FROM clinical.f012_s4_validate_case_v1(${args})`
+      : await tx<Result[]>`
+          SELECT status, binding FROM clinical.f012_s4_validate_decision_readback_v1(
+            ${args}, ${committedDecisionId}::uuid
+          )
+        `;
   if (result?.status === 'invalid') return { status: 'invalid' };
   if (result?.status === 'valid' && result.binding === expected.evidenceRevision)
     return { status: 'valid', binding: result.binding };

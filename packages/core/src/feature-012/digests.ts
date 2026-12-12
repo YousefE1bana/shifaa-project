@@ -75,6 +75,14 @@ export type Feature012ReviewReliance = {
   readonly rosterRevision: number;
 };
 
+type NormalOverridePayload = Readonly<{
+  context: 'N';
+  rationale: string;
+  alternativesConsidered: readonly string[];
+  monitoringPlan: string;
+  expiresAt: string;
+}>;
+
 function sourceBinding(member: SourceBinding): Feature012CanonicalValue {
   return {
     sourceKind: member.sourceKind,
@@ -109,6 +117,23 @@ export function clinicalEvidenceDigest(evidence: Feature012ClinicalEvidence): st
       inputDigests: mechanism.inputDigests,
     },
   });
+}
+
+/** Bind the immutable request payload; case identity and claim provenance are bound separately. */
+export function normalOverridePayloadDigest({
+  context,
+  rationale,
+  alternativesConsidered,
+  monitoringPlan,
+  expiresAt,
+}: NormalOverridePayload): string {
+  return digest([
+    context,
+    rationale,
+    alternativesConsidered,
+    monitoringPlan,
+    new Date(expiresAt).toISOString(),
+  ]);
 }
 
 export function relianceDigest(reliance: Feature012ReviewReliance): string {

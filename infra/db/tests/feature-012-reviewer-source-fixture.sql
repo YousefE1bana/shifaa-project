@@ -44,12 +44,36 @@ GRANT SELECT (deployment, epoch, producer, scope, contract, head, eligibility, e
 GRANT SELECT ON f012_s4_fixture.heads TO shifaa_api;
 
 CREATE POLICY fixture_prescriber_source ON f012_s4_fixture.heads FOR SELECT TO shifaa_api USING (
-  platform.context_action() = 'createPrescription'
-  AND platform.context_role() = 'CLN'
+  platform.context_role() = 'CLN'
   AND platform.context_purposes() = ARRAY['care']::text[]
   AND platform.context_person_id() = prescriber
-  AND pg_catalog.current_setting('shifaa.case_id', true) = encounter::text
+  AND (
+    (platform.context_action() = 'createPrescription' AND platform.context_case_id() = encounter)
+    OR (platform.context_action() IN ('updatePrescription', 'runPrescriptionSafety')
+      AND pg_catalog.current_setting('shifaa.f012_prescribing_encounter', true) = encounter::text
+      AND EXISTS (SELECT FROM clinical.prescriptions root
+        WHERE root.id = platform.context_case_id() AND root.encounter_id = heads.encounter
+          AND root.prescriber_person_id = heads.prescriber))
+  )
 );
+
+CREATE FUNCTION f012_s4_fixture.fail_decision_receipt() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM clinical.f012_review_commit_obligations effect
+    JOIN clinical.override_review_decisions decision ON decision.id = effect.target_id
+    JOIN audit.signature_evidence signature ON signature.id = decision.signature_evidence_id
+    JOIN platform.outbox_events outbox ON outbox.id = effect.outbox_event_id
+    WHERE effect.receipt_record_id = NEW.id AND effect.action = 'decideOverride'
+      AND decision.decision = 'approve' AND signature.audit_event_id = effect.audit_event_id
+  ) THEN
+    RAISE EXCEPTION 'Decision effects missing before synthetic fault';
+  END IF;
+  RAISE EXCEPTION 'Synthetic decision receipt fault';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION f012_s4_fixture.fail_decision_receipt() FROM PUBLIC;
 CREATE POLICY fixture_exact_capture ON f012_s4_fixture.captured FOR SELECT TO shifaa_f012_review_executor USING (
   snapshot::text = pg_catalog.current_setting('shifaa.f012_s4_snapshot', true)
 );

@@ -6,8 +6,9 @@ import {
   type Feature012Receipt,
 } from '../../modules/feature-012/coordinator.js';
 import type { Feature012PayloadProtection } from '../../modules/feature-012/protection.js';
+import type { ServerVerifiedNativeContext } from '../../modules/feature-012/native-authority.js';
 import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
-import { retainSourceWriter } from './feature-012-source-fence.js';
+import { retainSourceCapture, retainSourceWriter } from './feature-012-source-fence.js';
 import type { PostgresIdentityContinuityService } from './identity-continuity-service.js';
 import type { PostgresIdentityRepository } from './identity-repository.js';
 import type { LockedFeature012Idempotency, PostgresIdempotencyStore } from './idempotency-store.js';
@@ -157,6 +158,72 @@ function statementBudget(remainingMs: number): string {
   return String(Math.max(1, remainingMs - 150));
 }
 
+async function requireOutermostTransaction(repository: PostgresIdentityRepository): Promise<void> {
+  // The scope probe does no SQL. Its callback cannot fail.
+  const nested = await repository.withExistingRawTransaction(async () => true).catch(() => false);
+  if (nested) throw new Error('The operation requires an outermost transaction');
+}
+
+async function retainWorkforce(
+  tx: TransactionSql,
+  continuity: PostgresIdentityContinuityService,
+  context: ServerVerifiedNativeContext,
+  role: 'CLN' | 'PHA',
+): Promise<void> {
+  await tx`select set_config('shifaa.person_id', ${context.personId}, true),
+                  set_config('shifaa.principal', ${context.subjectId}, true),
+                  set_config('shifaa.session_id', ${context.sessionId}, true),
+                  set_config('shifaa.actor_role', ${role}, true),
+                  set_config('shifaa.aal', ${String(context.aal)}, true),
+                  set_config('shifaa.purposes', ${context.purpose}, true),
+                  set_config('shifaa.facility_id', ${context.facilityId ?? ''}, true),
+                  set_config('shifaa.case_id', ${context.caseId ?? ''}, true),
+                  set_config('shifaa.action', ${context.action}, true)`;
+  await continuity.retain(tx, context, 'workforce_sensitive');
+}
+
+export function postgresFeature012ReviewRead(
+  repository: PostgresIdentityRepository,
+  continuity: PostgresIdentityContinuityService,
+) {
+  return async <T>(
+    context: ServerVerifiedNativeContext,
+    read: (tx: TransactionSql) => Promise<T>,
+  ): Promise<T> => {
+    await requireOutermostTransaction(repository);
+    try {
+      return await repository.withRawTransaction(() =>
+        continuity.withNativeAuthorityTransaction(async (tx) => {
+          await tx`set transaction isolation level read committed`;
+          await tx`select set_config('transaction_timeout', '5000', true),
+                          set_config('statement_timeout', ${statementBudget(5_000)}, true),
+                          set_config('lock_timeout', '2000', true)`;
+          await retainSourceCapture(tx, context);
+          await retainWorkforce(tx, continuity, context, 'PHA');
+          const response = await read(tx);
+          await continuity.retain(tx, context, 'workforce_sensitive');
+          return response;
+        }),
+      );
+    } catch (error) {
+      if (error instanceof postgres.PostgresError && error.code === '42501') {
+        throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
+      }
+      if (
+        transactionUnavailable(error) ||
+        (error instanceof postgres.PostgresError && error.code === '55000')
+      ) {
+        throw new ApiPolicyError(
+          'vendor-unavailable',
+          503,
+          'The required current state is unavailable.',
+        );
+      }
+      throw error;
+    }
+  };
+}
+
 export function createPostgresFeature012Coordinator<
   Source extends SourceScope = SourceScope,
 >(input: {
@@ -170,11 +237,7 @@ export function createPostgresFeature012Coordinator<
   const { repository, continuity, idempotency, protection, role } = input;
   return new Feature012Coordinator<TransactionSql, Source, LockedFeature012Idempotency>({
     async begin<T>(work: (tx: TransactionSql) => Promise<T>, remaining: () => number): Promise<T> {
-      // The existing scope probe does no SQL. Its callback cannot fail.
-      const nested = await repository
-        .withExistingRawTransaction(async () => true)
-        .catch(() => false);
-      if (nested) throw new Error('The operation requires an outermost transaction');
+      await requireOutermostTransaction(repository);
       let callbackCompleted = false;
       try {
         // The native transaction guard also rejects an inherited, expired
@@ -199,7 +262,10 @@ export function createPostgresFeature012Coordinator<
         if (error instanceof postgres.PostgresError && error.code === '42501') {
           throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
         }
-        if (transactionUnavailable(error)) {
+        if (
+          transactionUnavailable(error) ||
+          (error instanceof postgres.PostgresError && error.code === '55000')
+        ) {
           throw new ApiPolicyError(
             'vendor-unavailable',
             503,
@@ -214,18 +280,7 @@ export function createPostgresFeature012Coordinator<
       await tx`select set_config('statement_timeout', ${statementBudget(remainingMs)}, true)`;
     },
     retainAdmission: retainSourceWriter,
-    async retainNative(tx, context) {
-      await tx`select set_config('shifaa.person_id', ${context.personId}, true),
-                      set_config('shifaa.principal', ${context.subjectId}, true),
-                      set_config('shifaa.session_id', ${context.sessionId}, true),
-                      set_config('shifaa.actor_role', ${role}, true),
-                      set_config('shifaa.aal', ${String(context.aal)}, true),
-                      set_config('shifaa.purposes', ${context.purpose}, true),
-                      set_config('shifaa.facility_id', ${context.facilityId ?? ''}, true),
-                      set_config('shifaa.case_id', ${context.caseId ?? ''}, true),
-                      set_config('shifaa.action', ${context.action}, true)`;
-      await continuity.retain(tx, context, 'workforce_sensitive');
-    },
+    retainNative: (tx, context) => retainWorkforce(tx, continuity, context, role),
     async databaseTime(tx) {
       const [row] = await tx<{ actionAt: string }[]>`select clock_timestamp()::text as "actionAt"`;
       if (!row) throw missingReceipt();

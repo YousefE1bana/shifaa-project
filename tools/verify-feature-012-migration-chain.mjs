@@ -77,6 +77,54 @@ const additions = new Map([
     `${directory}/20261112001217_f012_reviewer_authorization.sql`,
     '09a92891131d839d33dfe582f06972acabea1736a978f6b5f66e24ee4557232d',
   ],
+  [
+    `${directory}/20261112001218_f012_review_issue_authority.sql`,
+    'ab023b49b92bbf6009e3b92db030b8639e6f0355f7af193f55147332f9688985',
+  ],
+  [
+    `${directory}/20261112001219_f012_review_decision_readback.sql`,
+    'efaf4e52263a694cfc3cd0f402e158948134ea90dccc0a2717085ac6bbf9d461',
+  ],
+  [
+    `${directory}/20261112001220_f012_review_request_payload_digest.sql`,
+    '3a96537a073b85737ffec3cd26c7ef0bf97c505bca3cedda353c896d294c05bc',
+  ],
+  [
+    `${directory}/20261112001221_f012_review_commit_effects.sql`,
+    '7f83523039f480db4eb5720da81e864ee874603103fe1861452480c868afd838',
+  ],
+  [
+    `${directory}/20261112001222_f012_review_warning_effect.sql`,
+    '67e4929e08a16a76e43381e6b939f19dbed129c043a4ab351300496599b0c9f4',
+  ],
+  [
+    `${directory}/20261112001223_f012_review_normal_request.sql`,
+    '94af99f94b252423734778c9be3573b3ec3d6b432243fedfe68827e7650aeeaa',
+  ],
+  [
+    `${directory}/20261112001224_f012_review_detail_selector.sql`,
+    '875e14f68ed47e69ea37c7dce52d12a9f3b93bbcb4613e7272f6dfe1a042e76b',
+  ],
+  [
+    `${directory}/20261112001225_f012_review_assignment_effects.sql`,
+    '1d49eb67e0a2891ad49c6a41afda17c75658e601aaa555bae29176f582c2433b',
+  ],
+  [
+    `${directory}/20261112001226_f012_review_normal_decision.sql`,
+    'bcb21fd0a7ace72ac2fc21c4c7c974dc4ddc325dce72f76071e2449b9f56fc73',
+  ],
+  [
+    `${directory}/20261112001227_f012_review_discovery.sql`,
+    '1fa3630f2f7167cb54484be113445ffa56d361bd218978e4a7ae97a312511391',
+  ],
+  [
+    `${directory}/20261112001228_f012_review_issue_receipt.sql`,
+    'bd7d370667c8532c77dbbc2298ffc7551e8dc92d50b75ffd1b878f908a6f3937',
+  ],
+  [
+    `${directory}/20261112001229_f012_review_detail_projection.sql`,
+    'e24105020e29488954cb7095cfcddf9a56ea3881ba6275b0bbaf1d9ef6541e05',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';

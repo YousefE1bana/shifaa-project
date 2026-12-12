@@ -87,6 +87,10 @@ export interface Feature012Mutation<Tx, Source extends Feature012Source> {
     generations: Feature012Generations<Source>,
     replay: ReplayTarget,
   ): Promise<void>;
+  retainCapturedSources?(
+    tx: Tx,
+    lockGeneration: (source: Source) => Promise<bigint>,
+  ): Promise<void>;
   retainAggregates(tx: Tx, replay: ReplayTarget): Promise<void>;
   retainAuthority(tx: Tx, replay: ReplayTarget): Promise<void>;
   retainProjection(tx: Tx, replay: ReplayTarget): Promise<void>;
@@ -292,6 +296,7 @@ export class Feature012Coordinator<Tx, Source extends Feature012Source, Lock> {
       generations.push({ source, generation: await admission.lockGeneration(source) });
     }
     await limit();
+    await mutation.retainCapturedSources?.(tx, (source) => admission.lockGeneration(source));
     await mutation.retainF011(tx, generations, replayTarget);
     await limit();
     await mutation.retainAggregates(tx, replayTarget);

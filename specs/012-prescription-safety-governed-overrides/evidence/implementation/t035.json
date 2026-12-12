@@ -1,0 +1,261 @@
+{
+  "schemaVersion": 1,
+  "task": "T035",
+  "issue": 546,
+  "status": "CURRENTNESS_VERIFIED_PENDING_INDEPENDENT_REVIEW_AND_INTEGRATION",
+  "scope": "Synthetic warning acknowledgement and normal pharmacist review service",
+  "integratedBase": "11a3abe30f44ccc2e2984d2088f08461950ef818",
+  "verifiedRuntime": [
+    {
+      "source": "d10a872cee07d704d4f0a788b3b9398473fa9433",
+      "mode": "reviewer-authority-native",
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23,
+        "terminalReadback": 7,
+        "nativeAuthority": 15
+      },
+      "receiptSha256": "2d7e346c08c0611a24dd1fe94a2793358ff170a2ee9a27c45a40d1b6f84b0805",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "62ae277847e3c8e978016f2fbb9bb68225b01f43",
+      "mode": "review-warning-monitoring",
+      "passed": 7,
+      "receiptSha256": "5ea19bbb604cb5f7123459fa9d3f282e06de65a781bdddf84e68fd343dbe0514",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "62ae277847e3c8e978016f2fbb9bb68225b01f43",
+      "mode": "review-schema-upgrade",
+      "passed": 53,
+      "receiptSha256": "e507cdc1f458be33610ceb1fe4bfb268a247f31468381b17458db5ab9a001ff2",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "b5ed7f53b94db45a020f1c4130c9bbd31390d97e",
+      "mode": "review-warning-no-monitoring",
+      "passed": 10,
+      "receiptSha256": "f6bf27dea04ac43aadfda94b4447da61d8c43b521e402eba7c89a43e3df116ef",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "bb7321ceb0bc4acbce75c778a7b3e0e28344b119",
+      "mode": "reviewer-currentness",
+      "passed": 42,
+      "receiptSha256": "5a4af95fb5683a37ed1d53984ab64cc62123368209ede091469a5a1aa00a1a83",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "fe52a97d1afeb2e8b48f359f5af6c8b16905de59",
+      "mode": "reviewer-currentness",
+      "passed": 45,
+      "receiptSha256": "b32710ac9cfab340955d3eb91dace9d5976df18ffe9939210369a4920f240466",
+      "retainedResourcesMatched": true
+    },
+    {
+      "mode": "reviewer-currentness",
+      "passed": 46,
+      "source": "d91436053ad4950430e7e3765d4c298be98801e2",
+      "receiptSha256": "9b0b833bc68a99fd17b74f2406e243ccf60b3c83ff9f8b891a46e88b54155a51",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "680f5567faae3eed53c0901771764f86935be98a",
+      "passed": 49,
+      "retainedResourcesMatched": true,
+      "mode": "reviewer-currentness",
+      "receiptSha256": "3633cf8734da2202c6a24dd00531b309e79931d027bc480ee89673b1e433db89"
+    },
+    {
+      "source": "d3d3eebf323c1d9f3a2f1a1b3d8ab0e2d5655957",
+      "mode": "review-warning-no-monitoring",
+      "passed": 10,
+      "receiptSha256": "1b900d1884a3ee0b750bd0ac479b29d202ecec8974a13e48553717635438b104",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5a2d7dc3f46169e02fbb98b883ef5062605c32d8",
+      "mode": "reviewer-authority-native",
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23,
+        "terminalReadback": 7,
+        "nativeAuthority": 15
+      },
+      "receiptSha256": "1ecded7f8956e880e679e58557780cd00f1a2e44cf1be84acdada854aedc2157",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "b1f78fccf1bc78846a55f74c59621f2ebe141ffa",
+      "mode": "reviewer-currentness",
+      "passed": 52,
+      "receiptSha256": "8b0f0eb6fbd58a4cd08d381590c19d3fb8e87f7a9a224ba2607c9d8a99b69908",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "b1f78fccf1bc78846a55f74c59621f2ebe141ffa",
+      "mode": "review-schema-upgrade",
+      "passed": 53,
+      "receiptSha256": "c8caf9ac1dd3af5d09e52c7a6365465c2d4c8e9214d606f319b6b1b0957114a7",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
+      "mode": "reviewer-currentness",
+      "passed": 55,
+      "receiptSha256": "aee693546e0ae97ca1fc85cdec0833419e29efc51541c51db73f500dadddafdb",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
+      "mode": "reviewer-authority-native",
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23,
+        "terminalReadback": 7,
+        "nativeAuthority": 15
+      },
+      "receiptSha256": "f1921b9c1a01ae1038e94bf58c3ca1dc2de8c5f59f35aec383aac1a7edd8628c",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
+      "mode": "review-schema-upgrade",
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23
+      },
+      "receiptSha256": "26ee06be06dcec208eb5307e305003538fc3ac02f184f681367498e97cd97c6e",
+      "retainedResourcesMatched": true
+    }
+  ],
+  "assignedDetailApproval": {
+    "record": "decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md",
+    "recordSha256": "bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5",
+    "manifestSha256": "794d2e272d6455ff048441389730a111233134301aa44583b463e135c019e13f",
+    "wireRef": "bfcf90d6-b90f-838b-bfc6-62513efbb76f",
+    "binding": "The wire reference identifies the exact existing synthetic approval. Historical references, bytes and authority are preserved."
+  },
+  "limits": [
+    "The runtime proofs use disposable native authentication and PostgreSQL with admitted synthetic source facts. The default producer remains fail-closed.",
+    "Nonempty captured histories without lawful per-member coding, status and issue necessity remain unavailable.",
+    "Automatic expiry and invalidation apply only to the exact predecessor on the same prescription. A cross-prescription predecessor must already have a persisted terminal state.",
+    "Each result applies to its recorded source revision. Current-head hosted checks, final independent review and integration are pending.",
+    "Public route execution belongs to T036. The clinical assessment remains not_fully_checked and #658 remains open. Clinical and production readiness remain NOT_APPROVED."
+  ],
+  "failedRuns": [
+    {
+      "source": "c81a926fb33ef49d75e8d05f37e6a3d0b258e3f4",
+      "mode": "review-schema-upgrade",
+      "exit": 2,
+      "reason": "An edit changed a migration while this run was still reading its source. The migration inventory rejected the changed source bytes. The upgrade run passed from a fixed source revision.",
+      "receiptSha256": "6933dadb06a1bd6dd0768211c67901db42574d8b5967cd00358ad9eda7ca43ac",
+      "retainedResourcesMatched": true
+    },
+    {
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "receiptSha256": "c28dbce2f7b2106f2bc4ea603bccd8406ddf7d42401cfe4cb035b596b2489a15",
+      "source": "148970c0eff869ebf68897cfedd758688c941d02",
+      "reason": "Docker inventory inspection reported a missing container before disposable resource admission. The retry reached the application scenarios."
+    },
+    {
+      "source": "148970c0eff869ebf68897cfedd758688c941d02",
+      "receiptSha256": "fd84b3f0ed126c72667275e5db2f4b91d47a649f0e31c5125814de40dce15f51",
+      "retainedResourcesMatched": true,
+      "reason": "The read negative incorrectly expected no item-column privilege on the existing care API. The revised assertion verifies forced RLS and zero reviewer rows.",
+      "mode": "reviewer-currentness",
+      "exit": 2
+    },
+    {
+      "source": "e4ee8b29539caa2e1d74746d7f84af2d21ae6345",
+      "receiptSha256": "ccd7ac768615702ed150848ea7748495214d18b4c1d52de263c860dbfc947984",
+      "retainedResourcesMatched": true,
+      "reason": "The new correction scenario reached the prescriber update route, which returned 503 before reaching predecessor recovery.",
+      "mode": "reviewer-currentness",
+      "exit": 2
+    },
+    {
+      "reason": "The disposable source fixture admitted original create operations only. The exact authorized correction had no producer facts. The subsequent run admitted that fixture-specific correction and passed.",
+      "receiptSha256": "015c3577e18f2cdca4279724726af01bef1f7bb54f96618d87598d698a6eb480",
+      "source": "d9ce0d38f2997341aee06cfb89927ed827c71e31",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "d3d3eebf323c1d9f3a2f1a1b3d8ab0e2d5655957",
+      "mode": "reviewer-authority-native",
+      "exit": 2,
+      "reason": "The S4 executor had acquired review mutation and protected-capture privileges. After splitting the mutation executor, the unchanged boundary assertions passed.",
+      "receiptSha256": "3da39aa4e91523982a3516cbbfbed67e52fd6b992c0640502b9d44fa7166e121",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "d3d3eebf323c1d9f3a2f1a1b3d8ab0e2d5655957",
+      "mode": "review-schema-upgrade",
+      "exit": 2,
+      "reason": "The upgrade run hit the same two S4 non-owner assertions. The corrected upgrade run passed.",
+      "receiptSha256": "ffa4d961e599085762bd0df237abcc9065af578e8f1158fae9d530ce21d9dfa8",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5a2d7dc3f46169e02fbb98b883ef5062605c32d8",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "Replay after evidence loss was denied. The assertion expected the wrong public denial code. The corrected assertion checks permission-denied.",
+      "receiptSha256": "7f187567a963228fb3cd31357f9a916de131ede74a97aba6c8dd7dfcf3b78851",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "b201a37ff652c48f3fa44f7ee3aad27c6284b679",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The fixture changed an authoritative head for a verified-empty source. That changed source currentness but did not change the clinical evidence digest.",
+      "receiptSha256": "d9ef5c38992aee87d25dcdd17f65a917b18bcead0fc5503fafda4a17cf0b8948",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "8b012cc4f757383155ca61d261dc2be8577f347e",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "Adding a member to the approved zero-history source made the synthetic mechanism incomplete. The final case changes the already-present content member and head.",
+      "receiptSha256": "894f5d19d1238254f55356508f3b36e7bc93cb9f218320eb61bdfc0460fa0bb9",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "43e40ee54f25507288f4e52407ba5c0f0bf87170",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The approved same-revision successor committed. The composite history assertion failed and was split into individual checks.",
+      "receiptSha256": "50b9f8779b303978c5b85af483b17628973712f8e77305f1272f93bd0cf6f2ac",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "eae447f1882cc34a27f611e2af0009cde7d70388",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The request and lane comparison asserted JSON text parameters against JSONB rows; the structured history comparison was corrected.",
+      "receiptSha256": "d8ab8fc1f42de9ae0937a60606f0cc6e2b06a652ba38604c271a66ddaa626c87",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "69e40216186a8a159033273017f99b01828a1673",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "The request history check passed. The prior lane snapshot resolved the lane column instead of the whole row; the fixture now uses an unambiguous row alias.",
+      "receiptSha256": "3b59a5f97e29d55ddb15fbabf8a1b2b3e5f4d9d393d11b32d1035b2700cd2594",
+      "retainedResourcesMatched": true
+    }
+  ],
+  "implementationCommit": "5bca8c7cff2d17fa44939eaa606e9342a818ad8c",
+  "verificationNotes": [
+    "The 49-scenario run includes actual service request creation and replay, assigned detail, independent takeover after a real roster revocation, committed own release, terminal-release rollback, decision and exact terminal readback, and same-prescription clock-expired predecessor recovery.",
+    "The 52-scenario run verifies exact original decision receipt replay, changed-body conflict, denial after evidence loss, canonical persisted expiry, and atomic invalidation of a corrected live predecessor. The native proof differs from this source only in the installed scenario's denial-code assertion.",
+    "The 55-scenario run verifies a new T2 check on the unchanged prescription revision, authoritative source invalidation of the exact prior capture, rejection of a caller-supplied digest and an unproven predecessor, and atomic linked recovery with immutable predecessor request and lane history.",
+    "The composed normal decision service committed an approval bound to the current roster and original assignment. A targeted receipt completion fault fired after decision, signature, audit and outbox staging and rolled back the entire effect. The installed case verifies current terminal readback and denial after own release within a transaction deliberately rolled back. The historical 52-scenario run retains the installed rejection proof.",
+    "Focused local verification passed 80 core policy tests, 55 API evidence and reviewer-authority tests, 10 migration inventory tests, API type checking, and formatting and diff checks.",
+    "The prior read-only delegated review at 148970c0 reported no confirmed defect in its bounded scope. It did not run tests or approve the final candidate."
+  ]
+}

@@ -6235,7 +6235,7 @@ async function runPrescribingRoutes(
   `,
   );
   if (reviewerCurrentness) {
-    runReviewerCurrentness(db, probe, fixtures, result);
+    runReviewerCurrentness(db, probe, fixtures, result, reviewerCurrentness);
     return;
   }
   const entry = gateway
@@ -6461,7 +6461,7 @@ async function runPrescribingRoutes(
   });
 }
 
-function runReviewerCurrentness(db, probe, fixtures, result) {
+function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
   const installed = observedSql(db, bytes);
@@ -6481,6 +6481,11 @@ function runReviewerCurrentness(db, probe, fixtures, result) {
   );
   const entry = 'services/api/test/support/feature-012-reviewer-scenario.ts';
   const spec = 'specs/012-prescription-safety-governed-overrides/';
+  const approval = spec + 'decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md';
+  const approvalHash = createHash('sha256')
+    .update(readFileSync(safeSource(root, approval)))
+    .digest('hex');
+  assert.equal(approvalHash, 'bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5');
   result.sourceSha256 = stageLinkedCoreApi(probe, [
     entry,
     'tools/provision-feature-012-roster.mjs',
@@ -6504,6 +6509,7 @@ function runReviewerCurrentness(db, probe, fixtures, result) {
     '/tmp/f012-core-api/' + entry,
     db.system,
     instance,
+    mechanismContext,
   ];
   const output = exec(probe, command).toString().trim().split(/\r?\n/).at(-1);
   result.reviewerCurrentness = JSON.parse(output);
@@ -6514,8 +6520,8 @@ function runReviewerCurrentness(db, probe, fixtures, result) {
   );
   assert.equal(
     result.reviewerCurrentness.cases.length,
-    22,
-    'Every installed T034 currentness observation',
+    mechanismContext === 'N' ? 55 : 10,
+    'Every installed reviewer or warning-effect observation',
   );
   assert.equal(
     new Set(result.reviewerCurrentness.cases).size,
@@ -6565,14 +6571,25 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
     path.endsWith('_f012_reviewer_authorization.sql'),
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
+  const reviewSuccessors = additivePaths.filter((path) =>
+    /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection)\.sql$/.test(
+      path,
+    ),
+  );
   const unsigned = (path) =>
     /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
   const paths =
     upgrade && review
       ? [
-          ...additivePaths.filter((path) => path !== reviewMigration && path !== reviewerAuthority),
+          ...additivePaths.filter(
+            (path) =>
+              path !== reviewMigration &&
+              path !== reviewerAuthority &&
+              !reviewSuccessors.includes(path),
+          ),
           reviewMigration,
           reviewerAuthority,
+          ...reviewSuccessors,
         ]
       : upgrade
         ? [
@@ -6581,12 +6598,14 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
                 path !== migration &&
                 path !== reviewMigration &&
                 path !== reviewerAuthority &&
+                !reviewSuccessors.includes(path) &&
                 !unsigned(path),
             ),
             migration,
             ...additivePaths.filter(unsigned),
             reviewMigration,
             reviewerAuthority,
+            ...reviewSuccessors,
           ]
         : additivePaths;
   const proof = review ? 'reviewSchema' : 'prescribingSchema';
@@ -6676,11 +6695,15 @@ async function runReviewerAuthorityNative(db, auth, probe, fixtures) {
   const cases = [...observed.stdout.matchAll(/^T034_NATIVE\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm)].map(
     ([, name, result]) => ({ name, result }),
   );
+  const terminalReadback = [
+    ...observed.stdout.matchAll(/^T035_TERMINAL\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm),
+  ].map(([, name, result]) => ({ name, result }));
   receipt.reviewerAuthorityNative = {
     path,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     ...observed,
     cases,
+    terminalReadback,
   };
   assert.equal(observed.exit, 0, observed.stderr);
   assert.ok(observed.stdout.split(/\r?\n/).includes('T034_NATIVE_COMPLETE'));
@@ -6688,6 +6711,12 @@ async function runReviewerAuthorityNative(db, auth, probe, fixtures) {
   assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
   assert.deepEqual(
     cases.filter(({ result }) => result !== 'pass'),
+    [],
+  );
+  assert.equal(terminalReadback.length, 7, 'Expected every T035 terminal readback observation');
+  assert.equal(new Set(terminalReadback.map(({ name }) => name)).size, terminalReadback.length);
+  assert.deepEqual(
+    terminalReadback.filter(({ result }) => result !== 'pass'),
     [],
   );
 }
@@ -6827,7 +6856,11 @@ async function admit() {
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
   const prescribingDraftCases = onlyArgument === '--prescribing-draft-cases';
-  const reviewerCurrentness = onlyArgument === '--reviewer-currentness';
+  const reviewerCurrentness = new Map([
+    ['--reviewer-currentness', 'N'],
+    ['--review-warning-monitoring', 'W-M'],
+    ['--review-warning-no-monitoring', 'W-NA'],
+  ]).get(onlyArgument);
   const clinicNative = onlyArgument === '--clinic-native-auth';
   const prescribingRoutes =
     clinicNative ||
@@ -7193,7 +7226,12 @@ async function admit() {
   if (prescribingRoutes) receipt.status = 'PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE';
   if (prescribingDraftCases) receipt.status = 'PASS_T027_INSTALLED_T022_DRAFT_CASES';
   if (reviewerAuthorityNative) receipt.status = 'PASS_T034_NATIVE_AUTHORITY_DENIALS';
-  if (reviewerCurrentness) receipt.status = 'PASS_T034_INSTALLED_REVIEWER_CURRENTNESS';
+  if (reviewerCurrentness) {
+    receipt.status =
+      reviewerCurrentness === 'N'
+        ? 'PASS_T034_INSTALLED_REVIEWER_CURRENTNESS'
+        : 'PASS_T035_INSTALLED_WARNING_EFFECTS';
+  }
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {

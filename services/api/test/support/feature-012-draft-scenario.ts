@@ -41,7 +41,7 @@ const sourceNames: Record<string, PrescribingSource['producer']> = {
   content: 'f011_content_status',
 };
 
-export function verifyApprovedScenario<Control extends 'W-M' | 'N'>(context: Control) {
+export function verifyApprovedScenario<Control extends 'W-M' | 'W-NA' | 'N'>(context: Control) {
   const path = 'evidence/implementation/t003-candidate/';
   const manifestDigest = sha(artifact(path + 'manifest.json'));
   const vectors = artifact(path + 'vectors.json');

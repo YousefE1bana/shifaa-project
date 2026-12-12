@@ -2,11 +2,42 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifaa/core/feature-012';
+import {
+  encodeFeature012Canonical,
+  normalOverridePayloadDigest,
+  relianceDigest,
+  type Feature012CanonicalValue,
+} from '@shifaa/core/feature-012';
 import postgres, { type TransactionSql } from 'postgres';
 // @ts-expect-error The offline roster provisioner is an untyped JavaScript module.
 import * as rosterProvisioner from '../../../../tools/provision-feature-012-roster.mjs';
+import {
+  appendReviewOutbox,
+  applyNormalReviewDecision,
+  applyReviewWarning,
+  assertReviewAudit,
+} from '../../src/adapters/postgres/feature-012-review-effects.js';
+import { createPostgresReviewService } from '../../src/adapters/postgres/feature-012-review-store.js';
+import { createPostgresFeature012Coordinator } from '../../src/adapters/postgres/feature-012-receipts.js';
+import { PostgresIdempotencyStore } from '../../src/adapters/postgres/idempotency-store.js';
+import { PostgresIdentityContinuityService } from '../../src/adapters/postgres/identity-continuity-service.js';
+import { PostgresIdentityRepository } from '../../src/adapters/postgres/identity-repository.js';
+import { createLocalFeature012PayloadProtection } from '../../src/modules/feature-012/protection.js';
+import type { ReviewEffect } from '../../src/modules/feature-012/reviews.js';
+import {
+  applyNormalReviewAssignment,
+  authorizeNormalReviewAssignmentReceipt,
+  readNormalReviewCase,
+  retainNormalReviewCase,
+} from '../../src/adapters/postgres/feature-012-review-assignment.js';
+import { discoverNormalReviews } from '../../src/adapters/postgres/feature-012-review-discovery.js';
+import { validateReviewDetailSelector } from '../../src/adapters/postgres/feature-012-review-detail.js';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
+import {
+  readReviewIssueBasis,
+  resolveReviewIssueScope,
+  retainReviewIssueAggregate,
+} from '../../src/adapters/postgres/feature-012-review-issue.js';
 import {
   retainSourceCapture,
   retainSourceWriter,
@@ -58,7 +89,8 @@ type Native = Awaited<ReturnType<typeof verifyNativeAuthorityContext>>;
 async function runInstalledReviewerCurrentness() {
   assert.equal(required('F012_T034_INSTALLED'), '1');
   assert.equal(process.cwd(), '/tmp/f012-core-api');
-  const [system, instanceId] = process.argv.slice(2);
+  const [system, instanceId, mechanismContext = 'N'] = process.argv.slice(2);
+  assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
   const [prescriberAuth, reviewerAuth, foreignAuth] = JSON.parse(
@@ -97,14 +129,17 @@ async function runInstalledReviewerCurrentness() {
   const allergy = sources[0]!;
   const content = sources[1]!;
   const scenario = randomUUID();
-  const mechanism = verifyApprovedScenario('N');
+  const mechanism = verifyApprovedScenario(mechanismContext);
   const roster = randomUUID();
   const designation = randomUUID();
-  const request = randomUUID();
-  const lane = randomUUID();
-  const assignment = randomUUID();
+  const priorDesignation = randomUUID();
+  const issueId = randomUUID();
+  let request: string;
+  let lane: string;
+  let assignment: string = randomUUID();
   const cases: string[] = [];
   let app: Awaited<ReturnType<typeof buildApp>>['app'] | undefined;
+  let routeFailure: string | undefined;
 
   async function rosterWriter(tx: TransactionSql, expected?: string) {
     const [row] = await tx<{ generation: string }[]>`
@@ -209,6 +244,7 @@ async function runInstalledReviewerCurrentness() {
       },
     };
 
+    const payloadKey = randomBytes(32);
     const config = loadConfig({
       NODE_ENV: 'test',
       AUTH_ADAPTER: 'supabase',
@@ -224,13 +260,22 @@ async function runInstalledReviewerCurrentness() {
       F012_WRITER_ADMISSION_EPOCH: admissionEpoch,
       F012_US1_SYNTHETIC_ENABLED: 'true',
       F012_US1_AUTH_INSTANCE_ID: instanceId,
-      F012_US1_PAYLOAD_KEY: randomBytes(32).toString('base64'),
+      F012_US1_PAYLOAD_KEY: payloadKey.toString('base64'),
     });
     ({ app } = await buildApp({
       config,
       feature012FixtureEvidence: (ref) =>
         ref === scenario ? reader : { read: async () => ({ kind: 'unavailable' }) },
     }));
+    app.addHook('onError', async (_request: unknown, _reply: unknown, error: Error) => {
+      const location = error.stack?.split('\n').find((line) => /services\/api\/src\//.test(line));
+      const source = location?.match(/services\/api\/src\/([\w/-]+\.ts):([0-9]+)/);
+      const code =
+        'code' in error && typeof error.code === 'string' && /^[a-z0-9-]+$/i.test(error.code)
+          ? error.code
+          : error.name;
+      routeFailure = source ? code + ' ' + source[1] + ':' + source[2] : code;
+    });
     const created = await app.inject({
       method: 'POST',
       url: '/v1/encounters/' + encounter + '/prescriptions',
@@ -245,7 +290,7 @@ async function runInstalledReviewerCurrentness() {
     assert.equal(
       created.statusCode,
       201,
-      'The existing unsigned path must persist the approved N capture',
+      'The existing unsigned path must persist the approved mechanism capture',
     );
     const { prescription, safetyResult } = created.json();
     assert.equal(safetyResult.mechanismOutcome, 'mechanism_complete');
@@ -274,7 +319,7 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.ok(stored);
     assert.equal(stored.technical_level, 'T2');
-    assert.equal(stored.mechanism_context, 'N');
+    assert.equal(stored.mechanism_context, mechanismContext);
     const retained = [...declarations.values()].map((d) => ({
       source: d.source,
       generation: BigInt(d.generation),
@@ -299,10 +344,271 @@ async function runInstalledReviewerCurrentness() {
       stored.check_digest,
       digest([stored.revision, evidenceRevision, 'mechanism_complete']),
     );
+    async function admitCapturedFacts() {
+      await fixtureWriter(async (tx) => {
+        for (const d of captured.declarations) {
+          await tx`INSERT INTO f012_s4_fixture.captured VALUES (
+            ${stored!.id}::uuid, ${d.deploymentId}::uuid, ${d.admissionEpoch}::uuid, decode(${captured.sourceSetDigest},'hex'),
+            ${captured.sourceSetRevision}, ${d.source.producer}, ${d.source.scope}, ${d.contractVersion},
+            ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
+        }
+      });
+    }
+
+    if (mechanismContext !== 'N') {
+      cases.push('approved-warning-producer-persisted-exact-capture');
+      await fixtureWriter(async (tx) => {
+        await tx`INSERT INTO clinical.detected_issues
+          (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
+           source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+          VALUES (${issueId}::uuid, ${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
+            ${safetyResult.checkRef}::uuid, 'warning', 'open', ${captured.sourceSetRevision},
+            decode(${evidenceRevision},'hex'), ${mechanismContext}, ${mechanism.approvalRef})`;
+      });
+
+      const native = await verifyNativeAuthorityContext(
+        auth,
+        prescriberAuth.token,
+        {
+          deploymentId,
+          admissionEpoch,
+          instanceId,
+          personId: prescriber,
+          facilityId,
+          caseId: issueId,
+          action: 'acknowledgeWarning',
+          purpose: 'care',
+        },
+        'workforce_sensitive',
+      );
+      const protection = createLocalFeature012PayloadProtection(
+        'synthetic-review-warning',
+        randomBytes(32),
+      );
+      const repository = new PostgresIdentityRepository(url);
+      const coordinator = createPostgresFeature012Coordinator({
+        repository,
+        continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+        idempotency: new PostgresIdempotencyStore(repository, randomBytes(32)),
+        protection,
+        role: 'CLN',
+      });
+      type Fault = 'audit' | 'outbox' | 'receipt';
+      const action = 'acknowledgeWarning';
+      const route = '/v1/detected-issues/{issueId}/acknowledgements';
+      const counts = async () => {
+        const [row] = await owner<
+          { acknowledgement: number; audit: number; outbox: number; receipt: number }[]
+        >`
+          SELECT (SELECT count(*)::int FROM clinical.warning_acknowledgements WHERE issue_id = ${issueId}::uuid) AS acknowledgement,
+            (SELECT count(*)::int FROM audit.events WHERE action_code = 'prescription.warning.acknowledged') AS audit,
+            (SELECT count(*)::int FROM platform.outbox_events WHERE event_type = 'clinical.prescription_review.changed.v1') AS outbox,
+            (SELECT count(*)::int FROM platform.idempotency_records WHERE route_template = ${route}) AS receipt
+        `;
+        return row;
+      };
+      const attempt = (fault?: Fault) => {
+        const ref = randomUUID();
+        const requestId = randomUUID();
+        const fields = {
+          evidenceRevision,
+          structuredReason: 'synthetic',
+          justification: 'synthetic warning acknowledgement',
+        };
+        const body =
+          mechanismContext === 'W-M'
+            ? { ...fields, context: 'W-M' as const, monitoringPlan: 'synthetic monitoring' }
+            : { ...fields, context: 'W-NA' as const };
+        const effect: Extract<ReviewEffect, { action: 'acknowledgeWarning' }> = {
+          action,
+          ref,
+          resourceVersion: 1,
+          evidenceRevision,
+          body,
+          issue: {
+            issueId,
+            patientId,
+            prescriptionId: prescription.prescriptionRef,
+            facilityId,
+            category: 'warning',
+            context: mechanismContext,
+            evidence: { status: 'current', revision: evidenceRevision },
+            history: { kind: 'first_request' },
+          },
+          acknowledgementDigest: digest([
+            issueId,
+            prescriber,
+            prescriberAuth.subject,
+            body.context,
+            body.evidenceRevision,
+            body.structuredReason,
+            body.justification,
+            'monitoringPlan' in body ? body.monitoringPlan : null,
+          ]),
+        };
+        return coordinator.execute({
+          context: native,
+          request: { method: 'POST', route, resourceId: issueId, key: randomUUID(), action, body },
+          sources,
+          async retainF011() {},
+          async retainAggregates(tx) {
+            await retainReviewIssueAggregate(tx, native);
+          },
+          async retainAuthority() {},
+          async retainProjection() {},
+          async capture(_tx, generations) {
+            return captured.declarations.map((declaration) => {
+              const retained = generations.find(
+                ({ source }) =>
+                  source.producer === declaration.source.producer &&
+                  source.scope === declaration.source.scope,
+              );
+              assert.equal(retained?.generation, BigInt(declaration.generation));
+              return {
+                source: declaration.source,
+                complete: true,
+                memberCount: declaration.members.length,
+              };
+            });
+          },
+          async requireCurrent(tx, phase) {
+            assert.notEqual(phase, 'replay');
+            const basis = await readReviewIssueBasis(tx, native);
+            if (basis?.sourceStatus !== 'current')
+              throw new Error('Current producer facts required');
+            assert.equal(basis.evidenceRevision, evidenceRevision);
+            if (phase === 'receipt' && fault === 'receipt')
+              throw new Error('Synthetic receipt fault');
+          },
+          async authorizeReplay() {
+            throw new Error('Original warning replay is outside this fixture');
+          },
+          async apply(tx) {
+            const applied = await applyReviewWarning(tx, native, protection, requestId, effect);
+            return {
+              targetId: ref,
+              targetVersion: 1,
+              status: 201,
+              requestId,
+              language: 'en-EG',
+              body: encodeFeature012Canonical({
+                acknowledgementRef: ref,
+                acknowledgedAt: applied.actionAt,
+              }),
+              evidenceDigest: evidenceRevision,
+              assignmentId: null,
+              rosterRevision: null,
+            };
+          },
+          async appendAudit(tx) {
+            await assertReviewAudit(tx, native, effect);
+            if (fault === 'audit') throw new Error('Synthetic audit fault');
+          },
+          async appendOutbox(tx) {
+            if (fault !== 'outbox') await appendReviewOutbox(tx, native, effect);
+          },
+        });
+      };
+      try {
+        const empty = { acknowledgement: 0, audit: 0, outbox: 0, receipt: 0 };
+        await assert.rejects(attempt(), /Current producer facts required/);
+        assert.deepEqual(await counts(), empty);
+        cases.push('warning-missing-source-proof-no-effect');
+        await admitCapturedFacts();
+        // The Core API role cannot insert this event outside the effect guard.
+        await assert.rejects(
+          api`INSERT INTO platform.outbox_events(aggregate_type, aggregate_id,
+          aggregate_version, event_type, payload) VALUES ('clinical.warning_acknowledgements',
+          ${randomUUID()}::uuid, 1, 'clinical.prescription_review.changed.v1', '{}'::jsonb)`,
+          { code: '42501' },
+        );
+        assert.deepEqual(await counts(), empty);
+        cases.push('warning-outbox-denies-direct-non-owner-insert');
+
+        for (const fault of ['audit', 'outbox', 'receipt'] as const) {
+          const expected =
+            fault === 'outbox'
+              ? (error: { code?: string }) => error.code === '23514'
+              : new RegExp('Synthetic ' + fault + ' fault');
+          await assert.rejects(attempt(fault), expected);
+          assert.deepEqual(await counts(), empty);
+          cases.push('warning-' + fault + '-failure-rolls-back-all-effects');
+        }
+
+        const result = await attempt();
+        assert.equal(result.status, 201);
+        assert.deepEqual(await counts(), { acknowledgement: 1, audit: 1, outbox: 1, receipt: 1 });
+        const [bound] = await owner<{ intact: boolean }[]>`
+          SELECT acknowledgement.actor_person_id = ${prescriber}::uuid
+            AND acknowledgement.actor_user_id = ${prescriberAuth.subject}::uuid
+            AND acknowledgement.evidence_digest = decode(${evidenceRevision}, 'hex')
+            AND acknowledgement.mechanism_context = ${mechanismContext}
+            AND (acknowledgement.monitoring_ciphertext IS NOT NULL) = ${mechanismContext === 'W-M'}
+            AND outbox.payload = '{}'::jsonb AND outbox.aggregate_id = acknowledgement.id
+            AND receipt.resource_id = acknowledgement.id AND receipt.state = 'completed'
+            AND receipt.response_body->>'contractId' = 'F012_PAYLOAD_AES_256_GCM_V1' AS intact
+          FROM clinical.warning_acknowledgements acknowledgement
+          JOIN clinical.f012_review_commit_obligations effect ON effect.target_id = acknowledgement.id
+          JOIN platform.outbox_events outbox ON outbox.id = effect.outbox_event_id
+          JOIN platform.idempotency_records receipt ON receipt.id = effect.receipt_record_id
+          WHERE acknowledgement.id = ${result.targetId}::uuid
+        `;
+        assert.equal(bound?.intact, true);
+        cases.push('warning-native-effect-commits-exact-audit-outbox-and-protected-receipt');
+        const service = createPostgresReviewService({
+          repository,
+          continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+          idempotencyKey: randomBytes(32),
+          protection,
+        });
+        const request = {
+          context: native,
+          requestId: randomUUID(),
+          resourceId: issueId,
+          key: randomUUID(),
+          language: 'en-EG' as const,
+        };
+        const fields = {
+          evidenceRevision,
+          structuredReason: 'synthetic reason',
+          justification: 'synthetic service acknowledgement',
+        };
+        const body =
+          mechanismContext === 'W-M'
+            ? { ...fields, context: 'W-M' as const, monitoringPlan: 'synthetic monitoring' }
+            : { ...fields, context: 'W-NA' as const };
+        const original = await service.acknowledgeWarning(request, body);
+        assert.equal(original.status, 201);
+        cases.push('warning-review-service-commits-with-native-postgres-store');
+        const replay = await service.acknowledgeWarning(
+          { ...request, requestId: randomUUID() },
+          body,
+        );
+        assert.equal(replay.targetId === original.targetId, true);
+        assert.equal(
+          digest(Buffer.from(replay.body).toString()) ===
+            digest(Buffer.from(original.body).toString()),
+          true,
+        );
+        assert.deepEqual(await counts(), { acknowledgement: 2, audit: 2, outbox: 2, receipt: 2 });
+        cases.push('warning-review-service-replays-exact-original-receipt-once');
+        await assert.rejects(
+          service.acknowledgeWarning(request, {
+            ...body,
+            justification: 'synthetic changed input',
+          }),
+          { code: 'idempotency-key-reused' },
+        );
+        assert.deepEqual(await counts(), { acknowledgement: 2, audit: 2, outbox: 2, receipt: 2 });
+        cases.push('warning-review-service-changed-body-conflicts-without-mutation');
+      } finally {
+        await repository.close();
+      }
+      return cases;
+    }
     cases.push('approved-n-native-prescriber-capture-persisted-and-digests-reconciled');
 
-    // Case topology is fixture setup. The unsigned path above owns actual
-    // capture. The fixture does not implement T035's request/decision services.
+    // The fixture provisions the roster and binds the saved issue to the actual unsigned capture.
     await owner.begin(async (tx) => {
       const generation = await rosterWriter(tx);
       await tx`INSERT INTO clinical.f012_reviewer_roster_versions
@@ -313,45 +619,487 @@ async function runInstalledReviewerCurrentness() {
         VALUES (${designation}::uuid, ${roster}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
           ${facilityId}::uuid, 'pharmacist', 1,
           date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
+          date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes'),
+          (${priorDesignation}::uuid, ${roster}::uuid, ${foreign}::uuid, ${foreignAuth.subject}::uuid,
+          ${facilityId}::uuid, 'pharmacist', 1,
+          date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
           date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes')`;
       await rosterWriter(tx, generation);
-      const [issue] = await tx<{ id: string }[]>`INSERT INTO clinical.detected_issues
-        (prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
+      await tx`INSERT INTO clinical.detected_issues
+        (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
          source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
-        VALUES (${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
+        VALUES (${issueId}::uuid, ${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
           ${safetyResult.checkRef}::uuid, 'contraindicated', 'open', ${captured.sourceSetRevision},
-          decode(${evidenceRevision},'hex'), 'N', ${mechanism.approvalRef}) RETURNING id`;
-      assert.ok(issue);
-      await tx`INSERT INTO clinical.override_requests
-        (id, issue_id, patient_id, prescription_id, facility_id, requester_person_id, pathway, evidence_digest,
-         expires_at, rationale_contract_id, rationale_key_ref, rationale_nonce, rationale_ciphertext, rationale_auth_tag,
-         alternatives_contract_id, alternatives_key_ref, alternatives_nonce, alternatives_ciphertext, alternatives_auth_tag,
-         monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag)
-        VALUES (${request}::uuid,${issue.id}::uuid,${patientId}::uuid,${prescription.prescriptionRef}::uuid,
-          ${facilityId}::uuid,${prescriber}::uuid,'normal',decode(${evidenceRevision},'hex'),
-          statement_timestamp()+interval '8 minutes',
-          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('a1',12),'hex'),decode('a2','hex'),decode(repeat('a3',16),'hex'),
-          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('b1',12),'hex'),decode('b2','hex'),decode(repeat('b3',16),'hex'),
-          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('c1',12),'hex'),decode('c2','hex'),decode(repeat('c3',16),'hex'))`;
-      await tx`INSERT INTO clinical.override_review_lanes(id, request_id, lane)
-        VALUES (${lane}::uuid, ${request}::uuid, 'pharmacist')`;
+          decode(${evidenceRevision},'hex'), 'N', ${mechanism.approvalRef})`;
     });
-    await fixtureWriter(async (tx) => {
-      await tx`UPDATE clinical.override_requests SET version = 2 WHERE id = ${request}::uuid`;
-      await tx`INSERT INTO clinical.override_review_assignments
-        (id, lane_id, assignee_person_id, assignee_user_id, designation_id, designation_version, roster_revision, claimed_at, expires_at)
-        VALUES (${assignment}::uuid, ${lane}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
-          ${designation}::uuid, 1, 2, statement_timestamp(), statement_timestamp()+interval '5 minutes')`;
-      await tx`UPDATE clinical.override_review_lanes SET current_assignment_id = ${assignment}::uuid, assignment_version = 2
-        WHERE id = ${lane}::uuid`;
+    // The saved issue is fixture setup. A real application transaction owns
+    // the normal request, pharmacist lane, audit, outbox and protected receipt.
+    await admitCapturedFacts();
+    const requestNative = await verifyNativeAuthorityContext(
+      auth,
+      prescriberAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: prescriber,
+        facilityId,
+        caseId: issueId,
+        action: 'requestContraindicatedOverride',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const reviewerProtection = createLocalFeature012PayloadProtection(
+      'synthetic-reviewer-effects',
+      randomBytes(32),
+    );
+    async function runReviewerEffect(
+      context: Native,
+      effect: Extract<
+        ReviewEffect,
+        { action: 'decideOverride' | 'transitionOverrideReviewAssignment' }
+      >,
+      ifMatch: string,
+      afterReadback?: (tx: TransactionSql) => Promise<void>,
+    ) {
+      const repository = new PostgresIdentityRepository(url);
+      try {
+        const coordinator = createPostgresFeature012Coordinator({
+          repository,
+          continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+          idempotency: new PostgresIdempotencyStore(repository, randomBytes(32)),
+          protection: reviewerProtection,
+          role: 'PHA',
+        });
+        const requestId = randomUUID();
+        const assignmentEffect = effect.action === 'transitionOverrideReviewAssignment';
+        const route = assignmentEffect
+          ? '/v1/override-requests/{overrideId}/assignment-transitions'
+          : '/v1/override-requests/{overrideId}/decisions';
+        return await coordinator.execute({
+          context,
+          request: {
+            method: 'POST',
+            route,
+            resourceId: request,
+            key: randomUUID(),
+            action: effect.action,
+            body: effect.body,
+            ifMatch,
+          },
+          sources,
+          async retainF011() {},
+          async retainAggregates(tx) {
+            await retainNormalReviewCase(tx, context);
+          },
+          async retainAuthority() {},
+          async retainProjection() {},
+          async capture(_tx, generations) {
+            return captured.declarations.map((declaration) => {
+              const retained = generations.find(
+                ({ source }) =>
+                  source.producer === declaration.source.producer &&
+                  source.scope === declaration.source.scope,
+              );
+              assert.equal(retained?.generation, BigInt(declaration.generation));
+              return {
+                source: declaration.source,
+                complete: true,
+                memberCount: declaration.members.length,
+              };
+            });
+          },
+          async requireCurrent(tx, phase) {
+            assert.notEqual(phase, 'replay');
+            const state = await readNormalReviewCase(tx, context);
+            assert.equal(
+              state?.policy.evidence.status,
+              'current',
+              'Current reviewer evidence is required',
+            );
+            if (phase === 'receipt') {
+              if (assignmentEffect) {
+                assert.equal(
+                  await authorizeNormalReviewAssignmentReceipt(
+                    tx,
+                    context,
+                    {
+                      transition: effect.body.action,
+                      targetId: effect.ref,
+                      requestVersion: effect.resourceVersion,
+                      assignmentVersion: effect.assignmentVersion,
+                      evidenceRevision: effect.evidenceRevision,
+                    },
+                    state.policy.binding.rosterRevision,
+                  ),
+                  true,
+                );
+              } else {
+                const expected = {
+                  ...state.policy.binding,
+                  overrideId: state.overrideId,
+                  lane: state.lane,
+                  assignmentId: assignment,
+                };
+                assert.deepEqual(await validateCapturedReview(tx, context, expected, effect.ref), {
+                  status: 'valid',
+                  binding: evidenceRevision,
+                });
+              }
+              await afterReadback?.(tx);
+            }
+          },
+          async authorizeReplay() {
+            throw new Error('Original replay is outside this fixture');
+          },
+          async apply(tx) {
+            const applied = assignmentEffect
+              ? await applyNormalReviewAssignment(tx, context, requestId, effect)
+              : await applyNormalReviewDecision(tx, context, reviewerProtection, requestId, effect);
+            return {
+              targetId: effect.ref,
+              targetVersion: effect.resourceVersion,
+              status: 200,
+              requestId,
+              language: 'en-EG',
+              body: encodeFeature012Canonical({
+                committedAt: applied.actionAt,
+                reference: effect.ref,
+              }),
+              evidenceDigest: effect.evidenceRevision,
+              assignmentId: assignmentEffect ? effect.ref : assignment,
+              rosterRevision: effect.body.rosterRevision,
+            };
+          },
+          async appendAudit(tx) {
+            await assertReviewAudit(tx, context, effect);
+          },
+          async appendOutbox(tx) {
+            await appendReviewOutbox(tx, context, effect);
+          },
+        });
+      } finally {
+        await repository.close();
+      }
+    }
+    const requestProtection = createLocalFeature012PayloadProtection(
+      'synthetic-us1-v1',
+      payloadKey,
+    );
+    const requestRepository = new PostgresIdentityRepository(url);
+    try {
+      const service = createPostgresReviewService({
+        repository: requestRepository,
+        continuity: new PostgresIdentityContinuityService(requestRepository, randomBytes(32), 'ci'),
+        idempotencyKey: randomBytes(32),
+        protection: requestProtection,
+      });
+      const [time] = await owner<{ expiry: string }[]>`
+        SELECT (clock_timestamp() + interval '8 minutes')::text AS expiry
+      `;
+      assert.ok(time);
+      const body = {
+        context: 'N' as const,
+        emergency: false as const,
+        evidenceRevision,
+        expiresAt: new Date(time.expiry).toISOString().replace('Z', '123Z'),
+        rationale: 'synthetic normal review',
+        alternativesConsidered: ['synthetic alternative'],
+        monitoringPlan: 'synthetic monitoring',
+      };
+      const parameters = {
+        context: requestNative,
+        requestId: randomUUID(),
+        resourceId: issueId,
+        key: randomUUID(),
+        language: 'en-EG' as const,
+      };
+      const installed = await service.requestContraindicatedOverride(parameters, body);
+      assert.equal(installed.status, 201);
+      request = installed.targetId;
+      const replay = await service.requestContraindicatedOverride(
+        { ...parameters, requestId: randomUUID() },
+        body,
+      );
+      assert.equal(replay.targetId === installed.targetId, true);
+      assert.equal(Buffer.from(replay.body).equals(Buffer.from(installed.body)), true);
+      cases.push('normal-request-service-replays-current-exact-native-original-effect');
+      const [persisted] = await owner<{ intact: boolean; laneId: string }[]>`
+        SELECT lane.id AS "laneId", override_request.version = 1 AND override_request.state = 'live'
+          AND override_request.request_payload_digest = decode(${normalOverridePayloadDigest(body)}, 'hex')
+          AND lane.lane = 'pharmacist' AND lane.assignment_version = 1 AND lane.decision_state = 'pending'
+          AND outbox.payload = '{}'::jsonb AND outbox.aggregate_id = override_request.id
+          AND receipt.resource_id = override_request.id AND receipt.state = 'completed' AS intact
+        FROM clinical.override_requests override_request
+        JOIN clinical.override_review_lanes lane ON lane.request_id = override_request.id
+        JOIN clinical.f012_review_commit_obligations obligation ON obligation.target_id = override_request.id
+        JOIN platform.outbox_events outbox ON outbox.id = obligation.outbox_event_id
+        JOIN platform.idempotency_records receipt ON receipt.id = obligation.receipt_record_id
+        WHERE override_request.id = ${request}::uuid
+      `;
+      assert.ok(persisted?.intact);
+      lane = persisted.laneId;
+      cases.push('normal-request-effect-commits-lane-digest-audit-outbox-and-receipt');
+    } finally {
+      await requestRepository.close();
+    }
+    const claimNative = await verifyNativeAuthorityContext(
+      auth,
+      reviewerAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: reviewer,
+        facilityId,
+        caseId: request,
+        action: 'transitionOverrideReviewAssignment',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const discoverNative = await verifyNativeAuthorityContext(
+      auth,
+      reviewerAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: reviewer,
+        facilityId,
+        caseId: null,
+        action: 'getOverrideReviewCases',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const discover = (scope: 'own' | 'eligible') =>
+      api.begin(async (tx) => {
+        await configureNative(tx, discoverNative, 'PHA');
+        await retainSourceCapture(tx, subject);
+        return discoverNormalReviews(
+          tx,
+          reviewerProtection,
+          { context: discoverNative, requestId: randomUUID() },
+          { view: 'discover', lane: 'pharmacist', scope },
+        );
+      });
+    const eligible = await discover('eligible');
+    assert.equal(eligible.meta.rosterRevision, 2);
+    assert.equal(eligible.data.length, 1);
+    assert.equal(eligible.data[0]?.overrideRef === request, true);
+    assert.deepEqual(eligible.data[0]?.allowedActions, ['claim']);
+    cases.push('r1-eligible-discovery-returns-only-claimable-metadata');
+    const unheld = await discover('own');
+    assert.equal(unheld.meta.rosterRevision, 2);
+    assert.deepEqual(unheld.data, []);
+    cases.push('r1-own-discovery-before-claim-returns-empty-current-page');
+    const claimBinding = {
+      requestVersion: 1,
+      assignmentVersion: 1,
+      rosterRevision: 2,
+      evidenceRevision,
+    };
+    const readCase = (context: Native) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, context, 'PHA');
+        await retainSourceWriter(tx, subject);
+        return readNormalReviewCase(tx, context);
+      });
+    const firstHolderNative = await verifyNativeAuthorityContext(
+      auth,
+      foreignAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: foreign,
+        facilityId,
+        caseId: request,
+        action: 'transitionOverrideReviewAssignment',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const firstCase = await readCase(firstHolderNative);
+    assert.ok(firstCase && firstCase.policy.holder.status === 'unassigned');
+    assert.deepEqual(firstCase.policy.binding, claimBinding);
+    const firstAssignmentId = randomUUID();
+    const priorAssignmentId = randomUUID();
+    const firstEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
+      action: 'transitionOverrideReviewAssignment',
+      ref: firstAssignmentId,
+      resourceVersion: 2,
+      assignmentVersion: 2,
+      evidenceRevision,
+      reviewCase: firstCase,
+      body: { action: 'claim', lane: 'pharmacist', ...claimBinding },
+    };
+    const firstReceipt = await runReviewerEffect(firstHolderNative, firstEffect, '"1"');
+    assert.equal(firstReceipt.targetId === firstAssignmentId, true);
+    cases.push('normal-initial-claim-commits-own-assignment-with-native-authority');
+    const heldByFirst = await readCase(firstHolderNative);
+    assert.ok(heldByFirst && heldByFirst.policy.holder.status === 'held');
+    const released = await runReviewerEffect(
+      firstHolderNative,
+      {
+        ...firstEffect,
+        reviewCase: heldByFirst,
+        resourceVersion: 3,
+        assignmentVersion: 3,
+        body: { ...heldByFirst.policy.binding, action: 'release_own', lane: 'pharmacist' },
+      },
+      '"2"',
+    );
+    assert.equal(released.targetId === firstAssignmentId, true);
+    const afterRelease = await readCase(firstHolderNative);
+    assert.ok(afterRelease && afterRelease.policy.holder.status === 'unassigned');
+    const [releasedHistory] = await owner<{ released: boolean }[]>`
+      SELECT EXISTS (SELECT FROM clinical.override_review_assignments previous
+        WHERE previous.id = ${firstAssignmentId}::uuid AND previous.released_at IS NOT NULL
+          AND previous.invalidated_at IS NULL AND previous.designation_id = ${priorDesignation}::uuid) AS released
+    `;
+    assert.equal(releasedHistory?.released, true);
+    cases.push('normal-release-commits-exact-own-binding-and-preserves-assignment-history');
+    const priorReceipt = await runReviewerEffect(
+      firstHolderNative,
+      {
+        ...firstEffect,
+        reviewCase: afterRelease,
+        ref: priorAssignmentId,
+        resourceVersion: 4,
+        assignmentVersion: 4,
+        body: { ...afterRelease.policy.binding, action: 'claim', lane: 'pharmacist' },
+      },
+      '"3"',
+    );
+    assert.equal(priorReceipt.targetId === priorAssignmentId, true);
+    const admitted = { deploymentId, admissionEpoch };
+    const rosterConfig = {
+      ...admitted,
+      mode: 'isolated-synthetic',
+      sourceIdentity: 'synthetic-t034-roster-approval',
+    };
+    const revoke = {
+      kind: 'revoke',
+      revision: 2,
+      designation: {
+        personId: foreign,
+        userId: foreignAuth.subject,
+        facilityId,
+        lane: 'pharmacist',
+        designationVersion: 1,
+      },
+    };
+    const revokeDigest = rosterProvisioner.digestFeature012Roster(rosterConfig, revoke);
+    const revoked = await rosterProvisioner.provisionFeature012Roster(
+      rosterConfig,
+      {
+        approve: async () => ({
+          ...admitted,
+          sourceIdentity: rosterConfig.sourceIdentity,
+          approverPersonId: prescriber,
+          digest: revokeDigest,
+        }),
+      },
+      {
+        actorPersonId: prescriber,
+        pool: owner,
+        authorize: async (kind: string, scope: typeof admitted) => {
+          assert.equal(kind, revoke.kind);
+          assert.deepEqual(scope, admitted);
+        },
+      },
+      revoke,
+      { dryRun: false },
+    );
+    assert.equal(revoked.revision, 2);
+    const claimRead = await readCase(claimNative);
+    assert.ok(claimRead && claimRead.policy.holder.status === 'invalid');
+    const heldVersion = 5;
+    const decisionVersion = heldVersion + 1;
+    const releaseVersion = decisionVersion + 1;
+    const claimEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
+      action: 'transitionOverrideReviewAssignment',
+      ref: assignment,
+      resourceVersion: heldVersion,
+      assignmentVersion: heldVersion,
+      evidenceRevision,
+      reviewCase: claimRead,
+      body: { action: 'takeover_invalid', lane: 'pharmacist', ...claimRead.policy.binding },
+    };
+    const outcomes = await Promise.allSettled([
+      runReviewerEffect(claimNative, claimEffect, '"4"'),
+      runReviewerEffect(claimNative, { ...claimEffect, ref: randomUUID() }, '"4"'),
+    ]);
+    const committed = outcomes.filter((outcome) => outcome.status === 'fulfilled');
+    assert.equal(
+      committed.length,
+      1,
+      'Independent takeovers must linearize to one committed receipt',
+    );
+    assert.equal(outcomes.filter((outcome) => outcome.status === 'rejected').length, 1);
+    assignment = committed[0]!.value.targetId;
+    const [claimCounts] = await owner<{ held: number; effects: number; invalidated: boolean }[]>`
+      SELECT (SELECT count(*)::int FROM clinical.override_review_assignments
+        WHERE lane_id = ${lane}::uuid AND released_at IS NULL AND invalidated_at IS NULL) AS held,
+        (SELECT count(*)::int FROM clinical.f012_review_commit_obligations
+          WHERE case_id = ${request}::uuid AND action = 'transitionOverrideReviewAssignment') AS effects,
+        EXISTS (SELECT FROM clinical.override_review_assignments old
+          WHERE old.id = ${priorAssignmentId}::uuid AND old.designation_id = ${priorDesignation}::uuid
+            AND old.roster_revision = 2 AND old.invalidity_reason = 'designation_revoked'
+            AND old.invalidated_at < old.expires_at AND old.released_at IS NULL) AS invalidated
+    `;
+    assert.deepEqual(claimCounts, { held: 1, effects: 4, invalidated: true });
+    cases.push('normal-two-takeovers-after-verified-revocation-commit-one-new-holder');
+    assert.deepEqual((await discover('eligible')).data, []);
+    const own = await discover('own');
+    assert.equal(own.data.length, 1);
+    assert.equal(own.data[0]?.overrideRef === request, true);
+    assert.equal(own.data[0]?.state, 'held_own');
+    assert.equal('syntheticPatientRef' in own.data[0]!, false);
+    cases.push('r1-own-discovery-shows-only-current-held-minimized-case');
+    const [reviewBoundaries] = await owner<{ blocked: boolean }[]>`
+      SELECT EXISTS (
+        SELECT FROM pg_catalog.pg_roles WHERE rolname = 'shifaa_api'
+          AND NOT (rolsuper OR rolbypassrls)
+      )
+      AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.override_requests', 'rationale_ciphertext', 'SELECT')
+      AND EXISTS (
+        SELECT FROM pg_catalog.pg_class WHERE oid = 'clinical.prescription_items'::regclass
+          AND relrowsecurity AND relforcerowsecurity
+      )
+      AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.override_review_decisions', 'comment_ciphertext', 'SELECT')
+      AND NOT pg_catalog.has_column_privilege('shifaa_f012_discovery_executor', 'clinical.override_requests', 'rationale_ciphertext', 'SELECT')
+      AND NOT pg_catalog.has_column_privilege('shifaa_f012_detail_executor', 'clinical.override_review_decisions', 'comment_ciphertext', 'SELECT')
+      AS blocked
+    `;
+    assert.equal(reviewBoundaries?.blocked, true);
+    await assert.rejects(
+      api`SELECT rationale_ciphertext FROM clinical.override_requests WHERE id = ${request}::uuid`,
+      { code: '42501' },
+    );
+    // The inherited care API has SELECT subject to forced RLS. A reviewer
+    // context alone cannot use that separate prescribing read authority.
+    const hiddenItems = await api.begin(async (tx) => {
+      await configureNative(tx, discoverNative, 'PHA');
+      return tx`SELECT payload_ciphertext FROM clinical.prescription_items
+        WHERE prescription_revision_id = ${stored.revision}::uuid`;
     });
+    assert.equal(hiddenItems.length, 0);
+    cases.push('r1-non-owner-protected-base-column-reads-denied');
 
+    // The currentness regression separately establishes missing-proof denial.
+    await fixtureWriter(async (tx) => {
+      await tx`DELETE FROM f012_s4_fixture.captured WHERE snapshot = ${stored.id}::uuid`;
+    });
     const expected: AssignedReview = {
       overrideId: request,
       lane: 'pharmacist',
       assignmentId: assignment,
-      requestVersion: 2,
-      assignmentVersion: 2,
+      requestVersion: heldVersion,
+      assignmentVersion: heldVersion,
       evidenceRevision,
     };
     const makeNative = (
@@ -379,17 +1127,20 @@ async function runInstalledReviewerCurrentness() {
     const decisionNative = await makeNative(reviewerAuth.token, reviewer, {
       action: 'decideOverride',
     });
-    const asReviewer = (ctx: Native, selector = expected) =>
-      api.begin(async (tx) => {
-        await tx`SELECT
+    async function configureNative(tx: TransactionSql, ctx: Native, role: 'CLN' | 'PHA') {
+      await tx`SELECT
         set_config('transaction_timeout','5000',true),set_config('lock_timeout','2000',true),
         set_config('shifaa.person_id',${ctx.personId},true),set_config('shifaa.principal',${ctx.subjectId},true),
-        set_config('shifaa.session_id',${ctx.sessionId},true),set_config('shifaa.actor_role','PHA',true),
+        set_config('shifaa.session_id',${ctx.sessionId},true),set_config('shifaa.actor_role',${role},true),
         set_config('shifaa.aal',${String(ctx.aal)},true),set_config('shifaa.purposes',${ctx.purpose},true),
         set_config('shifaa.facility_id',${ctx.facilityId},true),set_config('shifaa.case_id',${ctx.caseId},true),
         set_config('shifaa.action',${ctx.action},true)`;
+    }
+    const asReviewer = (ctx: Native, selector = expected, committedDecisionId?: string) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, ctx, 'PHA');
         await retainSourceCapture(tx, subject);
-        return validateCapturedReview(tx, ctx, selector);
+        return validateCapturedReview(tx, ctx, selector, committedDecisionId);
       });
     async function check(
       name: string,
@@ -404,16 +1155,113 @@ async function runInstalledReviewerCurrentness() {
       cases.push(name);
     }
 
-    await check('current-holder-before-source-admission-is-unavailable', 'unavailable');
-    await fixtureWriter(async (tx) => {
-      for (const d of captured.declarations) {
-        await tx`INSERT INTO f012_s4_fixture.captured VALUES (
-          ${stored.id}::uuid, ${d.deploymentId}::uuid, ${d.admissionEpoch}::uuid, decode(${captured.sourceSetDigest},'hex'),
-          ${captured.sourceSetRevision}, ${d.source.producer}, ${d.source.scope}, ${d.contractVersion},
-          ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
-      }
+    const issueNative = await makeNative(prescriberAuth.token, prescriber, {
+      action: 'requestContraindicatedOverride',
+      caseId: issueId,
     });
+    const readIssue = (ctx: Native) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, ctx, 'CLN');
+        const admission = await retainSourceWriter(tx, subject);
+        await tx`SELECT platform.f012_retain_native_authority_v1(
+          ${ctx.deploymentId}::uuid, ${ctx.admissionEpoch}::uuid, ${ctx.instanceId}::uuid,
+          ${ctx.subjectId}::uuid, ${ctx.sessionId}::uuid, ${ctx.personId}::uuid,
+          ${ctx.aal}::integer, ${ctx.expiresAt}::bigint, ${ctx.totpAt}::bigint,
+          'workforce_sensitive', ${ctx.action}, ${ctx.facilityId}::uuid, ${ctx.purpose}, ${ctx.caseId}::uuid
+        )`;
+        for (const source of sources) await admission.lockGeneration(source);
+        await retainReviewIssueAggregate(tx, ctx);
+        return readReviewIssueBasis(tx, ctx);
+      });
+    const hint = await api.begin(async (tx) => {
+      await configureNative(tx, issueNative, 'CLN');
+      await retainSourceCapture(tx, subject);
+      return resolveReviewIssueScope(tx, issueNative);
+    });
+    assert.deepEqual(hint, {
+      encounterId: encounter,
+      patientId,
+      managedPatientId,
+      facilityId,
+      prescriptionId: prescription.prescriptionRef,
+    });
+    cases.push('normal-request-routing-resolves-minimal-prescriber-issue-scope');
+    assert.equal((await readIssue(issueNative))?.sourceStatus, 'unavailable');
+    cases.push('retained-issue-binding-without-source-proof-is-unavailable');
+    const foreignIssue = await makeNative(foreignAuth.token, foreign, {
+      action: 'requestContraindicatedOverride',
+      caseId: issueId,
+    });
+    await assert.rejects(readIssue(foreignIssue), { code: '42501' });
+    cases.push('unrelated-native-person-cannot-retain-the-prescriber-issue');
+    const warningAction = await makeNative(prescriberAuth.token, prescriber, {
+      action: 'acknowledgeWarning',
+      caseId: issueId,
+    });
+    await assert.rejects(readIssue(warningAction), { code: '42501' });
+    cases.push('normal-contraindication-cannot-be-used-as-a-warning');
+    await check('current-holder-before-source-admission-is-unavailable', 'unavailable');
+    await admitCapturedFacts();
+    const issueBasis = await readIssue(issueNative);
+    assert.equal(issueBasis?.sourceStatus, 'current');
+    assert.equal(issueBasis.prescriptionRevisionId, stored.revision);
+    assert.equal(issueBasis.evidenceId, stored.id);
+    assert.equal(issueBasis.evidenceRevision, evidenceRevision);
+    assert.equal(issueBasis.sourceSetDigest, captured.sourceSetDigest);
+    cases.push('retained-prescriber-issue-rechecks-the-exact-source-capture');
     await check('exact-current-assigned-reviewer-valid-minimal-binding', 'valid');
+    const detailSelector = {
+      overrideId: request,
+      lane: 'pharmacist',
+      requestVersion: heldVersion,
+      assignmentVersion: heldVersion,
+      evidenceRevision,
+    } as const;
+    const staleDetail = { ...detailSelector, requestVersion: 1 };
+    const checkDetail = (ctx: Native, selector: typeof detailSelector | typeof staleDetail) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, ctx, 'PHA');
+        await retainSourceCapture(tx, subject);
+        return validateReviewDetailSelector(tx, ctx, selector);
+      });
+    assert.deepEqual(await checkDetail(native, detailSelector), {
+      status: 'valid',
+      binding: evidenceRevision,
+    });
+    cases.push('r1-exact-current-holder-selector-validates');
+    const detailRepository = new PostgresIdentityRepository(url);
+    try {
+      const service = createPostgresReviewService({
+        repository: detailRepository,
+        continuity: new PostgresIdentityContinuityService(detailRepository, randomBytes(32), 'ci'),
+        idempotencyKey: randomBytes(32),
+        protection: requestProtection,
+      });
+      const result = await service.getOverrideReviewCases(
+        { context: native, requestId: randomUUID() },
+        { view: 'detail', ...detailSelector },
+      );
+      assert.ok(
+        'case' in result,
+        'Assigned reviewer receives detail through the composed SQL service',
+      );
+      assert.equal(result.case.overrideRef === request, true);
+      assert.equal(result.items.length, 1);
+      assert.equal(result.items[0]?.itemRef === stored.item, true);
+      assert.equal(result.overallAssessment, 'not_fully_checked');
+      const mechanismProof = result.evidence.find((member) => 'scenarioApprovalRef' in member);
+      assert.ok(mechanismProof && 'scenarioApprovalRef' in mechanismProof);
+      assert.equal(mechanismProof.scenarioApprovalRef, 'bfcf90d6-b90f-838b-bfc6-62513efbb76f');
+      assert.equal(mechanismProof.mechanismManifestDigest === mechanism.manifestDigest, true);
+      cases.push('r1-assigned-detail-opens-only-bound-item-and-reviewed-approval');
+    } finally {
+      await detailRepository.close();
+    }
+    assert.deepEqual(await checkDetail(native, staleDetail), { status: 'conflict' });
+    cases.push('r1-current-holder-stale-selector-conflicts-without-binding');
+    const unassignedNative = await makeNative(foreignAuth.token, foreign);
+    assert.deepEqual(await checkDetail(unassignedNative, staleDetail), { status: 'invalid' });
+    cases.push('r1-unassigned-caller-gets-neutral-denial-for-stale-selector');
     await check(
       'exact-current-decider-valid-minimal-binding',
       'valid',
@@ -436,13 +1284,10 @@ async function runInstalledReviewerCurrentness() {
     const manifest = {
       kind: 'import',
       revision: 3,
-      designations: [carried, { ...carried, personId: foreign, userId: foreignAuth.subject }],
-    };
-    const admitted = { deploymentId, admissionEpoch };
-    const rosterConfig = {
-      ...admitted,
-      mode: 'isolated-synthetic',
-      sourceIdentity: 'synthetic-t034-roster-approval',
+      designations: [
+        carried,
+        { ...carried, personId: foreign, userId: foreignAuth.subject, designationVersion: 2 },
+      ],
     };
     const approvedDigest = rosterProvisioner.digestFeature012Roster(rosterConfig, manifest);
     const immutableHistory = () => owner`
@@ -494,6 +1339,31 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.ok(currentDesignation);
     assert.notEqual(currentDesignation.id, designation);
+    const takeoverNative = await makeNative(foreignAuth.token, foreign, {
+      action: 'transitionOverrideReviewAssignment',
+    });
+    const takeoverCase = await api.begin(async (tx) => {
+      await configureNative(tx, takeoverNative, 'PHA');
+      await retainSourceWriter(tx, subject);
+      return readNormalReviewCase(tx, takeoverNative);
+    });
+    assert.ok(takeoverCase?.policy.holder.status === 'held');
+    await assert.rejects(
+      runReviewerEffect(
+        takeoverNative,
+        {
+          ...claimEffect,
+          ref: randomUUID(),
+          reviewCase: takeoverCase,
+          resourceVersion: decisionVersion,
+          assignmentVersion: decisionVersion,
+          body: { ...takeoverCase.policy.binding, action: 'takeover_invalid', lane: 'pharmacist' },
+        },
+        JSON.stringify(String(heldVersion)),
+      ),
+      { code: 'access-denied' },
+    );
+    cases.push('normal-takeover-cannot-displace-current-other-holder');
     await check('unrelated-roster-import-preserves-assigned-detail', 'valid');
     await check(
       'unrelated-roster-import-current-roster-cas-authorizes-decision-guard',
@@ -560,6 +1430,8 @@ async function runInstalledReviewerCurrentness() {
       WHERE producer = ${allergy.producer}`,
       );
     await changeHead(digest(['changed', first.sourceRevision]));
+    assert.equal((await readIssue(issueNative))?.sourceStatus, 'stale');
+    cases.push('prescriber-issue-rejects-a-changed-source-head');
     await check('source-head-changed-at-unchanged-generation-invalid', 'invalid');
     await changeHead(first.sourceRevision);
     await fixtureWriter(
@@ -601,6 +1473,203 @@ async function runInstalledReviewerCurrentness() {
       WHERE producer = ${content.producer}`,
     );
 
+    let committedDecisionId: string = randomUUID();
+    const signatureId = randomUUID();
+    const decisionState = await api.begin(async (tx) => {
+      await configureNative(tx, decisionNative, 'PHA');
+      await retainSourceWriter(tx, subject);
+      return readNormalReviewCase(tx, decisionNative);
+    });
+    assert.ok(
+      decisionState?.currentAssignment,
+      'Current exact holder must resolve the decision basis',
+    );
+    const decisionEffect: Extract<ReviewEffect, { action: 'decideOverride' }> = {
+      action: 'decideOverride',
+      ref: committedDecisionId,
+      signatureRef: signatureId,
+      resourceVersion: decisionVersion,
+      assignmentVersion: decisionVersion,
+      evidenceRevision,
+      reviewCase: decisionState,
+      body: {
+        ...decisionState.policy.binding,
+        lane: 'pharmacist',
+        decision: 'approve',
+        comment: 'synthetic review decision',
+        simulationConfirmation: true,
+        signatureDigest: digest(['synthetic assertion']),
+      },
+      relianceDigest: relianceDigest({
+        clinicalEvidenceDigest: evidenceRevision,
+        requestId: request,
+        requestPayloadDigest: decisionState.requestPayloadDigest,
+        lane: 'pharmacist',
+        assignmentId: assignment,
+        assignmentVersion: heldVersion,
+        designationId: designation,
+        designationVersion: 1,
+        rosterRevision: 2,
+      }),
+      laneState: 'approved',
+      requestState: 'live',
+    };
+    const decisionIdempotencyKey = randomBytes(32);
+    const decisionRequest = {
+      context: decisionNative,
+      requestId: randomUUID(),
+      resourceId: request,
+      key: randomUUID(),
+      language: 'en-EG' as const,
+    };
+    const decisionIfMatch = JSON.stringify(String(heldVersion));
+    async function decideThroughService(body: typeof decisionEffect.body) {
+      const repository = new PostgresIdentityRepository(url);
+      try {
+        const service = createPostgresReviewService({
+          repository,
+          continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+          idempotencyKey: decisionIdempotencyKey,
+          protection: requestProtection,
+        });
+        return await service.decideOverride(decisionRequest, body, decisionIfMatch);
+      } finally {
+        await repository.close();
+      }
+    }
+    const decisionEffects = async () => {
+      const [state] = await owner`
+        SELECT request.version, request.state, lane.assignment_version, lane.decision_state,
+          lane.decision_id IS NULL AS pending,
+          (SELECT count(*)::int FROM clinical.override_review_decisions) AS decisions,
+          (SELECT count(*)::int FROM audit.signature_evidence) AS signatures,
+          (SELECT count(*)::int FROM audit.events) AS audit,
+          (SELECT count(*)::int FROM platform.outbox_events) AS outbox,
+          (SELECT count(*)::int FROM platform.idempotency_records) AS receipts,
+          (SELECT count(*)::int FROM clinical.f012_review_commit_obligations) AS obligations
+        FROM clinical.override_requests request
+        JOIN clinical.override_review_lanes lane ON lane.request_id = request.id
+        WHERE request.id = ${request}::uuid AND lane.lane = 'pharmacist'
+      `;
+      return state;
+    };
+    const beforeFault = await decisionEffects();
+    assert.ok(beforeFault && beforeFault['pending']);
+    await owner`
+      CREATE TRIGGER f012_fixture_fail_decision_receipt
+        BEFORE UPDATE ON platform.idempotency_records FOR EACH ROW
+        WHEN (NEW.state = 'completed' AND NEW.route_template = '/v1/override-requests/{overrideId}/decisions')
+        EXECUTE FUNCTION f012_s4_fixture.fail_decision_receipt()
+    `;
+    try {
+      await assert.rejects(
+        decideThroughService(decisionEffect.body),
+        /Synthetic decision receipt fault/,
+      );
+    } finally {
+      await owner`DROP TRIGGER f012_fixture_fail_decision_receipt ON platform.idempotency_records`;
+    }
+    assert.deepEqual(await decisionEffects(), beforeFault);
+    cases.push('normal-approve-receipt-fault-rolls-back-all-decision-effects');
+
+    const decisionReceipt = await decideThroughService(decisionEffect.body);
+    assert.equal(decisionReceipt.status, 200);
+    committedDecisionId = decisionReceipt.targetId;
+    const decisionReplay = await decideThroughService(decisionEffect.body);
+    assert.equal(decisionReplay.targetId === committedDecisionId, true);
+    assert.equal(Buffer.from(decisionReplay.body).equals(Buffer.from(decisionReceipt.body)), true);
+    await assert.rejects(
+      decideThroughService({ ...decisionEffect.body, comment: 'synthetic changed decision' }),
+      { code: 'idempotency-key-reused' },
+    );
+    cases.push('normal-decision-service-replays-original-and-rejects-changed-body');
+    const [decisionStored] = await owner<{ intact: boolean }[]>`
+      SELECT decision.decision = 'approve' AND decision.roster_revision = 3
+        AND lane.decision_state = 'approved' AND lane.decision_id = decision.id
+        AND assigned.roster_revision = 2 AND assigned.designation_id = ${designation}::uuid
+        AND decision.reliance_digest = signature.artifact_digest
+        AND decision.reliance_digest = decode(${decisionEffect.relianceDigest}, 'hex')
+        AND signature.signer_role = 'pharmacist' AND signature.audit_event_id = obligation.audit_event_id
+        AND outbox.payload = '{}'::jsonb AND receipt.resource_id = decision.id AND receipt.state = 'completed' AS intact
+      FROM clinical.override_review_decisions decision
+      JOIN clinical.override_review_lanes lane ON lane.id = decision.lane_id
+      JOIN clinical.override_review_assignments assigned ON assigned.id = decision.assignment_id
+      JOIN audit.signature_evidence signature ON signature.id = decision.signature_evidence_id
+      JOIN clinical.f012_review_commit_obligations obligation ON obligation.target_id = decision.id
+      JOIN platform.outbox_events outbox ON outbox.id = obligation.outbox_event_id
+      JOIN platform.idempotency_records receipt ON receipt.id = obligation.receipt_record_id
+      WHERE decision.id = ${committedDecisionId}::uuid
+    `;
+    assert.equal(decisionStored?.intact, true);
+    cases.push('normal-approve-commits-synthetic-signature-and-immutable-claim-binding');
+    const terminal = {
+      ...expected,
+      requestVersion: decisionVersion,
+      assignmentVersion: decisionVersion,
+      rosterRevision: 3,
+    };
+    await check(
+      'exact-terminal-decision-readback-uses-authoritative-capture',
+      'valid',
+      asReviewer(decisionNative, terminal, committedDecisionId),
+    );
+    await check(
+      'exact-terminal-detail-preserves-read-access',
+      'valid',
+      asReviewer(native, terminal),
+    );
+
+    const releaseCase = await api.begin(async (tx) => {
+      await configureNative(tx, claimNative, 'PHA');
+      await retainSourceWriter(tx, subject);
+      return readNormalReviewCase(tx, claimNative);
+    });
+    assert.ok(releaseCase && releaseCase.policy.requestState === 'live');
+    let releaseGuardObserved = false;
+    await assert.rejects(
+      runReviewerEffect(
+        claimNative,
+        {
+          ...claimEffect,
+          reviewCase: releaseCase,
+          ref: assignment,
+          resourceVersion: releaseVersion,
+          assignmentVersion: releaseVersion,
+          body: { ...releaseCase.policy.binding, lane: 'pharmacist', action: 'release_own' },
+        },
+        JSON.stringify(String(decisionVersion)),
+        async (tx) => {
+          const released = await readNormalReviewCase(tx, claimNative);
+          assert.equal(released?.policy.holder.status, 'unassigned');
+          assert.equal(released?.policy.decisionState, 'approved');
+          assert.equal(released?.policy.requestState, 'invalidated');
+          assert.equal(released?.policy.binding.assignmentVersion, releaseVersion);
+          await configureNative(tx, decisionNative, 'PHA');
+          assert.deepEqual(
+            await validateCapturedReview(
+              tx,
+              decisionNative,
+              {
+                ...terminal,
+                requestVersion: releaseVersion,
+                assignmentVersion: releaseVersion,
+              },
+              committedDecisionId,
+            ),
+            { status: 'invalid' },
+          );
+          releaseGuardObserved = true;
+          throw new Error('Synthetic release receipt fault');
+        },
+      ),
+      /Synthetic release receipt fault/,
+    );
+    assert.equal(releaseGuardObserved, true);
+    assert.deepEqual(await asReviewer(decisionNative, terminal, committedDecisionId), {
+      status: 'valid',
+      binding: evidenceRevision,
+    });
+    cases.push('normal-own-terminal-release-and-receipt-fault-preserve-original-history');
     // An independent writer holds the real rank-zero fence; require an
     // observed lock wait and retry the read only from its fresh transaction.
     let ready!: (pid: number) => void;
@@ -626,7 +1695,7 @@ async function runInstalledReviewerCurrentness() {
         throw new Error('Writer did not retain admission');
       }),
     ]);
-    const readerAfterWriter = asReviewer(native);
+    const readerAfterWriter = asReviewer(native, terminal);
     try {
       let blocked = false;
       for (let attempt = 0; attempt < 25; attempt += 1) {
@@ -650,6 +1719,287 @@ async function runInstalledReviewerCurrentness() {
       'invalid',
       readerAfterWriter,
     );
+    await check(
+      'terminal-decision-readback-rejects-captured-generation-after-writer',
+      'invalid',
+      asReviewer(decisionNative, terminal, committedDecisionId),
+    );
+
+    assert.deepEqual(await checkDetail(native, staleDetail), { status: 'invalid' });
+    cases.push('r1-old-selector-denied-after-capture-invalidation');
+    await assert.rejects(decideThroughService(decisionEffect.body), { code: 'permission-denied' });
+    cases.push('normal-decision-service-replay-denied-after-current-evidence-loss');
+    const prescriberToken = prescriberAuth.token;
+    async function captureCorrectedIssue(priorVersion: number, checkOnly = false) {
+      const rootId = prescription.prescriptionRef;
+      const [cutoff] = await owner<{ expiry: string }[]>`
+        SELECT CASE WHEN ${checkOnly} THEN expires_at
+          ELSE clock_timestamp() + interval '14 minutes' + ${priorVersion} * interval '1 second'
+        END::text AS expiry FROM clinical.prescriptions WHERE id = ${rootId}::uuid
+      `;
+      assert.ok(cutoff);
+      const input = { ...revision, expiresAt: new Date(cutoff.expiry).toISOString() };
+      const response = await app!.inject({
+        method: checkOnly ? 'POST' : 'PATCH',
+        url: '/v1/prescriptions/' + rootId + (checkOnly ? '/safety-checks' : ''),
+        payload: checkOnly
+          ? { mechanismScenarioRef: scenario }
+          : { ...input, mechanismScenarioRef: scenario },
+        headers: {
+          authorization: 'Bearer ' + prescriberToken,
+          'x-purpose': 'care',
+          'idempotency-key': randomUUID(),
+          'If-Match': JSON.stringify(String(priorVersion)),
+        },
+      });
+      assert.equal(
+        response.statusCode,
+        200,
+        'The correction must produce a current immutable prescription capture (' +
+          (routeFailure ?? 'no route error') +
+          ')',
+      );
+      const safety = checkOnly ? response.json() : response.json().safetyResult;
+      assert.equal(safety.prescriptionVersion, checkOnly ? priorVersion : priorVersion + 1);
+      assert.equal(safety.mechanismOutcome, 'mechanism_complete');
+      const [row] = await owner<
+        {
+          snapshot: string;
+          revision: string;
+          capturedAt: string;
+          sourceDigest: string;
+          sourceRevision: string;
+        }[]
+      >`
+        SELECT snapshot.id AS snapshot, snapshot.prescription_revision_id AS revision, snapshot.captured_at::text AS "capturedAt",
+          encode(snapshot.source_set_digest, 'hex') AS "sourceDigest", snapshot.source_set_revision AS "sourceRevision"
+        FROM clinical.f012_evidence_snapshots snapshot
+        JOIN clinical.prescription_safety_checks safety ON safety.evidence_snapshot_id = snapshot.id
+        WHERE safety.id = ${safety.checkRef}::uuid AND safety.prescription_id = ${rootId}::uuid
+      `;
+      assert.ok(row);
+      const current = await capturePrescribingEvidence(
+        null,
+        {
+          async read(_tx, _subject, source) {
+            const declaration = declarations.get(source.producer);
+            return declaration ? { kind: 'authoritative', declaration } : { kind: 'unavailable' };
+          },
+        },
+        subject,
+        [...declarations.values()].map((d) => ({
+          source: d.source,
+          generation: BigInt(d.generation),
+        })),
+        input,
+        row.capturedAt,
+      );
+      assert.equal(current.sourceSetDigest === row.sourceDigest, true);
+      assert.equal(current.sourceSetRevision === row.sourceRevision, true);
+      const nextIssue = randomUUID();
+      await fixtureWriter(async (tx) => {
+        for (const facts of current.declarations) {
+          await tx`INSERT INTO f012_s4_fixture.captured VALUES (
+            ${row.snapshot}::uuid, ${facts.deploymentId}::uuid, ${facts.admissionEpoch}::uuid, decode(${row.sourceDigest},'hex'),
+            ${row.sourceRevision}, ${facts.source.producer}, ${facts.source.scope}, ${facts.contractVersion},
+            ${facts.generation}::bigint, ${facts.sourceRevision}, ${facts.eligibilityDigest})`;
+        }
+        await tx`INSERT INTO clinical.detected_issues
+          (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
+           source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+          VALUES (${nextIssue}::uuid, ${rootId}::uuid, ${row.revision}::uuid, ${stored!.item}::uuid,
+            ${safety.checkRef}::uuid, 'contraindicated', 'open', ${row.sourceRevision},
+            decode(${current.clinicalEvidenceDigest},'hex'), 'N', ${mechanism.approvalRef})`;
+      });
+      return {
+        issueId: nextIssue,
+        evidenceRevision: current.clinicalEvidenceDigest,
+        revisionId: row.revision,
+        snapshotId: row.snapshot,
+      };
+    }
+
+    const successorRepository = new PostgresIdentityRepository(url);
+    try {
+      const service = createPostgresReviewService({
+        repository: successorRepository,
+        continuity: new PostgresIdentityContinuityService(
+          successorRepository,
+          randomBytes(32),
+          'ci',
+        ),
+        idempotencyKey: randomBytes(32),
+        protection: requestProtection,
+      });
+      async function requestSuccessor(
+        correction: { issueId: string; evidenceRevision: string },
+        predecessorRequestRef: string,
+        ttlSeconds: number,
+      ) {
+        const context = await makeNative(prescriberToken, prescriber, {
+          caseId: correction.issueId,
+          action: 'requestContraindicatedOverride',
+        });
+        const [time] = await owner<{ expiry: string }[]>`
+          SELECT (clock_timestamp() + ${ttlSeconds} * interval '1 second')::text AS expiry
+        `;
+        assert.ok(time);
+        return service.requestContraindicatedOverride(
+          {
+            context,
+            resourceId: correction.issueId,
+            requestId: randomUUID(),
+            key: randomUUID(),
+            language: 'en-EG',
+          },
+          {
+            context: 'N',
+            emergency: false,
+            evidenceRevision: correction.evidenceRevision,
+            rationale: 'synthetic corrected request',
+            alternativesConsidered: ['synthetic alternative'],
+            monitoringPlan: 'synthetic monitoring',
+            predecessorRequestRef,
+            expiresAt: new Date(time.expiry).toISOString(),
+          },
+        );
+      }
+      const firstCorrection = await captureCorrectedIssue(1);
+      const superseded = await requestSuccessor(firstCorrection, request, 60);
+      assert.equal(superseded.status, 201);
+      const newerIssue = await captureCorrectedIssue(2);
+      const currentRequest = await requestSuccessor(newerIssue, superseded.targetId, 60);
+      const [invalidated] = await owner<{ exact: boolean }[]>`
+        SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at
+          AND successor.predecessor_request_id = old.id AND successor.evidence_digest <> old.evidence_digest AS exact
+        FROM clinical.override_requests old JOIN clinical.override_requests successor ON successor.predecessor_request_id = old.id
+        WHERE old.id = ${superseded.targetId}::uuid AND successor.id = ${currentRequest.targetId}::uuid
+      `;
+      assert.equal(invalidated?.exact, true);
+      cases.push('normal-corrected-revision-invalidates-live-predecessor-atomically');
+      assert.equal(currentRequest.status, 201);
+      const checkWithCurrentFacts = await captureCorrectedIssue(3, true);
+      assert.equal(checkWithCurrentFacts.revisionId === newerIssue.revisionId, true);
+      const priorNative = await makeNative(prescriberToken, prescriber, {
+        caseId: newerIssue.issueId,
+        action: 'requestContraindicatedOverride',
+      });
+      assert.equal((await readIssue(priorNative))?.sourceStatus, 'current');
+      await assert.rejects(
+        requestSuccessor(
+          {
+            ...checkWithCurrentFacts,
+            evidenceRevision: digest(['caller-supplied different evidence']),
+          },
+          currentRequest.targetId,
+          60,
+        ),
+        { code: 'version-conflict' },
+      );
+      type Json = Parameters<typeof owner.json>[0];
+      const [priorCheck] = await owner<{ requestData: Json; laneData: Json; live: boolean }[]>`
+        SELECT (to_jsonb(old) - ARRAY['version','state','updated_at']) AS "requestData",
+          to_jsonb(old_lane) AS "laneData", old.state = 'live' AND clock_timestamp() < old.expires_at AS live
+        FROM clinical.override_requests old JOIN clinical.override_review_lanes old_lane ON old_lane.request_id = old.id
+        WHERE old.id = ${currentRequest.targetId}::uuid
+      `;
+      assert.ok(priorCheck?.live);
+      await fixtureWriter(
+        (tx) => tx`
+        UPDATE f012_s4_fixture.heads SET head = ${digest(['material synthetic content change'])},
+          member = ${randomUUID()}::uuid, updated_at = clock_timestamp()
+        WHERE producer = ${content.producer}
+      `,
+      );
+      const checkedIssue = await captureCorrectedIssue(3, true);
+      assert.equal(checkedIssue.revisionId === newerIssue.revisionId, true);
+      assert.equal(checkedIssue.snapshotId !== newerIssue.snapshotId, true);
+      assert.equal(checkedIssue.evidenceRevision !== newerIssue.evidenceRevision, true);
+      assert.equal((await readIssue(priorNative))?.sourceStatus, 'stale');
+      const setPriorContract = (contract: string) =>
+        fixtureWriter(
+          (tx) => tx`
+        UPDATE f012_s4_fixture.captured SET contract = ${contract}
+        WHERE snapshot = ${newerIssue.snapshotId}::uuid AND producer = ${content.producer}
+      `,
+        );
+      await setPriorContract('wrong');
+      try {
+        assert.equal((await readIssue(priorNative))?.sourceStatus, 'unavailable');
+        await assert.rejects(requestSuccessor(checkedIssue, currentRequest.targetId, 60), {
+          code: 'permission-denied',
+        });
+        const [unproven] = await owner<{ unchanged: boolean }[]>`
+          SELECT old.state = 'live' AND old.version = 1 AND clock_timestamp() < old.expires_at
+            AND NOT EXISTS (SELECT FROM clinical.override_requests next WHERE next.predecessor_request_id = old.id) AS unchanged
+          FROM clinical.override_requests old WHERE old.id = ${currentRequest.targetId}::uuid
+        `;
+        assert.equal(unproven?.unchanged, true);
+      } finally {
+        await setPriorContract('1');
+      }
+      cases.push('normal-same-revision-different-digest-and-unproven-predecessor-deny');
+      const previous = await requestSuccessor(checkedIssue, currentRequest.targetId, 3);
+      assert.equal(previous.status, 201);
+      const [sameRevision] = await owner`
+        SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at AS invalidated,
+          (to_jsonb(old) - ARRAY['version','state','updated_at']) = ${owner.json(priorCheck.requestData)}::jsonb AS "requestPreserved",
+          to_jsonb(old_lane) = ${owner.json(priorCheck.laneData)}::jsonb AS "lanePreserved",
+          prior_issue.prescription_revision_id = next_issue.prescription_revision_id
+            AND next.evidence_digest <> old.evidence_digest AS "sameRevision",
+          next_lane.decision_state = 'pending' AND next_lane.lane = 'pharmacist' AS "pendingLane",
+          outbox.payload = '{}'::jsonb AND receipt.state = 'completed' AS "committedEffects"
+        FROM clinical.override_requests old
+        JOIN clinical.override_review_lanes old_lane ON old_lane.request_id = old.id
+        JOIN clinical.detected_issues prior_issue ON prior_issue.id = old.issue_id
+        JOIN clinical.override_requests next ON next.predecessor_request_id = old.id
+        JOIN clinical.detected_issues next_issue ON next_issue.id = next.issue_id
+        JOIN clinical.override_review_lanes next_lane ON next_lane.request_id = next.id
+        JOIN clinical.f012_review_commit_obligations effect ON effect.target_id = next.id
+        JOIN audit.events event ON event.id = effect.audit_event_id
+        JOIN platform.outbox_events outbox ON outbox.id = effect.outbox_event_id
+        JOIN platform.idempotency_records receipt ON receipt.id = effect.receipt_record_id
+        WHERE (old.id, next.id) = (${currentRequest.targetId}::uuid, ${previous.targetId}::uuid)
+      `;
+      assert.deepEqual(sameRevision, {
+        invalidated: true,
+        requestPreserved: true,
+        lanePreserved: true,
+        sameRevision: true,
+        pendingLane: true,
+        committedEffects: true,
+      });
+      cases.push('normal-current-check-invalidates-stale-live-predecessor-on-same-revision');
+      const secondCorrection = await captureCorrectedIssue(3);
+      assert.equal(firstCorrection.evidenceRevision !== secondCorrection.evidenceRevision, true);
+      const [wait] = await owner<{ until: number }[]>`
+        SELECT greatest(0, ceil(extract(epoch FROM (expires_at - clock_timestamp())) * 1000))::int AS until
+        FROM clinical.override_requests WHERE id = ${previous.targetId}::uuid
+      `;
+      assert.ok(wait && wait.until <= 3_000);
+      await delay(wait.until + 20);
+      const [prior] = await owner<{ original: Record<string, unknown>; stillLive: boolean }[]>`
+        SELECT to_jsonb(prior) - ARRAY['version','state','updated_at'] AS original,
+          prior.state = 'live' AND clock_timestamp() >= prior.expires_at AS "stillLive"
+        FROM clinical.override_requests prior WHERE prior.id = ${previous.targetId}::uuid
+      `;
+      assert.equal(prior?.stillLive, true);
+      const successor = await requestSuccessor(secondCorrection, previous.targetId, 60);
+      assert.equal(successor.status, 201);
+      const [storedLineage] = await owner<{ preserved: boolean; linked: boolean }[]>`
+        SELECT (to_jsonb(old) - ARRAY['version','state','updated_at'])
+          = ${owner.json(prior!.original as Parameters<typeof owner.json>[0])}::jsonb AS preserved,
+          old.state = 'expired' AND old.version = 2 AND next.version = 1 AND next.state = 'live'
+          AND next.predecessor_request_id = old.id AND next.evidence_digest <> old.evidence_digest AS linked
+        FROM clinical.override_requests old
+        JOIN clinical.override_requests next ON next.predecessor_request_id = old.id
+        WHERE (old.id, next.id) = (${previous.targetId}::uuid, ${successor.targetId}::uuid)
+      `;
+      assert.deepEqual(storedLineage, { preserved: true, linked: true });
+      cases.push('normal-clock-expired-predecessor-finalizes-with-linked-corrected-request');
+    } finally {
+      await successorRepository.close();
+    }
 
     return cases;
   } finally {

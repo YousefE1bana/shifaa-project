@@ -1,6 +1,7 @@
 export {
   clinicalEvidenceDigest,
   encodeFeature012Canonical,
+  normalOverridePayloadDigest,
   relianceDigest,
   type Feature012CanonicalValue,
   type Feature012ClinicalEvidence,

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   clinicalEvidenceDigest,
   encodeFeature012Canonical,
+  normalOverridePayloadDigest,
   relianceDigest,
   type Feature012ClinicalEvidence,
   type Feature012ReviewReliance,
@@ -110,4 +111,35 @@ it('binds review reliance to the selected lane, assignment and designation', () 
   expect(relianceDigest({ ...reliance, assignmentVersion: 2 })).not.toBe(expectedReliance);
   expect(relianceDigest({ ...reliance, designationVersion: 2 })).not.toBe(expectedReliance);
   expect(relianceDigest({ ...reliance, rosterRevision: 2 })).not.toBe(expectedReliance);
+});
+
+it('binds the exact protected request text and ordered alternatives across expiry readback', () => {
+  const payload = {
+    context: 'N',
+    rationale: text,
+    alternativesConsidered: ['Synthetic alternative 1', 'Synthetic alternative 2'],
+    monitoringPlan: 'Synthetic monitoring',
+    expiresAt,
+  } as const;
+  const expected = createHash('sha256')
+    .update(
+      JSON.stringify([
+        'N',
+        text,
+        payload.alternativesConsidered,
+        payload.monitoringPlan,
+        expiresAt,
+      ]),
+    )
+    .digest('hex');
+  expect(normalOverridePayloadDigest(payload)).toBe(expected);
+  expect(normalOverridePayloadDigest({ ...payload, expiresAt: '2030-01-01T02:00:00+02:00' })).toBe(
+    expected,
+  );
+  expect(
+    normalOverridePayloadDigest({
+      ...payload,
+      alternativesConsidered: [...payload.alternativesConsidered].reverse(),
+    }),
+  ).not.toBe(expected);
 });
