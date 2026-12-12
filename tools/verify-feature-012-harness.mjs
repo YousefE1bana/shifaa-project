@@ -6515,7 +6515,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
   );
   assert.equal(
     result.reviewerCurrentness.cases.length,
-    mechanismContext === 'N' ? 31 : 7,
+    mechanismContext === 'N' ? 35 : 7,
     'Every installed reviewer or warning-effect observation',
   );
   assert.equal(
@@ -6567,7 +6567,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
   const reviewSuccessors = additivePaths.filter((path) =>
-    /_f012_review_(?:issue_authority|decision_readback|commit_effects|warning_effect)\.sql$/.test(
+    /_f012_review_(?:issue_authority|decision_readback|commit_effects|warning_effect|detail_selector)\.sql$/.test(
       path,
     ),
   );

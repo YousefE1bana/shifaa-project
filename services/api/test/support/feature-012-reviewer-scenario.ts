@@ -17,6 +17,7 @@ import { PostgresIdentityContinuityService } from '../../src/adapters/postgres/i
 import { PostgresIdentityRepository } from '../../src/adapters/postgres/identity-repository.js';
 import { createLocalFeature012PayloadProtection } from '../../src/modules/feature-012/protection.js';
 import type { ReviewEffect } from '../../src/modules/feature-012/reviews.js';
+import { validateReviewDetailSelector } from '../../src/adapters/postgres/feature-012-review-detail.js';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
   readReviewIssueBasis,
@@ -695,6 +696,30 @@ async function runInstalledReviewerCurrentness() {
     assert.equal(issueBasis.sourceSetDigest, captured.sourceSetDigest);
     cases.push('retained-prescriber-issue-rechecks-the-exact-source-capture');
     await check('exact-current-assigned-reviewer-valid-minimal-binding', 'valid');
+    const detailSelector = {
+      overrideId: request,
+      lane: 'pharmacist',
+      requestVersion: 2,
+      assignmentVersion: 2,
+      evidenceRevision,
+    } as const;
+    const staleDetail = { ...detailSelector, requestVersion: 1 };
+    const checkDetail = (ctx: Native, selector: typeof detailSelector | typeof staleDetail) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, ctx, 'PHA');
+        await retainSourceCapture(tx, subject);
+        return validateReviewDetailSelector(tx, ctx, selector);
+      });
+    assert.deepEqual(await checkDetail(native, detailSelector), {
+      status: 'valid',
+      binding: evidenceRevision,
+    });
+    cases.push('r1-exact-current-holder-selector-validates');
+    assert.deepEqual(await checkDetail(native, staleDetail), { status: 'conflict' });
+    cases.push('r1-current-holder-stale-selector-conflicts-without-binding');
+    const unassignedNative = await makeNative(foreignAuth.token, foreign);
+    assert.deepEqual(await checkDetail(unassignedNative, staleDetail), { status: 'invalid' });
+    cases.push('r1-unassigned-caller-gets-neutral-denial-for-stale-selector');
     await check(
       'exact-current-decider-valid-minimal-binding',
       'valid',
@@ -981,6 +1006,8 @@ async function runInstalledReviewerCurrentness() {
       asReviewer(decisionNative, terminal, committedDecisionId),
     );
 
+    assert.deepEqual(await checkDetail(native, staleDetail), { status: 'invalid' });
+    cases.push('r1-old-selector-denied-after-capture-invalidation');
     return cases;
   } finally {
     await app?.close();

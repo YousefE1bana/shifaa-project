@@ -143,10 +143,8 @@ export type ReviewEffect = EffectBinding &
 export type ReviewApplied = Readonly<{ actionAt: string; assignmentExpiresAt?: string }>;
 export type ReviewReadback = Pick<Feature012Receipt, 'targetId' | 'targetVersion' | 'binding'>;
 type ReadbackPhase = 'receipt' | 'replay';
-type EvidenceUse =
-  | 'detail'
-  | 'decision-effect'
-  | Readonly<{ kind: 'decision-readback'; decisionId: string }>;
+export type ReviewDetailValidation = CapturedSetValidation | Readonly<{ status: 'conflict' }>;
+type EvidenceUse = 'decision-effect' | Readonly<{ kind: 'decision-readback'; decisionId: string }>;
 
 export interface ReviewStore<Tx> {
   // These ports use the retained connection and follow the coordinator's
@@ -181,6 +179,11 @@ export interface ReviewStore<Tx> {
     command: CaseCommand,
     actionAt: string,
   ): Promise<ReviewCaseState | undefined>;
+  validateDetailSelector(
+    tx: Tx,
+    native: ServerVerifiedNativeContext,
+    expected: AssignedReview,
+  ): Promise<ReviewDetailValidation>;
   validateAssignedEvidence(
     tx: Tx,
     native: ServerVerifiedNativeContext,
@@ -625,7 +628,8 @@ function assignedSelector(reviewCase: ReviewCaseState, assignmentId: string): As
   };
 }
 
-function requireValidBinding(proof: CapturedSetValidation, expected: AssignedReview): string {
+function requireValidBinding(proof: ReviewDetailValidation, expected: AssignedReview): string {
+  if (proof.status === 'conflict') conflict();
   if (proof.status === 'invalid') deny();
   if (proof.status !== 'valid' || proof.binding !== expected.evidenceRevision) unavailable();
   return proof.binding;
@@ -856,7 +860,7 @@ export function createReviewService<Tx>({
       const { overrideId, lane, requestVersion, assignmentVersion, evidenceRevision } = query;
       const expected = { overrideId, lane, requestVersion, assignmentVersion, evidenceRevision };
       const binding = requireValidBinding(
-        await store.validateAssignedEvidence(tx, native, expected, 'detail'),
+        await store.validateDetailSelector(tx, native, expected),
         expected,
       );
       const detail = await store.detail(tx, native, expected, binding);
@@ -873,10 +877,7 @@ export function createReviewService<Tx>({
         detail.reviewerPersonRef !== native.personId
       )
         unavailable();
-      requireValidBinding(
-        await store.validateAssignedEvidence(tx, native, expected, 'detail'),
-        expected,
-      );
+      requireValidBinding(await store.validateDetailSelector(tx, native, expected), expected);
       return detail;
     });
   }
