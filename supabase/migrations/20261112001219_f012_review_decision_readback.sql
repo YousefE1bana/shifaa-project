@@ -2,6 +2,73 @@
 -- revalidation with completed-decision receipt disclosure.
 BEGIN;
 
+-- Shared only inside case- or issue-bound executors. Callers own the saved
+-- capture binding and recheck these time bounds at the authorization boundary.
+CREATE FUNCTION clinical.f012_review_capture_currentness_v1(
+  p_deployment uuid, p_epoch uuid, p_snapshot uuid, p_source_set_digest bytea,
+  p_source_set_revision text, p_patient uuid, p_managed_patient uuid
+) RETURNS TABLE (status text, eligible_from timestamptz, eligible_until timestamptz)
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+  SET shifaa.f012_s4_snapshot = ''
+AS $fn$
+DECLARE
+  source record;
+  facts record;
+  observed_generation bigint;
+  missing_proof boolean := false;
+  source_eligible_from timestamptz := '-infinity';
+  source_eligible_until timestamptz := 'infinity';
+BEGIN
+  PERFORM pg_catalog.set_config('shifaa.f012_s4_snapshot', p_snapshot::text, true);
+  -- Generation reads enforce retained admission. Resolve source scopes from
+  -- the independently protected case or issue, never from a client selector.
+  FOR source IN
+    SELECT * FROM (VALUES ('f011_allergy', p_managed_patient::text),
+      ('f011_content_status', 'deployment'), ('f012_prescribed_statements', p_patient::text))
+      AS required(producer, scope)
+    ORDER BY producer, scope
+  LOOP
+    BEGIN
+      SELECT * INTO STRICT facts FROM clinical.f012_s4_source_facts_v1(
+        p_snapshot, p_deployment, p_epoch, p_source_set_digest, p_source_set_revision,
+        source.producer, source.scope, '1'
+      );
+      observed_generation := clinical.f012_read_generation_v1(
+        p_deployment, p_epoch, source.producer, source.scope, '1', false
+      );
+    EXCEPTION
+      WHEN no_data_found OR too_many_rows OR insufficient_privilege OR object_not_in_prerequisite_state THEN
+        missing_proof := true;
+        CONTINUE;
+    END;
+    IF facts.captured_generation <> observed_generation
+      OR facts.captured_head <> facts.current_head
+      OR facts.captured_eligibility <> facts.current_eligibility
+    THEN
+      RETURN QUERY SELECT 'invalid'::text, NULL::timestamptz, NULL::timestamptz;
+      RETURN;
+    END IF;
+    IF facts.captured_generation IS NULL OR facts.captured_head IS NULL OR facts.captured_eligibility IS NULL
+      OR facts.current_head IS NULL OR facts.current_eligibility IS NULL
+      OR facts.eligible_from IS NULL OR facts.eligible_until IS NULL
+    THEN
+      missing_proof := true;
+    ELSE
+      source_eligible_from := GREATEST(source_eligible_from, facts.eligible_from);
+      source_eligible_until := LEAST(source_eligible_until, facts.eligible_until);
+    END IF;
+  END LOOP;
+
+  RETURN QUERY SELECT CASE WHEN missing_proof THEN 'unavailable' ELSE 'valid' END,
+    source_eligible_from, source_eligible_until;
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION clinical.f012_review_capture_currentness_v1(uuid,uuid,uuid,bytea,text,uuid,uuid)
+  FROM PUBLIC, shifaa_api, anon, authenticated, service_role, shifaa_worker;
+GRANT EXECUTE ON FUNCTION clinical.f012_review_capture_currentness_v1(uuid,uuid,uuid,bytea,text,uuid,uuid)
+  TO shifaa_f012_review_executor;
+
 CREATE FUNCTION clinical.f012_s4_validate_case_basis_v2(
   p_deployment uuid, p_epoch uuid, p_instance uuid, p_subject uuid, p_session uuid, p_person uuid,
   p_jwt_exp bigint, p_totp bigint,
@@ -16,12 +83,7 @@ DECLARE
   held record;
   eligible record;
   capture record;
-  source record;
-  facts record;
-  observed_generation bigint;
-  missing_proof boolean := false;
-  source_eligible_from timestamptz := '-infinity';
-  source_eligible_until timestamptz := 'infinity';
+  currentness record;
   action_at timestamptz;
   checked_at timestamptz;
 BEGIN
@@ -156,45 +218,14 @@ BEGIN
     RETURN;
   END IF;
 
-  PERFORM pg_catalog.set_config('shifaa.f012_s4_snapshot', capture.id::text, true);
-  -- The retained shared admission fence excludes admitted producer writers.
-  -- Resolve the known source scopes from the independently protected case.
-  FOR source IN
-    SELECT * FROM (VALUES ('f011_allergy', held.managed_patient_id::text),
-      ('f011_content_status', 'deployment'), ('f012_prescribed_statements', held.patient_id::text))
-      AS required(producer, scope)
-    ORDER BY producer, scope
-  LOOP
-    BEGIN
-      SELECT * INTO STRICT facts FROM clinical.f012_s4_source_facts_v1(
-        capture.id, p_deployment, p_epoch, capture.source_set_digest, capture.source_set_revision,
-        source.producer, source.scope, '1'
-      );
-      observed_generation := clinical.f012_read_generation_v1(
-        p_deployment, p_epoch, source.producer, source.scope, '1', false
-      );
-    EXCEPTION
-      WHEN no_data_found OR too_many_rows OR insufficient_privilege OR object_not_in_prerequisite_state THEN
-        missing_proof := true;
-        CONTINUE;
-    END;
-    IF facts.captured_generation <> observed_generation
-      OR facts.captured_head <> facts.current_head
-      OR facts.captured_eligibility <> facts.current_eligibility
-    THEN
-      RETURN QUERY SELECT 'invalid'::text, NULL::text;
-      RETURN;
-    END IF;
-    IF facts.captured_generation IS NULL OR facts.captured_head IS NULL OR facts.captured_eligibility IS NULL
-      OR facts.current_head IS NULL OR facts.current_eligibility IS NULL
-      OR facts.eligible_from IS NULL OR facts.eligible_until IS NULL
-    THEN
-      missing_proof := true;
-    ELSE
-      source_eligible_from := GREATEST(source_eligible_from, facts.eligible_from);
-      source_eligible_until := LEAST(source_eligible_until, facts.eligible_until);
-    END IF;
-  END LOOP;
+  SELECT * INTO STRICT currentness FROM clinical.f012_review_capture_currentness_v1(
+    p_deployment, p_epoch, capture.id, capture.source_set_digest, capture.source_set_revision,
+    held.patient_id, held.managed_patient_id
+  );
+  IF currentness.status = 'invalid' THEN
+    RETURN QUERY SELECT 'invalid'::text, NULL::text;
+    RETURN;
+  END IF;
 
   -- Retain native rows and recheck store time at the validation boundary.
   BEGIN
@@ -217,10 +248,10 @@ BEGIN
     RETURN;
   END IF;
 
-  IF checked_at < source_eligible_from
-    OR clinical.f012_s4_before_cutoff_v1(checked_at, source_eligible_until) IS NOT TRUE THEN
+  IF checked_at < currentness.eligible_from
+    OR clinical.f012_s4_before_cutoff_v1(checked_at, currentness.eligible_until) IS NOT TRUE THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text;
-  ELSIF missing_proof THEN
+  ELSIF currentness.status = 'unavailable' THEN
     RETURN QUERY SELECT 'unavailable'::text, NULL::text;
   ELSE
     RETURN QUERY SELECT 'valid'::text, p_evidence_revision;

@@ -215,6 +215,21 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET LOCAL SESSION AUTHORIZATION shifaa_api;
 SELECT set_config('shifaa.action', 'decideOverride', true) AS action_context
 \gset
+SELECT 'T035_TERMINAL|capture-currentness-helper-is-private|' ||
+  CASE WHEN NOT has_function_privilege(current_user,
+    'clinical.f012_review_capture_currentness_v1(uuid,uuid,uuid,bytea,text,uuid,uuid)', 'EXECUTE')
+    THEN 'pass' ELSE 'fail' END;
+SELECT 'T035_TERMINAL|terminal-readback-excludes-untrusted-callers|' ||
+  CASE WHEN
+    NOT has_function_privilege('anon', routine.oid, 'EXECUTE')
+    AND NOT has_function_privilege('authenticated', routine.oid, 'EXECUTE')
+    AND NOT has_function_privilege('service_role', routine.oid, 'EXECUTE')
+    AND NOT has_function_privilege('shifaa_worker', routine.oid, 'EXECUTE')
+    AND has_function_privilege(current_user, routine.oid, 'EXECUTE')
+    THEN 'pass' ELSE 'fail' END
+FROM pg_proc routine
+WHERE routine.pronamespace = 'clinical'::regnamespace
+  AND routine.proname = 'f012_s4_validate_decision_readback_v1';
 SELECT pg_temp.t035_readback('exact-terminal-readback-without-source-proof-unavailable',
   'unavailable', :'f_assignment', :'f_decision');
 SELECT pg_temp.t035_readback('terminal-readback-cannot-substitute-decision',

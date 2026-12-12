@@ -6705,7 +6705,7 @@ async function runReviewerAuthorityNative(db, auth, probe, fixtures) {
     cases.filter(({ result }) => result !== 'pass'),
     [],
   );
-  assert.equal(terminalReadback.length, 5, 'Expected every T035 terminal readback observation');
+  assert.equal(terminalReadback.length, 7, 'Expected every T035 terminal readback observation');
   assert.equal(new Set(terminalReadback.map(({ name }) => name)).size, terminalReadback.length);
   assert.deepEqual(
     terminalReadback.filter(({ result }) => result !== 'pass'),
