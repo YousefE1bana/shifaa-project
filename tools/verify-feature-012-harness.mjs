@@ -6566,7 +6566,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
   const reviewSuccessors = additivePaths.filter((path) =>
-    /_f012_review_(?:issue_authority|decision_readback)\.sql$/.test(path),
+    /_f012_review_(?:issue_authority|decision_readback|commit_effects|warning_effect)\.sql$/.test(path),
   );
   const unsigned = (path) =>
     /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);

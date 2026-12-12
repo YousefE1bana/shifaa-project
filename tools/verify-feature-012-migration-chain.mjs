@@ -85,6 +85,14 @@ const additions = new Map([
     `${directory}/20261112001219_f012_review_decision_readback.sql`,
     'efaf4e52263a694cfc3cd0f402e158948134ea90dccc0a2717085ac6bbf9d461',
   ],
+  [
+    `${directory}/20261112001221_f012_review_commit_effects.sql`,
+    'ba81061699af5de036a9ac68a71e951f942982a5f03124cdf547c784a32cded4',
+  ],
+  [
+    `${directory}/20261112001222_f012_review_warning_effect.sql`,
+    '809a9b9b771035d7e4e39ce96e472d94a2483845d9cb8c4b45902c39885c5302',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
