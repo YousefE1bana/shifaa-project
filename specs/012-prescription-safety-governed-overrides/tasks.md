@@ -264,9 +264,10 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t034.json` — Unclaimed discovery exposes minimal metadata; detail requires current own assignment. S4 yields only valid/invalid/unavailable and allowed opaque binding, no new allergy records/history/counts/changed-member/protected content/credentials; no prescriber borrowing/general F011 read; AC-05, AC-06, AC-10, AC-14.
   - [Protected integration and engineering acceptance](evidence/implementation/t034-integration.md) and [roster continuity verification](evidence/implementation/t034-roster-continuity.md). Discovery, decision writes and installed review routes retain their T035/T036 boundaries.
 
-- [ ] T035 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-SEC-005, NFR-SEC-006] Implement acknowledgeWarning, normal requestContraindicatedOverride, R1 discover/detail, R2 claim/release_own/takeover_invalid and normal decideOverride with atomic current guards and minimized outputs — `services/api/src/modules/feature-012/reviews.ts`
+- [x] T035 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-SEC-005, NFR-SEC-006] Implement acknowledgeWarning, normal requestContraindicatedOverride, R1 discover/detail, R2 claim/release_own/takeover_invalid and normal decideOverride with atomic current guards and minimized outputs — `services/api/src/modules/feature-012/reviews.ts`
   - Depends on: `T017, T033, T034`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t035.json` — Exact closed selectors/actions, request/assignment/roster CAS, person independence and no caller assignee; current holder terminal decision recovery only while authorized; stale evidence or failed audit/outbox/receipt commits nothing; AC-04, AC-05, AC-06, AC-08, AC-09, AC-10, AC-12.
+  - [Protected integration and engineering acceptance](evidence/implementation/t035-integration.md). T036 retains public routes and execution of the 26 authored installed route cases.
 
 - [ ] T036 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-API-001, NFR-API-002] Compose warning/request/review/R1/R2 route branches, generated DTOs, current cursor scope and privacy-preserving RFC9457 failures — `services/api/src/routes/feature-012.ts`
   - Depends on: `T005, T027, T035`
