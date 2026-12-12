@@ -1675,7 +1675,7 @@ async function runInstalledReviewerCurrentness() {
 
     assert.deepEqual(await checkDetail(native, staleDetail), { status: 'invalid' });
     cases.push('r1-old-selector-denied-after-capture-invalidation');
-    await assert.rejects(decideThroughService(decisionEffect.body), { code: 'access-denied' });
+    await assert.rejects(decideThroughService(decisionEffect.body), { code: 'permission-denied' });
     cases.push('normal-decision-service-replay-denied-after-current-evidence-loss');
     const prescriberToken = prescriberAuth.token;
     async function captureCorrectedIssue(priorVersion: number) {
