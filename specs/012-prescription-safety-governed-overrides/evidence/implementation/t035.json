@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "task": "T035",
+  "issue": 546,
+  "status": "IMPLEMENTATION_AND_VERIFICATION_IN_PROGRESS",
+  "scope": "Synthetic warning acknowledgement and normal pharmacist review service",
+  "integratedBase": "11a3abe30f44ccc2e2984d2088f08461950ef818",
+  "verifiedRuntime": [
+    {
+      "source": "d10a872cee07d704d4f0a788b3b9398473fa9433",
+      "mode": "reviewer-authority-native",
+      "passed": { "schema": 53, "nonOwner": 23, "terminalReadback": 7, "nativeAuthority": 15 },
+      "receiptSha256": "2d7e346c08c0611a24dd1fe94a2793358ff170a2ee9a27c45a40d1b6f84b0805",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "62ae277847e3c8e978016f2fbb9bb68225b01f43",
+      "mode": "review-warning-monitoring",
+      "passed": 7,
+      "receiptSha256": "5ea19bbb604cb5f7123459fa9d3f282e06de65a781bdddf84e68fd343dbe0514",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "62ae277847e3c8e978016f2fbb9bb68225b01f43",
+      "mode": "review-schema-upgrade",
+      "passed": 53,
+      "receiptSha256": "e507cdc1f458be33610ceb1fe4bfb268a247f31468381b17458db5ab9a001ff2",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "b5ed7f53b94db45a020f1c4130c9bbd31390d97e",
+      "mode": "review-warning-no-monitoring",
+      "passed": 10,
+      "receiptSha256": "f6bf27dea04ac43aadfda94b4447da61d8c43b521e402eba7c89a43e3df116ef",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "bb7321ceb0bc4acbce75c778a7b3e0e28344b119",
+      "mode": "reviewer-currentness",
+      "passed": 42,
+      "receiptSha256": "5a4af95fb5683a37ed1d53984ab64cc62123368209ede091469a5a1aa00a1a83",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "fe52a97d1afeb2e8b48f359f5af6c8b16905de59",
+      "mode": "reviewer-currentness",
+      "passed": 45,
+      "receiptSha256": "b32710ac9cfab340955d3eb91dace9d5976df18ffe9939210369a4920f240466",
+      "retainedResourcesMatched": true
+    }
+  ],
+  "failedRun": {
+    "source": "c81a926fb33ef49d75e8d05f37e6a3d0b258e3f4",
+    "mode": "review-schema-upgrade",
+    "exit": 2,
+    "reason": "An edit changed a migration while this run was still reading its source. The migration inventory rejected the changed source bytes. The upgrade run passed from a fixed source revision.",
+    "receiptSha256": "6933dadb06a1bd6dd0768211c67901db42574d8b5967cd00358ad9eda7ca43ac",
+    "retainedResourcesMatched": true
+  },
+  "assignedDetailApproval": {
+    "record": "decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md",
+    "recordSha256": "bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5",
+    "manifestSha256": "794d2e272d6455ff048441389730a111233134301aa44583b463e135c019e13f",
+    "wireRef": "bfcf90d6-b90f-838b-bfc6-62513efbb76f",
+    "binding": "The wire reference identifies the exact existing synthetic approval. Historical references, bytes and authority are preserved."
+  },
+  "limits": [
+    "Nonempty captured histories without lawful per-member coding, status and issue necessity remain unavailable.",
+    "Fresh normal request lineage currently requires a persisted terminal predecessor. A clock-expired predecessor still stored as live fails closed.",
+    "Successful invalid-holder takeover and a committed terminal own-release need installed evidence for acceptance.",
+    "The runtime proofs use disposable native authentication and PostgreSQL with admitted synthetic source facts. The default producer remains fail-closed.",
+    "Each result applies to its recorded source revision. Integration and independent review are pending.",
+    "Public route execution belongs to T036. The clinical assessment remains not_fully_checked and #658 remains open. Clinical and production readiness remain NOT_APPROVED."
+  ]
+}
