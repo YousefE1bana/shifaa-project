@@ -107,3 +107,31 @@ export async function readNormalReviewHistory(
   }
   return { kind: 'unavailable' };
 }
+
+export async function authorizeReviewIssueReceipt(
+  tx: TransactionSql,
+  native: ServerVerifiedNativeContext,
+  targetId: string,
+  evidenceRevision: string | null,
+): Promise<boolean> {
+  assertNativeAuthorityProfile(native, 'workforce_sensitive');
+  if (
+    (native.action !== 'acknowledgeWarning' &&
+      native.action !== 'requestContraindicatedOverride') ||
+    native.purpose !== 'care' ||
+    native.aal !== 2 ||
+    native.totpAt === null ||
+    !native.facilityId ||
+    !native.caseId
+  )
+    deny();
+  const [row] = await tx<{ allowed: boolean }[]>`
+    SELECT clinical.f012_authorize_review_issue_receipt_v1(
+      ${native.deploymentId}::uuid, ${native.admissionEpoch}::uuid, ${native.instanceId}::uuid,
+      ${native.subjectId}::uuid, ${native.sessionId}::uuid, ${native.personId}::uuid,
+      ${native.expiresAt}::bigint, ${native.totpAt}::bigint, ${native.action},
+      ${native.facilityId}::uuid, ${native.caseId}::uuid, ${targetId}::uuid, ${evidenceRevision}
+    ) AS allowed
+  `;
+  return row?.allowed === true;
+}

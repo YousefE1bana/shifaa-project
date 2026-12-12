@@ -37,6 +37,7 @@ CREATE TABLE clinical.f012_review_commit_obligations (
   receipt_record_id uuid PRIMARY KEY REFERENCES platform.idempotency_records(id) ON DELETE RESTRICT,
   effect_xid xid8 NOT NULL UNIQUE,
   actor_person_id uuid NOT NULL REFERENCES identity.people(id) ON DELETE RESTRICT,
+  actor_user_id uuid NOT NULL,
   case_id uuid NOT NULL,
   action text NOT NULL CHECK (action IN (
     'acknowledgeWarning', 'requestContraindicatedOverride',
@@ -113,6 +114,7 @@ DECLARE
   v_action text := platform.context_action();
   v_case uuid := platform.context_case_id();
   v_actor uuid := platform.context_person_id();
+  v_actor_user uuid := NULLIF(pg_catalog.current_setting('shifaa.principal', true), '')::uuid;
   v_xid xid8 := pg_catalog.pg_current_xact_id();
   v_reservation uuid := NULLIF(pg_catalog.current_setting('shifaa.f012_reservation_id', true), '')::uuid;
   v_facility uuid := NULLIF(pg_catalog.current_setting('shifaa.facility_id', true), '')::uuid;
@@ -120,7 +122,7 @@ BEGIN
   PERFORM platform.f012_require_retained_admission_v1(p_deployment, p_epoch, true);
   IF clinical.f012_review_commit_scope_v1(v_reservation, v_xid, v_actor, v_case, v_action) IS NOT TRUE
     OR p_target IS NULL OR p_version IS NULL OR p_version < 1
-    OR p_request IS NULL OR p_managed_patient IS NULL OR v_facility IS NULL
+    OR p_request IS NULL OR p_managed_patient IS NULL OR v_facility IS NULL OR v_actor_user IS NULL
     OR NOT EXISTS (SELECT FROM platform.idempotency_records receipt
       WHERE receipt.id = v_reservation AND receipt.state = 'processing' AND receipt.resource_id IS NULL)
   THEN
@@ -141,8 +143,8 @@ BEGIN
     p_resource_id => p_target, p_resource_version => p_version, p_user_agent_class => 'service'
   ) appended;
   INSERT INTO clinical.f012_review_commit_obligations(
-    receipt_record_id, effect_xid, actor_person_id, case_id, action, target_id, target_version, audit_event_id, audit_at
-  ) VALUES (v_reservation, v_xid, v_actor, v_case, v_action, p_target, p_version, event_id, event_at);
+    receipt_record_id, effect_xid, actor_person_id, actor_user_id, case_id, action, target_id, target_version, audit_event_id, audit_at
+  ) VALUES (v_reservation, v_xid, v_actor, v_actor_user, v_case, v_action, p_target, p_version, event_id, event_at);
   RETURN NEXT;
 END;
 $fn$;

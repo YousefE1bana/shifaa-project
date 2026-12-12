@@ -153,7 +153,7 @@ export interface ReviewStore<Tx> {
     tx: Tx,
     request: ReviewMutationRequest,
     command: ReviewCommand,
-    replayTarget?: string,
+    lockGeneration: (source: Feature012Source) => Promise<bigint>,
   ): Promise<void>;
   retainAggregates(
     tx: Tx,
@@ -750,11 +750,13 @@ export function createReviewService<Tx>({
       // Review revalidates a previously captured set. Case-derived source
       // generations are retained in their original order by the store.
       sources: [],
-      async retainF011(tx, _generations, replay) {
+      async retainCapturedSources(tx, lockGeneration) {
+        await store.retainSources(tx, request, command, lockGeneration);
+      },
+      async retainF011() {
         planned = undefined;
         applied = undefined;
         priorReceipt = undefined;
-        await store.retainSources(tx, request, command, replay?.targetId);
       },
       retainAggregates: (tx, replay) =>
         store.retainAggregates(tx, request, command, replay?.targetId),

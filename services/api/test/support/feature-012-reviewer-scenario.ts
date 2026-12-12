@@ -30,6 +30,7 @@ import {
   readNormalReviewCase,
   retainNormalReviewCase,
 } from '../../src/adapters/postgres/feature-012-review-assignment.js';
+import { discoverNormalReviews } from '../../src/adapters/postgres/feature-012-review-discovery.js';
 import { validateReviewDetailSelector } from '../../src/adapters/postgres/feature-012-review-detail.js';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
@@ -662,7 +663,13 @@ async function runInstalledReviewerCurrentness() {
                   await authorizeNormalReviewAssignmentReceipt(
                     tx,
                     context,
-                    effect,
+                    {
+                      transition: effect.body.action,
+                      targetId: effect.ref,
+                      requestVersion: effect.resourceVersion,
+                      assignmentVersion: effect.assignmentVersion,
+                      evidenceRevision: effect.evidenceRevision,
+                    },
                     state.policy.binding.rosterRevision,
                   ),
                   true,
@@ -869,6 +876,42 @@ async function runInstalledReviewerCurrentness() {
       },
       'workforce_sensitive',
     );
+    const discoverNative = await verifyNativeAuthorityContext(
+      auth,
+      reviewerAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: reviewer,
+        facilityId,
+        caseId: null,
+        action: 'getOverrideReviewCases',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const discover = (scope: 'own' | 'eligible') =>
+      api.begin(async (tx) => {
+        await configureNative(tx, discoverNative, 'PHA');
+        await retainSourceCapture(tx, subject);
+        return discoverNormalReviews(
+          tx,
+          reviewerProtection,
+          { context: discoverNative, requestId: randomUUID() },
+          { view: 'discover', lane: 'pharmacist', scope },
+        );
+      });
+    const eligible = await discover('eligible');
+    assert.equal(eligible.meta.rosterRevision, 2);
+    assert.equal(eligible.data.length, 1);
+    assert.equal(eligible.data[0]?.overrideRef === request, true);
+    assert.deepEqual(eligible.data[0]?.allowedActions, ['claim']);
+    cases.push('r1-eligible-discovery-returns-only-claimable-metadata');
+    const unheld = await discover('own');
+    assert.equal(unheld.meta.rosterRevision, 2);
+    assert.deepEqual(unheld.data, []);
+    cases.push('r1-own-discovery-before-claim-returns-empty-current-page');
     const claimBinding = {
       requestVersion: 1,
       assignmentVersion: 1,
@@ -898,6 +941,13 @@ async function runInstalledReviewerCurrentness() {
     const claimReceipt = await runReviewerEffect(claimNative, claimEffect, '"1"');
     assert.equal(claimReceipt.targetId === assignment, true);
     cases.push('normal-actual-claim-commits-scoped-assignment-and-protected-receipt');
+    assert.deepEqual((await discover('eligible')).data, []);
+    const own = await discover('own');
+    assert.equal(own.data.length, 1);
+    assert.equal(own.data[0]?.overrideRef === request, true);
+    assert.equal(own.data[0]?.state, 'held_own');
+    assert.equal('syntheticPatientRef' in own.data[0]!, false);
+    cases.push('r1-own-discovery-shows-only-current-held-minimized-case');
 
     // The currentness regression separately establishes missing-proof denial.
     await fixtureWriter(async (tx) => {

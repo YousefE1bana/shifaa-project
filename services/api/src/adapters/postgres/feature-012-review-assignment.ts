@@ -102,15 +102,21 @@ export async function applyNormalReviewAssignment(
 export async function authorizeNormalReviewAssignmentReceipt(
   tx: TransactionSql,
   native: ServerVerifiedNativeContext,
-  effect: Pick<AssignmentEffect, 'ref' | 'resourceVersion' | 'assignmentVersion' | 'body'>,
+  selection: {
+    transition: AssignmentEffect['body']['action'];
+    targetId: string;
+    requestVersion: number;
+    assignmentVersion: number;
+    evidenceRevision: string;
+  },
   currentRosterRevision: number,
 ): Promise<boolean> {
   if (native.action !== 'transitionOverrideReviewAssignment') deny();
   const args = caseArguments(tx, native);
   const [row] = await tx<{ allowed: boolean }[]>`
     SELECT clinical.f012_authorize_review_assignment_receipt_v1(
-      ${args}, ${effect.body.action}, ${effect.ref}::uuid, ${effect.resourceVersion}::integer,
-      ${effect.assignmentVersion}::integer, ${currentRosterRevision}::integer, ${effect.body.evidenceRevision}
+      ${args}, ${selection.transition}, ${selection.targetId}::uuid, ${selection.requestVersion}::integer,
+      ${selection.assignmentVersion}::integer, ${currentRosterRevision}::integer, ${selection.evidenceRevision}
     ) AS allowed
   `;
   return row?.allowed === true;
