@@ -6481,20 +6481,29 @@ function runPrescribingDraftCases(db, probe, result, instance, entry) {
   assert.deepEqual(result.cases, { passed: 29, failed: 0, skipped: 0 });
 }
 
-function runPrescribingSchema(db, upgrade) {
+async function runPrescribingSchema(db, upgrade, review = false) {
   applySealedF011(db);
   const migration = additivePaths.find((path) => path.endsWith('_f012_prescribing.sql'));
   assert.ok(migration, 'T023 migration is outside the candidate inventory');
+  const reviewMigration = additivePaths.find((path) => path.endsWith('_f012_review.sql'));
+  assert.ok(reviewMigration, 'T032 migration is outside the candidate inventory');
   const unsigned = (path) =>
     /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
-  const paths = upgrade
-    ? [
-        ...additivePaths.filter((path) => path !== migration && !unsigned(path)),
-        migration,
-        ...additivePaths.filter(unsigned),
-      ]
-    : additivePaths;
-  const result = (receipt.prescribingSchema = { upgrade, migrations: [] });
+  const paths =
+    upgrade && review
+      ? [...additivePaths.filter((path) => path !== reviewMigration), reviewMigration]
+      : upgrade
+        ? [
+            ...additivePaths.filter(
+              (path) => path !== migration && path !== reviewMigration && !unsigned(path),
+            ),
+            migration,
+            ...additivePaths.filter(unsigned),
+            reviewMigration,
+          ]
+        : additivePaths;
+  const proof = review ? 'reviewSchema' : 'prescribingSchema';
+  const result = (receipt[proof] = { upgrade, migrations: [] });
   for (const path of paths) {
     const bytes = readCandidateMigration(root, path);
     const observed = observedSql(db, bytes);
@@ -6506,27 +6515,119 @@ function runPrescribingSchema(db, upgrade) {
     assert.equal(observed.exit, 0, path);
   }
   seedWriterAdmission(db);
-  const path = 'infra/db/tests/feature-012-prescribing-schema.sql';
+  const path = `infra/db/tests/feature-012-${review ? 'review' : 'prescribing'}-schema.sql`;
   const bytes = readFileSync(safeSource(root, path));
   result.assertions = observedSql(db, bytes);
   result.assertions.sha256 = createHash('sha256').update(bytes).digest('hex');
-  const cases = [
-    ...result.assertions.stdout.matchAll(/^T023[|]([a-z0-9_-]+)[|](pass|fail)\r?$/gm),
-  ].map((match) => ({ name: match[1], result: match[2] }));
+  const task = review ? 'T032' : 'T023';
+  const observation = new RegExp(`^${task}[|]([a-z0-9_-]+)[|](pass|fail)\\r?$`, 'gm');
+  const cases = [...result.assertions.stdout.matchAll(observation)].map((match) => ({
+    name: match[1],
+    result: match[2],
+  }));
   result.cases = cases;
-  assert.equal(result.assertions.exit, 0, 'Prescribing schema SQL did not complete');
+  assert.equal(result.assertions.exit, 0, result.assertions.stderr);
   assert.ok(
-    result.assertions.stdout.split(/\r?\n/).includes('T023_COMPLETE'),
-    'Incomplete T023 transcript',
+    result.assertions.stdout.split(/\r?\n/).includes(task + '_COMPLETE'),
+    `Incomplete ${task} transcript`,
   );
-  assert.equal(cases.length, 48, 'Expected every contracted T023 observation');
+  assert.equal(cases.length, review ? 53 : 48, `Expected every contracted ${task} observation`);
   assert.equal(
     new Set(cases.map(({ name }) => name)).size,
     cases.length,
-    'Duplicate T023 observation',
+    `Duplicate ${task} observation`,
   );
   const failed = cases.filter(({ result }) => result === 'fail');
-  assert.deepEqual(failed, [], 'Prescribing schema assertions failed');
+  assert.deepEqual(failed, [], `${task} schema assertions failed`);
+  if (review) await runReviewClaimRace(db, result);
+}
+
+async function runReviewClaimRace(db, proof) {
+  const uuid = '([a-f0-9-]{36})';
+  const fixture = new RegExp('^T032_RACE\\|' + Array(5).fill(uuid).join('\\|') + '\\r?$', 'm');
+  const ids = proof.assertions.stdout.match(fixture);
+  assert.ok(ids, 'Missing isolated T032 claim fixture');
+  const [, request, lane, person, account, designation] = ids;
+  const args = observeSqlCommand(db);
+  const holder = spawn(hostExecutable('docker', settings.options.env), args, {
+    ...settings.options,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const closed = once(holder, 'close');
+  let stdout = '';
+  let stderr = '';
+  holder.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+  const ready = new Promise((resolve) => {
+    holder.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+      if (stdout.includes('REVIEW_CLAIM_HELD')) resolve();
+    });
+  });
+  const cas = `
+    UPDATE clinical.override_requests SET version=2, updated_at=clock_timestamp()
+    WHERE id='${request}' AND version=1 AND state='live' RETURNING id`;
+  try {
+    holder.stdin.write(String.raw`
+      BEGIN;
+      SET LOCAL idle_in_transaction_session_timeout = '15s';
+      SELECT 'holder_pid', pg_backend_pid();
+      ${cas};
+      INSERT INTO clinical.override_review_assignments (
+        lane_id,assignee_person_id,assignee_user_id,designation_id,designation_version,
+        roster_revision,claimed_at,expires_at)
+      VALUES ('${lane}','${person}','${account}','${designation}',1,1,
+              statement_timestamp(),statement_timestamp()+interval '5 minutes')
+      RETURNING id AS assignment \gset
+      UPDATE clinical.override_review_lanes
+      SET current_assignment_id=:'assignment', assignment_version=2
+      WHERE id='${lane}' AND assignment_version=1;
+      \echo REVIEW_CLAIM_HELD
+    `);
+    assert.equal(await Promise.race([ready, closed]), undefined, stderr);
+    const contender = observedSql(
+      db,
+      String.raw`
+      \set VERBOSITY verbose
+      BEGIN;
+      SET LOCAL lock_timeout = '350ms';
+      SELECT 'contender_pid', pg_backend_pid();
+      ${cas};
+      COMMIT;`,
+    );
+    const holderPid = stdout.match(/^holder_pid\|(\d+)\r?$/m)?.[1];
+    const contenderPid = contender.stdout.match(/^contender_pid\|(\d+)\r?$/m)?.[1];
+    assert.ok(holderPid && contenderPid && holderPid !== contenderPid);
+    assert.equal(contender.exit, 3);
+    assert.match(contender.stderr, /\b55P03\b/);
+    holder.stdin.end('COMMIT;\n');
+    const [holderExit] = await closed;
+    receipt.commands.push({ args, exit: holderExit });
+    assert.equal(holderExit, 0, stderr);
+    const stale = observedSql(
+      db,
+      `WITH changed AS (${cas}) SELECT 'claim_writes',count(*) FROM changed;`,
+    );
+    assert.equal(stale.exit, 0, stale.stderr);
+    assert.match(stale.stdout, /^claim_writes\|0\r?$/m);
+    const final = observedSql(
+      db,
+      `
+      SELECT 'one_holder', count(*)=1 AND bool_and(
+        assignment.released_at IS NULL AND assignment.invalidated_at IS NULL
+        AND assignment.id=lane.current_assignment_id AND lane.assignment_version=2 AND request.version=2
+      )
+      FROM clinical.override_review_assignments assignment
+      JOIN clinical.override_review_lanes lane ON lane.id=assignment.lane_id
+      JOIN clinical.override_requests request ON request.id=lane.request_id
+      WHERE lane.id='${lane}';`,
+    );
+    assert.equal(final.exit, 0, final.stderr);
+    assert.match(final.stdout, /^one_holder\|t\r?$/m);
+    proof.race = { holderPid, contenderPid, holderExit, contender, stale, final };
+  } finally {
+    if (!holder.stdin.destroyed && !holder.stdin.writableEnded) holder.stdin.end('ROLLBACK;\n');
+    await closed;
+  }
 }
 
 function runFoundationRls(db) {
@@ -6581,6 +6682,8 @@ async function admit() {
     clinicNative || prescribingDraftCases || onlyArgument === '--prescribing-routes';
   const prescribingSchema =
     onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
+  const reviewSchema =
+    onlyArgument === '--review-schema' || onlyArgument === '--review-schema-upgrade';
   const foundationRls = onlyArgument === '--foundation-rls';
   const foundationCheckpoint = onlyArgument === '--foundation-checkpoint';
   const coordinator = foundationRls || foundationCheckpoint || onlyArgument === '--coordinator';
@@ -6694,6 +6797,7 @@ async function admit() {
   const upgrade = argumentsList.length === 1 && argumentsList[0] === '--source-fence-upgrade';
   const sqlOnly =
     prescribingSchema ||
+    reviewSchema ||
     atomicity ||
     writerCatalog ||
     Boolean(predecessorSql) ||
@@ -6817,9 +6921,9 @@ async function admit() {
           /Retained container denied/,
         );
       }
-      if (prescribingSchema) {
-        stage = 'T023 schema and non-owner controls in the disposable PostgreSQL database';
-        runPrescribingSchema(source, onlyArgument === '--prescribing-schema-upgrade');
+      if (prescribingSchema || reviewSchema) {
+        stage = `${reviewSchema ? 'T032' : 'T023'} schema and non-owner controls in the disposable PostgreSQL database`;
+        await runPrescribingSchema(source, onlyArgument.endsWith('-upgrade'), reviewSchema);
       } else if (atomicity) {
         runAtomicity(source);
       } else if (predecessorAllergy) {
@@ -6867,6 +6971,10 @@ async function admit() {
     }
     if (prescribingSchema) {
       receipt.status = 'PASS_T023_PRESCRIBING_SCHEMA';
+      return;
+    }
+    if (reviewSchema) {
+      receipt.status = 'PASS_T032_REVIEW_SCHEMA';
       return;
     }
     if (installedF011) {

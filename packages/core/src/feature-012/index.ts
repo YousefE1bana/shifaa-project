@@ -7,6 +7,19 @@ export {
   type Feature012ReviewReliance,
 } from './digests.js';
 export { evaluateUnsignedSafety, matchesApprovedUnsignedInput } from './prescribing-policy.js';
+export {
+  assignmentEffectiveDeadline,
+  assignmentLeaseCeiling,
+  evaluateAssignmentTransition,
+  evaluateNormalRequest,
+  evaluateReviewDecision,
+  evaluateWarningAcknowledgement,
+  normalApprovalCurrent,
+  warningAcknowledgementCurrent,
+  type ReviewBinding,
+  type ReviewEvidence,
+  type ReviewState,
+} from './review-policy.js';
 export type {
   ApprovedSyntheticMechanism,
   PrescribingEvidence,

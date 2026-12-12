@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "task": "T033",
+  "issue": 544,
+  "scope": "Pure synthetic warning acknowledgement, normal review and assignment policies",
+  "status": "VERIFIED_LOCAL_PENDING_INTEGRATION",
+  "implementationCommit": "4714ebe465ec65f0e4afd8f19879d8986ad0646e",
+  "contractBasis": "us2-contract-basis.json",
+  "files": [
+    "packages/core/src/feature-012/review-policy.ts",
+    "packages/core/src/feature-012/index.ts",
+    "packages/core/src/feature-012/review-policy.test.ts"
+  ],
+  "policy": [
+    "W-M and W-NA required fields and current evidence",
+    "Normal request fields, immutable explicit expiry and fresh linked predecessor with corrected evidence",
+    "Claim with no valid holder, exact own release and takeover only with proved invalidity",
+    "Current underlying-person and account binding, exact aggregate CAS, terminal rejection and lane-bound evidence reliance"
+  ],
+  "tests": {
+    "command": "node node_modules/vitest/vitest.mjs run --reporter verbose packages/core/src/feature-012 services/api/test/feature-012-normal-review.integration.test.ts",
+    "testedSource": "4714ebe465ec65f0e4afd8f19879d8986ad0646e",
+    "node": "24.22.1",
+    "vitest": "4.1.12",
+    "exit": 0,
+    "checks": {
+      "executed": 82,
+      "passed": 82,
+      "failed": 0,
+      "skipped": 22
+    },
+    "reviewPolicy": 49,
+    "prescribingPolicy": 25,
+    "canonicalDigests": 8,
+    "privateReceipt": {
+      "id": "t033-final-tests.log",
+      "sha256": "edb4f00567cf0703535aeb09891f187939ec04efd3f39893050d58064bd2ca93"
+    }
+  },
+  "typecheck": {
+    "command": "tsc -p packages/core/tsconfig.json --noEmit",
+    "testedSource": "4714ebe465ec65f0e4afd8f19879d8986ad0646e",
+    "exit": 0,
+    "diagnostics": 0
+  },
+  "installedRouteExecution": {
+    "executed": 0,
+    "skipped": 22,
+    "ownerTasks": ["T034", "T035", "T036"]
+  },
+  "independentTechnicalReview": "PENDING",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED"
+}

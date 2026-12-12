@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "task": "T031",
+  "issue": 542,
+  "scope": "Synthetic normal review test authoring",
+  "status": "TESTS_AUTHORED_POLICY_VERIFIED_PENDING_INTEGRATION",
+  "baseline": "2d8e79f7e00864b85c03c0c10f3343a35efa7c96",
+  "testAuthoringCommit": "97a076d3ef1facabd99480b5903c6adeab4fb5ca",
+  "contractBasis": "us2-contract-basis.json",
+  "files": [
+    "packages/core/src/feature-012/review-policy.test.ts",
+    "services/api/test/feature-012-normal-review.integration.test.ts"
+  ],
+  "initialRun": {
+    "command": "node node_modules/vitest/vitest.mjs run packages/core/src/feature-012/review-policy.test.ts services/api/test/feature-012-normal-review.integration.test.ts",
+    "node": "26.13.1",
+    "vitest": "4.1.12",
+    "exit": 1,
+    "failedSuites": 1,
+    "passedCases": 0,
+    "skippedCases": 22,
+    "observation": "Policy suite could not import review-policy.js before T033. The installed suite was collected and deferred. No policy or installed assertion passed in this run.",
+    "privateReceipt": "artifacts/feature-012/us2-review/t031-red.log",
+    "privateReceiptSha256": "3938838fca41a5e62834539aab60a7307d7654790fb3548b3578e2a80f520399"
+  },
+  "policyGreen": {
+    "testedSource": "4714ebe465ec65f0e4afd8f19879d8986ad0646e",
+    "passed": 49,
+    "failed": 0,
+    "receipt": "t033.json"
+  },
+  "installedRouteCases": { "executed": 0, "passed": 0, "skipped": 22 },
+  "deferral": "T034–T036 bind case authorization, atomic effects and real API fixtures. T033 owns execution of the pure policy assertions after T032.",
+  "independentReview": "PENDING",
+  "assessment": "not_fully_checked",
+  "readiness": "NOT_APPROVED"
+}
