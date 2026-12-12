@@ -139,6 +139,7 @@ async function runInstalledReviewerCurrentness() {
   let assignment: string = randomUUID();
   const cases: string[] = [];
   let app: Awaited<ReturnType<typeof buildApp>>['app'] | undefined;
+  let routeFailure: string | undefined;
 
   async function rosterWriter(tx: TransactionSql, expected?: string) {
     const [row] = await tx<{ generation: string }[]>`
@@ -266,6 +267,14 @@ async function runInstalledReviewerCurrentness() {
       feature012FixtureEvidence: (ref) =>
         ref === scenario ? reader : { read: async () => ({ kind: 'unavailable' }) },
     }));
+    app.addHook('onError', async (_request, _reply, error) => {
+      const location = error.stack?.split('
+').find((line) => /services\/api\/src\//.test(line));
+      const source = location?.match(/services\/api\/src\/([\w/-]+\.ts):([0-9]+)/);
+      const code = 'code' in error && typeof error.code === 'string' && /^[a-z0-9-]+$/i.test(error.code)
+        ? error.code : error.name;
+      routeFailure = source ? code + ' ' + source[1] + ':' + source[2] : code;
+    });
     const created = await app.inject({
       method: 'POST',
       url: '/v1/encounters/' + encounter + '/prescriptions',
@@ -1659,7 +1668,7 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(
         response.statusCode,
         200,
-        'The correction must produce a current immutable prescription capture',
+        'The correction must produce a current immutable prescription capture (' + (routeFailure ?? 'no route error') + ')',
       );
       const { safetyResult: safety } = response.json();
       assert.equal(safety.mechanismOutcome, 'mechanism_complete');
