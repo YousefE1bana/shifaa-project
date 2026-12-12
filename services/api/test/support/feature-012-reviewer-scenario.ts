@@ -754,7 +754,7 @@ async function runInstalledReviewerCurrentness() {
                 reference: effect.ref,
               }),
               evidenceDigest: effect.evidenceRevision,
-              assignmentId: assignment,
+              assignmentId: assignmentEffect ? effect.ref : assignment,
               rosterRevision: effect.body.rosterRevision,
             };
           },
