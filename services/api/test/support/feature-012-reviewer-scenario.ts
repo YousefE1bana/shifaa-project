@@ -1056,7 +1056,10 @@ async function runInstalledReviewerCurrentness() {
           AND NOT (rolsuper OR rolbypassrls)
       )
       AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.override_requests', 'rationale_ciphertext', 'SELECT')
-      AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.prescription_items', 'payload_ciphertext', 'SELECT')
+      AND EXISTS (
+        SELECT FROM pg_catalog.pg_class WHERE oid = 'clinical.prescription_items'::regclass
+          AND relrowsecurity AND relforcerowsecurity
+      )
       AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.override_review_decisions', 'comment_ciphertext', 'SELECT')
       AND NOT pg_catalog.has_column_privilege('shifaa_f012_discovery_executor', 'clinical.override_requests', 'rationale_ciphertext', 'SELECT')
       AND NOT pg_catalog.has_column_privilege('shifaa_f012_detail_executor', 'clinical.override_review_decisions', 'comment_ciphertext', 'SELECT')
@@ -1067,6 +1070,14 @@ async function runInstalledReviewerCurrentness() {
       api`SELECT rationale_ciphertext FROM clinical.override_requests WHERE id = ${request}::uuid`,
       { code: '42501' },
     );
+    // The inherited care API has SELECT subject to forced RLS. A reviewer
+    // context alone cannot use that separate prescribing read authority.
+    const hiddenItems = await api.begin(async (tx) => {
+      await configureNative(tx, discoverNative, 'PHA');
+      return tx`SELECT payload_ciphertext FROM clinical.prescription_items
+        WHERE prescription_revision_id = ${stored.revision}::uuid`;
+    });
+    assert.equal(hiddenItems.length, 0);
     cases.push('r1-non-owner-protected-base-column-reads-denied');
 
     // The currentness regression separately establishes missing-proof denial.
