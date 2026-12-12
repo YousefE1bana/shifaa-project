@@ -8,31 +8,31 @@ ALTER TABLE audit.signature_evidence ADD CONSTRAINT signature_evidence_signer_ro
   OR (resource_type = 'clinical.override_review_decisions' AND signer_role = 'pharmacist')
 );
 
-GRANT USAGE ON SCHEMA audit TO shifaa_f012_review_executor;
+GRANT USAGE ON SCHEMA audit TO shifaa_f012_review_mutation_executor;
 GRANT SELECT (id, resource_type, resource_id, resource_version, signer_person_id, artifact_digest, decision)
-  ON audit.signature_evidence TO shifaa_f012_review_executor;
+  ON audit.signature_evidence TO shifaa_f012_review_mutation_executor;
 GRANT INSERT (id, resource_type, resource_id, resource_version, signer_person_id, signer_role, decision,
   artifact_digest, signed_at, audit_event_id, audit_event_occurred_at)
-  ON audit.signature_evidence TO shifaa_f012_review_executor;
+  ON audit.signature_evidence TO shifaa_f012_review_mutation_executor;
 
 CREATE POLICY f012_normal_decision_exact_signature ON audit.signature_evidence
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     session_user = 'shifaa_api' AND platform.context_action() = 'decideOverride'
     AND resource_type = 'clinical.override_review_decisions' AND resource_version = 1
     AND resource_id::text = pg_catalog.current_setting('shifaa.f012_normal_decision', true)
     AND signer_person_id = platform.context_person_id()
   );
 CREATE POLICY f012_normal_decision_insert_signature ON audit.signature_evidence
-  FOR INSERT TO shifaa_f012_review_executor WITH CHECK (
+  FOR INSERT TO shifaa_f012_review_mutation_executor WITH CHECK (
     session_user = 'shifaa_api' AND platform.context_action() = 'decideOverride'
     AND resource_type = 'clinical.override_review_decisions' AND resource_version = 1
     AND resource_id::text = pg_catalog.current_setting('shifaa.f012_normal_decision', true)
     AND signer_person_id = platform.context_person_id() AND signer_role = 'pharmacist'
   );
-GRANT SELECT (request_payload_digest) ON clinical.override_requests TO shifaa_f012_review_executor;
-GRANT UPDATE (decision_id, decision_state) ON clinical.override_review_lanes TO shifaa_f012_review_executor;
+GRANT SELECT (request_payload_digest) ON clinical.override_requests TO shifaa_f012_review_mutation_executor;
+GRANT UPDATE (decision_id, decision_state) ON clinical.override_review_lanes TO shifaa_f012_review_mutation_executor;
 CREATE POLICY f012_normal_decision_exact_lane ON clinical.override_review_lanes
-  AS RESTRICTIVE FOR UPDATE TO shifaa_f012_review_executor USING (
+  AS RESTRICTIVE FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     platform.context_action() IS DISTINCT FROM 'decideOverride'
     OR (lane = 'pharmacist' AND request_id = platform.context_case_id()
       AND request_id::text = pg_catalog.current_setting('shifaa.f012_normal_review_case', true)
@@ -44,14 +44,14 @@ CREATE POLICY f012_normal_decision_exact_lane ON clinical.override_review_lanes
       AND decision_id::text = pg_catalog.current_setting('shifaa.f012_normal_decision', true)
       AND decision_state IN ('approved', 'rejected'))
   );
-GRANT SELECT (decision) ON clinical.override_review_decisions TO shifaa_f012_review_executor;
+GRANT SELECT (decision) ON clinical.override_review_decisions TO shifaa_f012_review_mutation_executor;
 GRANT INSERT (id, request_id, lane_id, assignment_id, actor_user_id, actor_person_id, decision, evidence_digest,
   reliance_digest, request_version_at_decision, assignment_version_at_decision, designation_version,
   roster_revision, comment_contract_id, comment_key_ref, comment_nonce, comment_ciphertext,
   comment_auth_tag, signature_evidence_id, created_at)
-  ON clinical.override_review_decisions TO shifaa_f012_review_executor;
+  ON clinical.override_review_decisions TO shifaa_f012_review_mutation_executor;
 CREATE POLICY f012_normal_decision_insert_exact ON clinical.override_review_decisions
-  FOR INSERT TO shifaa_f012_review_executor WITH CHECK (
+  FOR INSERT TO shifaa_f012_review_mutation_executor WITH CHECK (
     session_user = 'shifaa_api' AND platform.context_action() = 'decideOverride'
     AND id::text = pg_catalog.current_setting('shifaa.f012_normal_decision', true)
     AND request_id = platform.context_case_id()
@@ -205,12 +205,12 @@ REVOKE ALL ON FUNCTION clinical.f012_normal_reliance_digest_v1(bytea, uuid, byte
     uuid, uuid, integer, integer, integer, text, uuid, uuid, uuid, uuid, text, bytea, jsonb)
   FROM PUBLIC, anon, authenticated, service_role, shifaa_worker, shifaa_api;
 GRANT EXECUTE ON FUNCTION clinical.f012_normal_reliance_digest_v1(bytea, uuid, bytea, uuid, integer, uuid, integer, integer)
-  TO shifaa_f012_review_executor;
-GRANT CREATE ON SCHEMA clinical TO shifaa_f012_review_executor;
+  TO shifaa_f012_review_mutation_executor;
+GRANT CREATE ON SCHEMA clinical TO shifaa_f012_review_mutation_executor;
 ALTER FUNCTION clinical.f012_apply_review_decision_v1(uuid, uuid, uuid, uuid, uuid, uuid, bigint, bigint,
   uuid, uuid, integer, integer, integer, text, uuid, uuid, uuid, uuid, text, bytea, jsonb)
-  OWNER TO shifaa_f012_review_executor;
-REVOKE CREATE ON SCHEMA clinical FROM shifaa_f012_review_executor;
+  OWNER TO shifaa_f012_review_mutation_executor;
+REVOKE CREATE ON SCHEMA clinical FROM shifaa_f012_review_mutation_executor;
 GRANT EXECUTE ON FUNCTION clinical.f012_apply_review_decision_v1(uuid, uuid, uuid, uuid, uuid, uuid, bigint, bigint,
   uuid, uuid, integer, integer, integer, text, uuid, uuid, uuid, uuid, text, bytea, jsonb) TO shifaa_api;
 

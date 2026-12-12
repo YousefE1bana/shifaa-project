@@ -75,7 +75,7 @@ export async function applyNormalReviewRequest(
       ${native.expiresAt}::bigint, ${native.totpAt}::bigint, ${native.action},
       ${native.facilityId}::uuid, ${native.caseId}::uuid, ${requestId}::uuid,
       ${effect.ref}::uuid, ${effect.laneId}::uuid, ${effect.evidenceRevision},
-      ${effect.body.expiresAt}::timestamptz, ${effect.body.predecessorRequestRef ?? null}::uuid,
+      ${new Date(effect.body.expiresAt).toISOString()}::timestamptz, ${effect.body.predecessorRequestRef ?? null}::uuid,
       ${Buffer.from(effect.payloadDigest, 'hex')}::bytea, ${tx.json(payload)}::jsonb
     ) AS "actionAt"
   `;

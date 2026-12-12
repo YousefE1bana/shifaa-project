@@ -44,7 +44,7 @@ LANGUAGE sql STABLE SET search_path = '' AS $fn$
 $fn$;
 REVOKE ALL ON FUNCTION clinical.f012_discovery_scope_v1() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION clinical.f012_discovery_scope_v1()
-  TO shifaa_f012_discovery_executor, shifaa_f012_fence_executor, shifaa_f012_review_executor;
+  TO shifaa_f012_discovery_executor, shifaa_f012_fence_executor, shifaa_f012_review_mutation_executor;
 
 GRANT SELECT (id, issue_id, patient_id, prescription_id, facility_id, requester_person_id, pathway, state,
   evidence_digest, created_at, expires_at, version, request_payload_digest)

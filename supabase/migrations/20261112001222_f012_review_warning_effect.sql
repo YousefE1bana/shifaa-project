@@ -113,7 +113,7 @@ REVOKE ALL ON FUNCTION clinical.f012_review_sealed_envelope_v1(jsonb, integer),
     uuid, uuid, text, text, text, bytea, jsonb)
   FROM PUBLIC, authenticated, anon, service_role, shifaa_worker, shifaa_api;
 GRANT EXECUTE ON FUNCTION clinical.f012_review_sealed_envelope_v1(jsonb, integer)
-  TO shifaa_f012_prescribing_executor, shifaa_f012_review_executor;
+  TO shifaa_f012_prescribing_executor;
 GRANT CREATE ON SCHEMA clinical TO shifaa_f012_prescribing_executor;
 ALTER FUNCTION clinical.f012_apply_review_warning_v1(uuid, uuid, uuid, uuid, uuid, uuid, bigint, bigint,
   uuid, uuid, uuid, uuid, text, text, text, bytea, jsonb) OWNER TO shifaa_f012_prescribing_executor;

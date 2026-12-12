@@ -803,7 +803,7 @@ async function runInstalledReviewerCurrentness() {
         context: 'N' as const,
         emergency: false as const,
         evidenceRevision,
-        expiresAt: new Date(time.expiry).toISOString(),
+        expiresAt: new Date(time.expiry).toISOString().replace('Z', '123Z'),
         rationale: 'synthetic normal review',
         alternativesConsidered: ['synthetic alternative'],
         monitoringPlan: 'synthetic monitoring',
@@ -1473,7 +1473,7 @@ async function runInstalledReviewerCurrentness() {
       WHERE producer = ${content.producer}`,
     );
 
-    const committedDecisionId = randomUUID();
+    let committedDecisionId: string = randomUUID();
     const signatureId = randomUUID();
     const decisionState = await api.begin(async (tx) => {
       await configureNative(tx, decisionNative, 'PHA');
@@ -1514,12 +1514,40 @@ async function runInstalledReviewerCurrentness() {
       laneState: 'rejected',
       requestState: 'rejected',
     };
-    const decisionReceipt = await runReviewerEffect(
-      decisionNative,
-      decisionEffect,
-      JSON.stringify(String(heldVersion)),
+    const decisionIdempotencyKey = randomBytes(32);
+    const decisionRequest = {
+      context: decisionNative,
+      requestId: randomUUID(),
+      resourceId: request,
+      key: randomUUID(),
+      language: 'en-EG' as const,
+    };
+    const decisionIfMatch = JSON.stringify(String(heldVersion));
+    async function decideThroughService(body: typeof decisionEffect.body) {
+      const repository = new PostgresIdentityRepository(url);
+      try {
+        const service = createPostgresReviewService({
+          repository,
+          continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+          idempotencyKey: decisionIdempotencyKey,
+          protection: requestProtection,
+        });
+        return await service.decideOverride(decisionRequest, body, decisionIfMatch);
+      } finally {
+        await repository.close();
+      }
+    }
+    const decisionReceipt = await decideThroughService(decisionEffect.body);
+    assert.equal(decisionReceipt.status, 200);
+    committedDecisionId = decisionReceipt.targetId;
+    const decisionReplay = await decideThroughService(decisionEffect.body);
+    assert.equal(decisionReplay.targetId === committedDecisionId, true);
+    assert.equal(Buffer.from(decisionReplay.body).equals(Buffer.from(decisionReceipt.body)), true);
+    await assert.rejects(
+      decideThroughService({ ...decisionEffect.body, comment: 'synthetic changed decision' }),
+      { code: 'idempotency-key-reused' },
     );
-    assert.equal(decisionReceipt.targetId === committedDecisionId, true);
+    cases.push('normal-decision-service-replays-original-and-rejects-changed-body');
     const [decisionStored] = await owner<{ intact: boolean }[]>`
       SELECT decision.decision = 'reject' AND decision.roster_revision = 3
         AND assigned.roster_revision = 2 AND assigned.designation_id = ${designation}::uuid
@@ -1647,6 +1675,8 @@ async function runInstalledReviewerCurrentness() {
 
     assert.deepEqual(await checkDetail(native, staleDetail), { status: 'invalid' });
     cases.push('r1-old-selector-denied-after-capture-invalidation');
+    await assert.rejects(decideThroughService(decisionEffect.body), { code: 'access-denied' });
+    cases.push('normal-decision-service-replay-denied-after-current-evidence-loss');
     const prescriberToken = prescriberAuth.token;
     async function captureCorrectedIssue(priorVersion: number) {
       const rootId = prescription.prescriptionRef;
@@ -1773,9 +1803,20 @@ async function runInstalledReviewerCurrentness() {
         );
       }
       const firstCorrection = await captureCorrectedIssue(1);
-      const previous = await requestSuccessor(firstCorrection, request, 3);
+      const superseded = await requestSuccessor(firstCorrection, request, 60);
+      assert.equal(superseded.status, 201);
+      const newerIssue = await captureCorrectedIssue(2);
+      const previous = await requestSuccessor(newerIssue, superseded.targetId, 3);
+      const [invalidated] = await owner<{ exact: boolean }[]>`
+        SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at
+          AND successor.predecessor_request_id = old.id AND successor.evidence_digest <> old.evidence_digest AS exact
+        FROM clinical.override_requests old JOIN clinical.override_requests successor ON successor.predecessor_request_id = old.id
+        WHERE old.id = ${superseded.targetId}::uuid AND successor.id = ${previous.targetId}::uuid
+      `;
+      assert.equal(invalidated?.exact, true);
+      cases.push('normal-corrected-revision-invalidates-live-predecessor-atomically');
       assert.equal(previous.status, 201);
-      const secondCorrection = await captureCorrectedIssue(2);
+      const secondCorrection = await captureCorrectedIssue(3);
       assert.equal(firstCorrection.evidenceRevision !== secondCorrection.evidenceRevision, true);
       const [wait] = await owner<{ until: number }[]>`
         SELECT greatest(0, ceil(extract(epoch FROM (expires_at - clock_timestamp())) * 1000))::int AS until

@@ -234,8 +234,6 @@ ALTER FUNCTION platform.f012_append_review_outbox_v1(uuid, uuid, uuid, integer)
   OWNER TO shifaa_f012_prescribing_executor;
 ALTER FUNCTION clinical.f012_require_review_commit_v1() OWNER TO shifaa_f012_prescribing_executor;
 REVOKE CREATE ON SCHEMA clinical, platform FROM shifaa_f012_prescribing_executor;
-GRANT EXECUTE ON FUNCTION clinical.f012_stage_review_audit_v1(uuid, uuid, uuid, uuid, uuid, integer)
-  TO shifaa_f012_review_executor;
 GRANT EXECUTE ON FUNCTION clinical.f012_assert_review_audit_v1(uuid, uuid, uuid, integer),
   platform.f012_append_review_outbox_v1(uuid, uuid, uuid, integer) TO shifaa_api;
 

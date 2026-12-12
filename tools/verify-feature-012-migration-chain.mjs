@@ -91,15 +91,15 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001221_f012_review_commit_effects.sql`,
-    '943c493ec27e78bcab74cffa865ef6574b802c9edefe3d86422c78707f3eae00',
+    '7f83523039f480db4eb5720da81e864ee874603103fe1861452480c868afd838',
   ],
   [
     `${directory}/20261112001222_f012_review_warning_effect.sql`,
-    'a8795db6a1c6992f7eafa98d4b31bdb4a4db8f2167cdd4cad67ca62e85e50233',
+    '67e4929e08a16a76e43381e6b939f19dbed129c043a4ab351300496599b0c9f4',
   ],
   [
     `${directory}/20261112001223_f012_review_normal_request.sql`,
-    '130c2c6caa2978c9311967ae6cfd21c54e85e3749502d868355b7d3af8001371',
+    '50d029f1524f46accad3d155ef2790741ecfa7678d56b4e7d041077e5b8dfdda',
   ],
   [
     `${directory}/20261112001224_f012_review_detail_selector.sql`,
@@ -107,15 +107,15 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001225_f012_review_assignment_effects.sql`,
-    'bf82406946f05ffaa7bfaa7a641d575951471e0b912750d80c540ba1f4ac4144',
+    '1d49eb67e0a2891ad49c6a41afda17c75658e601aaa555bae29176f582c2433b',
   ],
   [
     `${directory}/20261112001226_f012_review_normal_decision.sql`,
-    '4ab139816ab671e7b9fa926efd4409dfa60934d3a7c4cd12795c91499e68a048',
+    'bcb21fd0a7ace72ac2fc21c4c7c974dc4ddc325dce72f76071e2449b9f56fc73',
   ],
   [
     `${directory}/20261112001227_f012_review_discovery.sql`,
-    '65c932f044a77a265591c4becdb2c17ff0eea654796e95d9a57f5f5b2576b02d',
+    '1fa3630f2f7167cb54484be113445ffa56d361bd218978e4a7ae97a312511391',
   ],
   [
     `${directory}/20261112001228_f012_review_issue_receipt.sql`,

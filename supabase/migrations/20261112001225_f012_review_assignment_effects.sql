@@ -1,6 +1,47 @@
 -- T035 normal pharmacist assignment effects under retained case authority.
 BEGIN;
 
+-- The T034 S4 executor remains validation-only.
+DO $migration$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'shifaa_f012_review_mutation_executor') THEN
+    CREATE ROLE shifaa_f012_review_mutation_executor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+      NOINHERIT NOREPLICATION NOBYPASSRLS;
+  END IF;
+  IF EXISTS (
+    SELECT FROM pg_catalog.pg_roles WHERE rolname = 'shifaa_f012_review_mutation_executor'
+      AND (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolinherit
+        OR rolreplication OR rolbypassrls)
+  ) OR EXISTS (
+    SELECT FROM pg_catalog.pg_auth_members membership
+    WHERE 'shifaa_f012_review_mutation_executor'::regrole IN (membership.roleid, membership.member)
+  ) OR EXISTS (
+    SELECT FROM pg_catalog.pg_class relation
+    WHERE relation.relowner = 'shifaa_f012_review_mutation_executor'::regrole
+  ) THEN
+    RAISE EXCEPTION 'Ineligible F012 review mutation executor';
+  END IF;
+END;
+$migration$;
+
+GRANT USAGE ON SCHEMA clinical, identity, platform TO shifaa_f012_review_mutation_executor;
+GRANT EXECUTE ON FUNCTION platform.context_person_id(), platform.context_case_id(),
+  platform.context_role(), platform.context_action(), platform.context_aal(), platform.context_purposes(),
+  platform.f012_require_retained_admission_v1(uuid,uuid,boolean),
+  platform.f012_retain_native_authority_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,bigint,bigint,text,text,uuid,text,uuid),
+  clinical.f012_roster_eligible_v1(uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,timestamptz),
+  clinical.f012_review_capture_currentness_v1(uuid,uuid,uuid,bytea,text,uuid,uuid),
+  clinical.f012_stage_review_audit_v1(uuid,uuid,uuid,uuid,uuid,integer),
+  clinical.f012_review_sealed_envelope_v1(jsonb,integer)
+  TO shifaa_f012_review_mutation_executor;
+
+-- Decision effects invoke the exact S4 validators under their original owner.
+GRANT EXECUTE ON FUNCTION clinical.f012_s4_validate_case_v1(
+  uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,text,text,uuid,uuid,text,uuid,integer,integer,integer,text
+), clinical.f012_s4_validate_decision_readback_v1(
+  uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,text,text,uuid,uuid,text,uuid,integer,integer,integer,text,uuid
+) TO shifaa_f012_review_mutation_executor;
+
 CREATE FUNCTION clinical.f012_normal_review_scope_v1() RETURNS boolean
 LANGUAGE sql STABLE SET search_path = '' AS $fn$
   SELECT session_user = 'shifaa_api'
@@ -11,38 +52,61 @@ LANGUAGE sql STABLE SET search_path = '' AS $fn$
     AND platform.context_case_id()::text = pg_catalog.current_setting('shifaa.f012_normal_review_case', true);
 $fn$;
 
--- T032 reads complete request and lane rows in its invoker trigger. The
--- executor is non-login, and the added policies bind those reads to one case.
+-- The T032 invoker triggers read complete request, lane and assignment rows.
+-- The policies below limit those reads to the exact normal case.
 GRANT SELECT ON clinical.override_requests, clinical.override_review_lanes, clinical.override_review_assignments
-  TO shifaa_f012_review_executor;
-GRANT UPDATE (version, updated_at, state) ON clinical.override_requests TO shifaa_f012_review_executor;
+  TO shifaa_f012_review_mutation_executor;
+GRANT UPDATE (version, updated_at, state) ON clinical.override_requests TO shifaa_f012_review_mutation_executor;
 GRANT UPDATE (assignment_version, current_assignment_id) ON clinical.override_review_lanes
-  TO shifaa_f012_review_executor;
+  TO shifaa_f012_review_mutation_executor;
 GRANT INSERT (id, lane_id, assignee_person_id, assignee_user_id, designation_id, designation_version,
   roster_revision, claimed_at, expires_at), UPDATE (released_at, invalidated_at, invalidity_reason)
-  ON clinical.override_review_assignments TO shifaa_f012_review_executor;
-GRANT UPDATE (id) ON clinical.prescriptions, clinical.encounters, identity.patients TO shifaa_f012_review_executor;
-GRANT SELECT (signed_revision_id) ON clinical.prescriptions TO shifaa_f012_review_executor;
-GRANT SELECT (status) ON clinical.encounters TO shifaa_f012_review_executor;
-GRANT SELECT (id, user_id, profile_status), UPDATE (id) ON identity.people TO shifaa_f012_review_executor;
-GRANT EXECUTE ON FUNCTION platform.f012_require_retained_admission_v1(uuid,uuid,boolean)
-  TO shifaa_f012_review_executor;
+  ON clinical.override_review_assignments TO shifaa_f012_review_mutation_executor;
+GRANT UPDATE (id) ON clinical.prescriptions, clinical.encounters, identity.patients TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, lane_id, assignment_id, actor_person_id, actor_user_id, decision)
+  ON clinical.override_review_decisions TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, patient_id, facility_id, encounter_id, prescriber_person_id, current_revision_id,
+  signed_revision_id, status, expires_at) ON clinical.prescriptions TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, patient_person_id, facility_id, responsible_clinician_id, status)
+  ON clinical.encounters TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, person_id, record_status) ON identity.patients TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, user_id, profile_status), UPDATE (id) ON identity.people TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (subject_person_id, bound_native_session_id, restriction_scope, status)
+  ON identity.continuity_cases TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, prescription_id, prescription_revision_id, safety_check_id, evidence_digest,
+  issue_status, category, mechanism_context, mechanism_approval_ref)
+  ON clinical.detected_issues TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, prescription_id, prescription_revision_id, evidence_snapshot_id, check_outcome,
+  mechanism_context, mechanism_approval_ref)
+  ON clinical.prescription_safety_checks TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, patient_id, prescription_revision_id, technical_level, mechanism_context,
+  mechanism_approval_ref, captured_at, source_set_digest, source_set_revision)
+  ON clinical.f012_evidence_snapshots TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version,
+  valid_from, valid_until, revoked_at) ON clinical.f012_reviewer_designations TO shifaa_f012_review_mutation_executor;
+GRANT SELECT (id, revision) ON clinical.f012_reviewer_roster_versions TO shifaa_f012_review_mutation_executor;
 
 CREATE POLICY f012_normal_review_request ON clinical.override_requests
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND id = platform.context_case_id()
     AND facility_id::text = pg_catalog.current_setting('shifaa.facility_id', true) AND pathway = 'normal'
   );
 CREATE POLICY f012_normal_review_lock_request ON clinical.override_requests
-  FOR UPDATE TO shifaa_f012_review_executor USING (
+  FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND id = platform.context_case_id()
     AND facility_id::text = pg_catalog.current_setting('shifaa.facility_id', true) AND pathway = 'normal'
   ) WITH CHECK (
     clinical.f012_normal_review_scope_v1() AND id = platform.context_case_id()
     AND facility_id::text = pg_catalog.current_setting('shifaa.facility_id', true) AND pathway = 'normal'
   );
+-- The invoker guards also inspect the case's lane topology.
+CREATE POLICY f012_normal_review_case_lanes ON clinical.override_review_lanes
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
+    EXISTS (SELECT FROM clinical.override_requests request
+      WHERE request.id = clinical.override_review_lanes.request_id)
+  );
 CREATE POLICY f012_normal_review_lock_lane ON clinical.override_review_lanes
-  FOR UPDATE TO shifaa_f012_review_executor USING (
+  FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND lane = 'pharmacist' AND request_id = platform.context_case_id()
     AND EXISTS (SELECT FROM clinical.override_requests request
       WHERE request.id = request_id AND request.pathway = 'normal')
@@ -52,19 +116,21 @@ CREATE POLICY f012_normal_review_lock_lane ON clinical.override_review_lanes
       WHERE request.id = request_id AND request.pathway = 'normal')
   );
 CREATE POLICY f012_normal_review_effect_assignments ON clinical.override_review_assignments
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND EXISTS (
       SELECT FROM clinical.override_review_lanes lane
       WHERE lane.id = clinical.override_review_assignments.lane_id
-        AND lane.lane = 'pharmacist' AND lane.request_id = platform.context_case_id()
+        AND lane.request_id = platform.context_case_id()
         AND (lane.current_assignment_id = clinical.override_review_assignments.id
-          OR (released_at IS NULL AND invalidated_at IS NULL)
-          OR (assignee_person_id = platform.context_person_id() AND clinical.override_review_assignments.id::text =
-            pg_catalog.current_setting('shifaa.f012_normal_review_ended_assignment', true)))
+          OR (lane.lane = 'pharmacist' AND (
+            (released_at IS NULL AND invalidated_at IS NULL)
+            OR (assignee_person_id = platform.context_person_id() AND clinical.override_review_assignments.id::text =
+              pg_catalog.current_setting('shifaa.f012_normal_review_ended_assignment', true))
+          )))
     )
   );
 CREATE POLICY f012_normal_review_lock_assignment ON clinical.override_review_assignments
-  FOR UPDATE TO shifaa_f012_review_executor USING (
+  FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND EXISTS (
       SELECT FROM clinical.override_review_lanes lane
       WHERE lane.id = clinical.override_review_assignments.lane_id AND lane.lane = 'pharmacist'
@@ -79,7 +145,7 @@ CREATE POLICY f012_normal_review_lock_assignment ON clinical.override_review_ass
     )
   );
 CREATE POLICY f012_normal_review_insert_assignment ON clinical.override_review_assignments
-  FOR INSERT TO shifaa_f012_review_executor WITH CHECK (
+  FOR INSERT TO shifaa_f012_review_mutation_executor WITH CHECK (
     clinical.f012_normal_review_scope_v1() AND platform.context_action() = 'transitionOverrideReviewAssignment'
     AND assignee_person_id = platform.context_person_id()
     AND assignee_user_id::text = pg_catalog.current_setting('shifaa.principal', true)
@@ -91,46 +157,62 @@ CREATE POLICY f012_normal_review_insert_assignment ON clinical.override_review_a
     )
   );
 CREATE POLICY f012_normal_review_case_decision ON clinical.override_review_decisions
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND EXISTS (
       SELECT FROM clinical.override_review_lanes lane WHERE lane.id = clinical.override_review_decisions.lane_id
         AND lane.lane = 'pharmacist' AND lane.request_id = platform.context_case_id()
     )
   );
+CREATE POLICY f012_normal_review_case_prescription ON clinical.prescriptions
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
+    EXISTS (SELECT FROM clinical.override_requests request
+      WHERE (request.prescription_id, request.patient_id, request.facility_id)
+        = (clinical.prescriptions.id, clinical.prescriptions.patient_id, clinical.prescriptions.facility_id))
+  );
+CREATE POLICY f012_normal_review_case_encounter ON clinical.encounters
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
+    EXISTS (SELECT FROM clinical.prescriptions prescription
+      WHERE (prescription.encounter_id, prescription.patient_id, prescription.facility_id)
+        = (clinical.encounters.id, clinical.encounters.patient_person_id, clinical.encounters.facility_id))
+  );
+CREATE POLICY f012_normal_review_case_patient ON identity.patients
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
+    EXISTS (SELECT FROM clinical.override_requests request WHERE request.patient_id = identity.patients.person_id)
+  );
 CREATE POLICY f012_normal_review_lock_prescription ON clinical.prescriptions
-  FOR UPDATE TO shifaa_f012_review_executor USING (
+  FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND EXISTS (
       SELECT FROM clinical.override_requests request WHERE request.prescription_id = clinical.prescriptions.id
     )
   ) WITH CHECK (false);
 CREATE POLICY f012_normal_review_lock_encounter ON clinical.encounters
-  FOR UPDATE TO shifaa_f012_review_executor USING (
+  FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND EXISTS (
       SELECT FROM clinical.prescriptions root WHERE root.encounter_id = clinical.encounters.id
     )
   ) WITH CHECK (false);
 CREATE POLICY f012_normal_review_lock_patient ON identity.patients
-  FOR UPDATE TO shifaa_f012_review_executor USING (
+  FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND EXISTS (
       SELECT FROM clinical.override_requests request WHERE request.patient_id = identity.patients.person_id
     )
   ) WITH CHECK (false);
 CREATE POLICY f012_normal_review_people ON identity.people
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND (
       id = platform.context_person_id()
       OR id::text = pg_catalog.current_setting('shifaa.f012_normal_review_holder', true)
     )
   );
 CREATE POLICY f012_normal_review_lock_people ON identity.people
-  FOR UPDATE TO shifaa_f012_review_executor USING (
+  FOR UPDATE TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND (
       id = platform.context_person_id()
       OR id::text = pg_catalog.current_setting('shifaa.f012_normal_review_holder', true)
     )
   ) WITH CHECK (false);
 CREATE POLICY f012_normal_review_own_recovery ON identity.continuity_cases
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND subject_person_id = platform.context_person_id()
     AND restriction_scope = 'mfa_enrollment_only'
     AND ((status = 'proof_required' AND bound_native_session_id IS NULL)
@@ -138,19 +220,39 @@ CREATE POLICY f012_normal_review_own_recovery ON identity.continuity_cases
         AND bound_native_session_id::text = pg_catalog.current_setting('shifaa.session_id', true)))
   );
 CREATE POLICY f012_normal_review_evidence_issue ON clinical.detected_issues
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND EXISTS (
       SELECT FROM clinical.override_requests request
-      WHERE (request.issue_id, request.evidence_digest) =
-        (clinical.detected_issues.id, clinical.detected_issues.evidence_digest)
+      WHERE (request.issue_id, request.prescription_id, request.evidence_digest) =
+        (clinical.detected_issues.id, clinical.detected_issues.prescription_id, clinical.detected_issues.evidence_digest)
     )
   );
-GRANT SELECT (valid_from, valid_until, revoked_at) ON clinical.f012_reviewer_designations
-  TO shifaa_f012_review_executor;
+CREATE POLICY f012_normal_review_evidence_check ON clinical.prescription_safety_checks
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
+    EXISTS (SELECT FROM clinical.detected_issues issue
+      WHERE (issue.safety_check_id, issue.prescription_id, issue.prescription_revision_id)
+        = (clinical.prescription_safety_checks.id, clinical.prescription_safety_checks.prescription_id,
+           clinical.prescription_safety_checks.prescription_revision_id))
+  );
+CREATE POLICY f012_normal_review_evidence_snapshot ON clinical.f012_evidence_snapshots
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
+    EXISTS (SELECT FROM clinical.prescription_safety_checks check_row
+      JOIN clinical.override_requests request ON request.prescription_id = check_row.prescription_id
+      WHERE (check_row.evidence_snapshot_id, check_row.prescription_revision_id, request.patient_id)
+        = (clinical.f012_evidence_snapshots.id, clinical.f012_evidence_snapshots.prescription_revision_id,
+           clinical.f012_evidence_snapshots.patient_id))
+  );
 CREATE POLICY f012_normal_review_chosen_designation ON clinical.f012_reviewer_designations
-  FOR SELECT TO shifaa_f012_review_executor USING (
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
     clinical.f012_normal_review_scope_v1() AND person_id = platform.context_person_id()
+    AND user_id::text = pg_catalog.current_setting('shifaa.principal', true)
+    AND facility_id::text = pg_catalog.current_setting('shifaa.facility_id', true) AND lane = 'pharmacist'
     AND id::text = pg_catalog.current_setting('shifaa.f012_normal_review_designation', true)
+  );
+CREATE POLICY f012_normal_review_chosen_roster ON clinical.f012_reviewer_roster_versions
+  FOR SELECT TO shifaa_f012_review_mutation_executor USING (
+    EXISTS (SELECT FROM clinical.f012_reviewer_designations designation
+      WHERE designation.roster_version_id = clinical.f012_reviewer_roster_versions.id)
   );
 
 -- Unlike a failed self-eligibility lookup, an exact original designation plus
@@ -411,7 +513,7 @@ $fn$;
 
 CREATE FUNCTION clinical.f012_normal_review_evidence_v1(p_deployment uuid, p_epoch uuid, p_case uuid)
 RETURNS TABLE (source_status text, eligible_from timestamptz, eligible_until timestamptz)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $fn$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $fn$
 DECLARE
   capture record;
   proof record;
@@ -431,7 +533,7 @@ BEGIN
   JOIN clinical.f012_evidence_snapshots snapshot ON (snapshot.id, snapshot.patient_id, snapshot.prescription_revision_id) =
     (safety.evidence_snapshot_id, request.patient_id, root.current_revision_id)
   WHERE clinical.f012_normal_review_scope_v1()
-    AND request.id = p_case AND request.pathway = 'normal'
+    AND request.id = p_case AND p_case = platform.context_case_id() AND request.pathway = 'normal'
     AND issue.evidence_digest = request.evidence_digest
     AND (issue.issue_status, issue.category, issue.mechanism_context) = ('open', 'contraindicated', 'N')
     AND (safety.mechanism_context, safety.mechanism_approval_ref) = ('N', issue.mechanism_approval_ref)
@@ -751,7 +853,7 @@ BEGIN
 END;
 $fn$;
 
-GRANT CREATE ON SCHEMA clinical TO shifaa_f012_review_executor, shifaa_f012_fence_executor;
+GRANT CREATE ON SCHEMA clinical TO shifaa_f012_review_mutation_executor, shifaa_f012_fence_executor;
 DO $migration$
 DECLARE
   routine regprocedure;
@@ -768,7 +870,7 @@ BEGIN
   ]::regprocedure[]
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated, service_role, shifaa_worker, shifaa_api', routine);
-    EXECUTE pg_catalog.format('ALTER FUNCTION %s OWNER TO shifaa_f012_review_executor', routine);
+    EXECUTE pg_catalog.format('ALTER FUNCTION %s OWNER TO shifaa_f012_review_mutation_executor', routine);
   END LOOP;
 END;
 $migration$;
@@ -778,13 +880,13 @@ REVOKE ALL ON FUNCTION clinical.f012_normal_review_roster_v1(
 ALTER FUNCTION clinical.f012_normal_review_roster_v1(
   uuid,uuid,uuid,uuid,uuid,uuid,timestamptz,uuid,integer,integer,uuid,uuid,timestamptz
 ) OWNER TO shifaa_f012_fence_executor;
-REVOKE CREATE ON SCHEMA clinical FROM shifaa_f012_review_executor, shifaa_f012_fence_executor;
+REVOKE CREATE ON SCHEMA clinical FROM shifaa_f012_review_mutation_executor, shifaa_f012_fence_executor;
 GRANT EXECUTE ON FUNCTION platform.context_case_id(), platform.context_role(),
   platform.context_action(), platform.context_aal(), platform.context_purposes() TO shifaa_f012_fence_executor;
 GRANT EXECUTE ON FUNCTION clinical.f012_normal_review_scope_v1() TO shifaa_f012_fence_executor;
 GRANT EXECUTE ON FUNCTION clinical.f012_normal_review_roster_v1(
   uuid,uuid,uuid,uuid,uuid,uuid,timestamptz,uuid,integer,integer,uuid,uuid,timestamptz
-) TO shifaa_f012_review_executor;
+) TO shifaa_f012_review_mutation_executor;
 GRANT EXECUTE ON FUNCTION
   clinical.f012_resolve_review_assignment_scope_v1(uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,uuid,uuid),
   clinical.f012_lock_review_assignment_v1(uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,uuid,uuid),
