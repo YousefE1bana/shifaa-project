@@ -181,7 +181,7 @@ END;
 $fn$;
 
 -- Reassert the same aggregate, retain the origin, and check NAC-1 after waits.
--- The saved capture binding is an input to the caller's separate source recheck.
+-- Recheck the captured producer facts before returning the minimum current cutoff.
 CREATE FUNCTION clinical.f012_read_review_issue_basis_v1(
   p_deployment uuid, p_epoch uuid, p_instance uuid, p_subject uuid, p_session uuid, p_person uuid,
   p_jwt_exp bigint, p_totp bigint, p_action text, p_facility uuid, p_issue uuid
@@ -189,7 +189,7 @@ CREATE FUNCTION clinical.f012_read_review_issue_basis_v1(
   "prescriptionId" uuid, "prescriptionVersion" integer, "prescriptionRevisionId" uuid,
   "prescriptionExpiresAt" text, category text, "mechanismContext" text,
   "evidenceId" uuid, "evidenceRevision" text, "sourceSetRevision" text, "sourceSetDigest" text,
-  "sourceStatus" text)
+  "sourceStatus" text, "reviewExpiresAt" text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
   SET shifaa.f012_review_issue = '' SET shifaa.f012_review_issue_mode = ''
   SET shifaa.f012_prescribing_encounter = '' AS $fn$
@@ -270,6 +270,7 @@ BEGIN
     WHEN currentness.status = 'valid' THEN 'current'
     ELSE 'unavailable'
   END;
+  "reviewExpiresAt" := LEAST("prescriptionExpiresAt"::timestamptz, currentness.eligible_until)::text;
   RETURN NEXT;
 END;
 $fn$;

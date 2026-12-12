@@ -89,6 +89,9 @@ BEGIN
   PERFORM pg_catalog.set_config('shifaa.f012_review_issue_mode', 'mutation', true);
 
   action_at := pg_catalog.clock_timestamp();
+  IF action_at >= basis."reviewExpiresAt"::timestamptz THEN
+    RAISE EXCEPTION 'Review evidence changed' USING ERRCODE = '40001';
+  END IF;
   INSERT INTO clinical.warning_acknowledgements(
     id, issue_id, evidence_digest, actor_user_id, actor_person_id, structured_reason,
     justification_contract_id, justification_key_ref, justification_nonce, justification_ciphertext, justification_auth_tag,

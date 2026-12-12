@@ -75,6 +75,7 @@ CREATE POLICY f012_review_commit_exact_scope ON clinical.f012_review_commit_obli
   USING (clinical.f012_review_commit_scope_v1(receipt_record_id, effect_xid, actor_person_id, case_id, action))
   WITH CHECK (clinical.f012_review_commit_scope_v1(receipt_record_id, effect_xid, actor_person_id, case_id, action));
 
+GRANT SELECT (response_body) ON platform.idempotency_records TO shifaa_f012_prescribing_executor;
 CREATE POLICY f012_review_commit_exact_receipt ON platform.idempotency_records
   FOR SELECT TO shifaa_f012_prescribing_executor USING (
     session_user = 'shifaa_api' AND resource_type = 'f012-canonical-receipt'
@@ -194,6 +195,14 @@ BEGIN
     JOIN platform.idempotency_records receipt ON receipt.id = effect.receipt_record_id
     WHERE effect.receipt_record_id = NEW.receipt_record_id AND effect.outbox_event_id IS NOT NULL
       AND receipt.state = 'completed' AND receipt.resource_id = effect.target_id
+      AND pg_catalog.jsonb_typeof(receipt.response_body) = 'object'
+      AND (receipt.response_body - ARRAY['version','contractId','keyRef','nonce','ciphertext','authTag']) = '{}'::jsonb
+      AND receipt.response_body->'version' = pg_catalog.to_jsonb(effect.target_version)
+      AND receipt.response_body->>'contractId' = 'F012_PAYLOAD_AES_256_GCM_V1'
+      AND pg_catalog.length(pg_catalog.btrim(receipt.response_body->>'keyRef')) BETWEEN 1 AND 200
+      AND receipt.response_body->>'nonce' ~ '^[a-zA-Z0-9_-]{16}$'
+      AND receipt.response_body->>'ciphertext' ~ '^[a-zA-Z0-9_-]+$'
+      AND receipt.response_body->>'authTag' ~ '^[a-zA-Z0-9_-]{22}$'
       AND receipt.response_status = CASE effect.action
         WHEN 'acknowledgeWarning' THEN 201 WHEN 'requestContraindicatedOverride' THEN 201 ELSE 200 END
   ) THEN

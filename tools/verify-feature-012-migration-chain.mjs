@@ -79,7 +79,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001218_f012_review_issue_authority.sql`,
-    '92bf04f058979e78b187f66704545c808f730db612d53772454b55b3b87cd6e6',
+    'c62e7a966079978555a82361133de0031b7be9ba0563ea3ce7a340d9370de10d',
   ],
   [
     `${directory}/20261112001219_f012_review_decision_readback.sql`,
@@ -87,11 +87,11 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001221_f012_review_commit_effects.sql`,
-    '1b7f66e3a355a152962d2de592af88646d5a548eeb06925e752dac146d0231ee',
+    '24126ec32403c1854ea23a96944459cc3c6981823ed051fa5f1f47961b32f95a',
   ],
   [
     `${directory}/20261112001222_f012_review_warning_effect.sql`,
-    'd37829a108e7f66521c1446a26041ab357b6185b6fbfc36d0603ae4d84ead50f',
+    'a8795db6a1c6992f7eafa98d4b31bdb4a4db8f2167cdd4cad67ca62e85e50233',
   ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);

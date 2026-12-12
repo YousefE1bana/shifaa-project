@@ -26,6 +26,7 @@ type ReviewIssueBasis = ReviewIssueScope &
     evidenceRevision: string;
     sourceSetRevision: string;
     sourceSetDigest: string;
+    reviewExpiresAt: string;
     sourceStatus: 'current' | 'stale' | 'unavailable';
   }>;
 

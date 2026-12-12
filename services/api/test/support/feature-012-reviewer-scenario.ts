@@ -6,6 +6,17 @@ import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifa
 import postgres, { type TransactionSql } from 'postgres';
 // @ts-expect-error The offline roster provisioner is an untyped JavaScript module.
 import * as rosterProvisioner from '../../../../tools/provision-feature-012-roster.mjs';
+import {
+  appendReviewOutbox,
+  applyReviewWarning,
+  assertReviewAudit,
+} from '../../src/adapters/postgres/feature-012-review-effects.js';
+import { createPostgresFeature012Coordinator } from '../../src/adapters/postgres/feature-012-receipts.js';
+import { PostgresIdempotencyStore } from '../../src/adapters/postgres/idempotency-store.js';
+import { PostgresIdentityContinuityService } from '../../src/adapters/postgres/identity-continuity-service.js';
+import { PostgresIdentityRepository } from '../../src/adapters/postgres/identity-repository.js';
+import { createLocalFeature012PayloadProtection } from '../../src/modules/feature-012/protection.js';
+import type { ReviewEffect } from '../../src/modules/feature-012/reviews.js';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
   readReviewIssueBasis,
@@ -63,7 +74,8 @@ type Native = Awaited<ReturnType<typeof verifyNativeAuthorityContext>>;
 async function runInstalledReviewerCurrentness() {
   assert.equal(required('F012_T034_INSTALLED'), '1');
   assert.equal(process.cwd(), '/tmp/f012-core-api');
-  const [system, instanceId] = process.argv.slice(2);
+  const [system, instanceId, mechanismContext = 'N'] = process.argv.slice(2);
+  assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
   const [prescriberAuth, reviewerAuth, foreignAuth] = JSON.parse(
@@ -102,7 +114,7 @@ async function runInstalledReviewerCurrentness() {
   const allergy = sources[0]!;
   const content = sources[1]!;
   const scenario = randomUUID();
-  const mechanism = verifyApprovedScenario('N');
+  const mechanism = verifyApprovedScenario(mechanismContext);
   const roster = randomUUID();
   const designation = randomUUID();
   const issueId = randomUUID();
@@ -251,7 +263,7 @@ async function runInstalledReviewerCurrentness() {
     assert.equal(
       created.statusCode,
       201,
-      'The existing unsigned path must persist the approved N capture',
+      'The existing unsigned path must persist the approved mechanism capture',
     );
     const { prescription, safetyResult } = created.json();
     assert.equal(safetyResult.mechanismOutcome, 'mechanism_complete');
@@ -280,7 +292,7 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.ok(stored);
     assert.equal(stored.technical_level, 'T2');
-    assert.equal(stored.mechanism_context, 'N');
+    assert.equal(stored.mechanism_context, mechanismContext);
     const retained = [...declarations.values()].map((d) => ({
       source: d.source,
       generation: BigInt(d.generation),
@@ -305,6 +317,222 @@ async function runInstalledReviewerCurrentness() {
       stored.check_digest,
       digest([stored.revision, evidenceRevision, 'mechanism_complete']),
     );
+    async function admitCapturedFacts() {
+      await fixtureWriter(async (tx) => {
+        for (const d of captured.declarations) {
+          await tx`INSERT INTO f012_s4_fixture.captured VALUES (
+            ${stored!.id}::uuid, ${d.deploymentId}::uuid, ${d.admissionEpoch}::uuid, decode(${captured.sourceSetDigest},'hex'),
+            ${captured.sourceSetRevision}, ${d.source.producer}, ${d.source.scope}, ${d.contractVersion},
+            ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
+        }
+      });
+    }
+
+    if (mechanismContext !== 'N') {
+      cases.push('approved-warning-producer-persisted-exact-capture');
+      await fixtureWriter(async (tx) => {
+        await tx`INSERT INTO clinical.detected_issues
+          (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
+           source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+          VALUES (${issueId}::uuid, ${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
+            ${safetyResult.checkRef}::uuid, 'warning', 'open', ${captured.sourceSetRevision},
+            decode(${evidenceRevision},'hex'), ${mechanismContext}, ${mechanism.approvalRef})`;
+      });
+
+      const native = await verifyNativeAuthorityContext(
+        auth,
+        prescriberAuth.token,
+        {
+          deploymentId,
+          admissionEpoch,
+          instanceId,
+          personId: prescriber,
+          facilityId,
+          caseId: issueId,
+          action: 'acknowledgeWarning',
+          purpose: 'care',
+        },
+        'workforce_sensitive',
+      );
+      const protection = createLocalFeature012PayloadProtection(
+        'synthetic-review-warning',
+        randomBytes(32),
+      );
+      const repository = new PostgresIdentityRepository(url);
+      const coordinator = createPostgresFeature012Coordinator({
+        repository,
+        continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+        idempotency: new PostgresIdempotencyStore(repository, randomBytes(32)),
+        protection,
+        role: 'CLN',
+      });
+      type Fault = 'audit' | 'outbox' | 'receipt';
+      const action = 'acknowledgeWarning';
+      const route = '/v1/detected-issues/{issueId}/acknowledgements';
+      const counts = async () => {
+        const [row] = await owner<
+          { acknowledgement: number; audit: number; outbox: number; receipt: number }[]
+        >`
+          SELECT (SELECT count(*)::int FROM clinical.warning_acknowledgements WHERE issue_id = ${issueId}::uuid) AS acknowledgement,
+            (SELECT count(*)::int FROM audit.events WHERE action_code = 'prescription.warning.acknowledged') AS audit,
+            (SELECT count(*)::int FROM platform.outbox_events WHERE event_type = 'clinical.prescription_review.changed.v1') AS outbox,
+            (SELECT count(*)::int FROM platform.idempotency_records WHERE route_template = ${route}) AS receipt
+        `;
+        return row;
+      };
+      const attempt = (fault?: Fault) => {
+        const ref = randomUUID();
+        const requestId = randomUUID();
+        const fields = {
+          evidenceRevision,
+          structuredReason: 'synthetic',
+          justification: 'synthetic warning acknowledgement',
+        };
+        const body =
+          mechanismContext === 'W-M'
+            ? { ...fields, context: 'W-M' as const, monitoringPlan: 'synthetic monitoring' }
+            : { ...fields, context: 'W-NA' as const };
+        const effect: Extract<ReviewEffect, { action: 'acknowledgeWarning' }> = {
+          action,
+          ref,
+          resourceVersion: 1,
+          evidenceRevision,
+          body,
+          issue: {
+            issueId,
+            patientId,
+            prescriptionId: prescription.prescriptionRef,
+            facilityId,
+            category: 'warning',
+            context: mechanismContext,
+            evidence: { status: 'current', revision: evidenceRevision },
+            history: { kind: 'first_request' },
+          },
+          acknowledgementDigest: digest([
+            issueId,
+            prescriber,
+            prescriberAuth.subject,
+            body.context,
+            body.evidenceRevision,
+            body.structuredReason,
+            body.justification,
+            'monitoringPlan' in body ? body.monitoringPlan : null,
+          ]),
+        };
+        return coordinator.execute({
+          context: native,
+          request: { method: 'POST', route, resourceId: issueId, key: randomUUID(), action, body },
+          sources,
+          async retainF011() {},
+          async retainAggregates(tx) {
+            await retainReviewIssueAggregate(tx, native);
+          },
+          async retainAuthority() {},
+          async retainProjection() {},
+          async capture(_tx, generations) {
+            return captured.declarations.map((declaration) => {
+              const retained = generations.find(
+                ({ source }) =>
+                  source.producer === declaration.source.producer &&
+                  source.scope === declaration.source.scope,
+              );
+              assert.equal(retained?.generation, BigInt(declaration.generation));
+              return {
+                source: declaration.source,
+                complete: true,
+                memberCount: declaration.members.length,
+              };
+            });
+          },
+          async requireCurrent(tx, phase) {
+            assert.notEqual(phase, 'replay');
+            const basis = await readReviewIssueBasis(tx, native);
+            if (basis?.sourceStatus !== 'current')
+              throw new Error('Current producer facts required');
+            assert.equal(basis.evidenceRevision, evidenceRevision);
+            if (phase === 'receipt' && fault === 'receipt')
+              throw new Error('Synthetic receipt fault');
+          },
+          async authorizeReplay() {
+            throw new Error('Original warning replay is outside this fixture');
+          },
+          async apply(tx) {
+            const applied = await applyReviewWarning(tx, native, protection, requestId, effect);
+            return {
+              targetId: ref,
+              targetVersion: 1,
+              status: 201,
+              requestId,
+              language: 'en-EG',
+              body: encodeFeature012Canonical({
+                acknowledgementRef: ref,
+                acknowledgedAt: applied.actionAt,
+              }),
+              evidenceDigest: evidenceRevision,
+              assignmentId: null,
+              rosterRevision: null,
+            };
+          },
+          async appendAudit(tx) {
+            await assertReviewAudit(tx, native, effect);
+            if (fault === 'audit') throw new Error('Synthetic audit fault');
+          },
+          async appendOutbox(tx) {
+            if (fault !== 'outbox') await appendReviewOutbox(tx, native, effect);
+          },
+        });
+      };
+      try {
+        const empty = { acknowledgement: 0, audit: 0, outbox: 0, receipt: 0 };
+        await assert.rejects(attempt(), /Current producer facts required/);
+        assert.deepEqual(await counts(), empty);
+        cases.push('warning-missing-source-proof-no-effect');
+        await admitCapturedFacts();
+        // The Core API role cannot insert this event outside the effect guard.
+        await assert.rejects(
+          api`INSERT INTO platform.outbox_events(aggregate_type, aggregate_id,
+          aggregate_version, event_type, payload) VALUES ('clinical.warning_acknowledgements',
+          ${randomUUID()}::uuid, 1, 'clinical.prescription_review.changed.v1', '{}'::jsonb)`,
+          { code: '42501' },
+        );
+        assert.deepEqual(await counts(), empty);
+        cases.push('warning-outbox-denies-direct-non-owner-insert');
+
+        for (const fault of ['audit', 'outbox', 'receipt'] as const) {
+          const expected =
+            fault === 'outbox'
+              ? (error: { code?: string }) => error.code === '23514'
+              : new RegExp('Synthetic ' + fault + ' fault');
+          await assert.rejects(attempt(fault), expected);
+          assert.deepEqual(await counts(), empty);
+          cases.push('warning-' + fault + '-failure-rolls-back-all-effects');
+        }
+
+        const result = await attempt();
+        assert.equal(result.status, 201);
+        assert.deepEqual(await counts(), { acknowledgement: 1, audit: 1, outbox: 1, receipt: 1 });
+        const [bound] = await owner<{ intact: boolean }[]>`
+          SELECT acknowledgement.actor_person_id = ${prescriber}::uuid
+            AND acknowledgement.actor_user_id = ${prescriberAuth.subject}::uuid
+            AND acknowledgement.evidence_digest = decode(${evidenceRevision}, 'hex')
+            AND acknowledgement.mechanism_context = ${mechanismContext}
+            AND (acknowledgement.monitoring_ciphertext IS NOT NULL) = ${mechanismContext === 'W-M'}
+            AND outbox.payload = '{}'::jsonb AND outbox.aggregate_id = acknowledgement.id
+            AND receipt.resource_id = acknowledgement.id AND receipt.state = 'completed'
+            AND receipt.response_body->>'contractId' = 'F012_PAYLOAD_AES_256_GCM_V1' AS intact
+          FROM clinical.warning_acknowledgements acknowledgement
+          JOIN clinical.f012_review_commit_obligations effect ON effect.target_id = acknowledgement.id
+          JOIN platform.outbox_events outbox ON outbox.id = effect.outbox_event_id
+          JOIN platform.idempotency_records receipt ON receipt.id = effect.receipt_record_id
+          WHERE acknowledgement.id = ${result.targetId}::uuid
+        `;
+        assert.equal(bound?.intact, true);
+        cases.push('warning-native-effect-commits-exact-audit-outbox-and-protected-receipt');
+      } finally {
+        await repository.close();
+      }
+      return cases;
+    }
     cases.push('approved-n-native-prescriber-capture-persisted-and-digests-reconciled');
 
     // Case topology is fixture setup. The unsigned path above owns actual
@@ -458,14 +686,7 @@ async function runInstalledReviewerCurrentness() {
     await assert.rejects(readIssue(warningAction), { code: '42501' });
     cases.push('normal-contraindication-cannot-be-used-as-a-warning');
     await check('current-holder-before-source-admission-is-unavailable', 'unavailable');
-    await fixtureWriter(async (tx) => {
-      for (const d of captured.declarations) {
-        await tx`INSERT INTO f012_s4_fixture.captured VALUES (
-          ${stored.id}::uuid, ${d.deploymentId}::uuid, ${d.admissionEpoch}::uuid, decode(${captured.sourceSetDigest},'hex'),
-          ${captured.sourceSetRevision}, ${d.source.producer}, ${d.source.scope}, ${d.contractVersion},
-          ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
-      }
-    });
+    await admitCapturedFacts();
     const issueBasis = await readIssue(issueNative);
     assert.equal(issueBasis?.sourceStatus, 'current');
     assert.equal(issueBasis.prescriptionRevisionId, stored.revision);

@@ -6235,7 +6235,7 @@ async function runPrescribingRoutes(
   `,
   );
   if (reviewerCurrentness) {
-    runReviewerCurrentness(db, probe, fixtures, result);
+    runReviewerCurrentness(db, probe, fixtures, result, reviewerCurrentness);
     return;
   }
   const entry = gateway
@@ -6461,7 +6461,7 @@ async function runPrescribingRoutes(
   });
 }
 
-function runReviewerCurrentness(db, probe, fixtures, result) {
+function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
   const installed = observedSql(db, bytes);
@@ -6504,6 +6504,7 @@ function runReviewerCurrentness(db, probe, fixtures, result) {
     '/tmp/f012-core-api/' + entry,
     db.system,
     instance,
+    mechanismContext,
   ];
   const output = exec(probe, command).toString().trim().split(/\r?\n/).at(-1);
   result.reviewerCurrentness = JSON.parse(output);
@@ -6514,8 +6515,8 @@ function runReviewerCurrentness(db, probe, fixtures, result) {
   );
   assert.equal(
     result.reviewerCurrentness.cases.length,
-    31,
-    'Every installed T034 currentness observation',
+    mechanismContext === 'N' ? 31 : 7,
+    'Every installed reviewer or warning-effect observation',
   );
   assert.equal(
     new Set(result.reviewerCurrentness.cases).size,
@@ -6566,7 +6567,9 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
   const reviewSuccessors = additivePaths.filter((path) =>
-    /_f012_review_(?:issue_authority|decision_readback|commit_effects|warning_effect)\.sql$/.test(path),
+    /_f012_review_(?:issue_authority|decision_readback|commit_effects|warning_effect)\.sql$/.test(
+      path,
+    ),
   );
   const unsigned = (path) =>
     /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
@@ -6848,7 +6851,11 @@ async function admit() {
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
   const prescribingDraftCases = onlyArgument === '--prescribing-draft-cases';
-  const reviewerCurrentness = onlyArgument === '--reviewer-currentness';
+  const reviewerCurrentness = new Map([
+    ['--reviewer-currentness', 'N'],
+    ['--review-warning-monitoring', 'W-M'],
+    ['--review-warning-no-monitoring', 'W-NA'],
+  ]).get(onlyArgument);
   const clinicNative = onlyArgument === '--clinic-native-auth';
   const prescribingRoutes =
     clinicNative ||
@@ -7214,7 +7221,12 @@ async function admit() {
   if (prescribingRoutes) receipt.status = 'PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE';
   if (prescribingDraftCases) receipt.status = 'PASS_T027_INSTALLED_T022_DRAFT_CASES';
   if (reviewerAuthorityNative) receipt.status = 'PASS_T034_NATIVE_AUTHORITY_DENIALS';
-  if (reviewerCurrentness) receipt.status = 'PASS_T034_INSTALLED_REVIEWER_CURRENTNESS';
+  if (reviewerCurrentness) {
+    receipt.status =
+      reviewerCurrentness === 'N'
+        ? 'PASS_T034_INSTALLED_REVIEWER_CURRENTNESS'
+        : 'PASS_T035_INSTALLED_WARNING_EFFECTS';
+  }
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
