@@ -231,13 +231,15 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 
 ## Phase 4 — US2 / J-02: warning and normal independent review
 
+[T031–T033 protected integration and engineering acceptance](evidence/implementation/t031-t033-integration.md). T036 retains execution of all 26 authored installed cases.
+
 **Independent outcome:** Independent pharmacist discovery → own claim → minimized detail → decision → separate current prescriber sign; warning acknowledgements cannot clear contraindications. Signing includes P2/P3 without patient release.
 
-- [ ] T031 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-SEC-001, NFR-SEC-005] Author W-M/W-NA/N required-field, normal review/state/CAS/R1/R2, P1 lease and person-level independence tests before implementation — `packages/core/src/feature-012/review-policy.test.ts`, `services/api/test/feature-012-normal-review.integration.test.ts`
+- [x] T031 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-SEC-001, NFR-SEC-005] Author W-M/W-NA/N required-field, normal review/state/CAS/R1/R2, P1 lease and person-level independence tests before implementation — `packages/core/src/feature-012/review-policy.test.ts`, `services/api/test/feature-012-normal-review.integration.test.ts`
   - Depends on: `T003, T005, T021, T030`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t031.json` — W requires structured reason/justification, monitoring required W-M only; N rationale/alternatives/monitoring/expiry/current independent pharmacist. Assignment end=min(claim+5m,request expiry,designation expiry,earlier invalidity); request<=creation+30m; equality expired, replay/heartbeat never renews. Reject self-review via second account, fabricated assignment, mixed selectors, valid-holder takeover, stale evidence and terminal late decisions; AC-04, AC-05, AC-06, AC-08, AC-10.
 
-- [ ] T032 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-DATA-001, NFR-DATA-002] Add immutable acknowledgements/requests/lanes/assignments/decisions and P1 expiry/CAS/uniqueness schema/functions with forced RLS — `supabase/migrations/20261112001205_f012_review.sql`, `infra/db/tests/feature-012-review-schema.sql`
+- [x] T032 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-DATA-001, NFR-DATA-002] Add immutable acknowledgements/requests/lanes/assignments/decisions and P1 expiry/CAS/uniqueness schema/functions with forced RLS — `supabase/migrations/20261112001205_f012_review.sql`, `infra/db/tests/feature-012-review-schema.sql`
   - Depends on: `T015, T023, T031`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t032.json` — Verbatim model constraints below and accepted P1 hold: five-minute nonrenewable assignment/request<=30m, exact equality expired, initial assignment revision 1, no terminal reopen or historical rewrite; two claim sessions yield one holder; AC-04, AC-05, AC-08, AC-10, AC-12.
 
@@ -253,7 +255,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 
   > `clinical.override_review_decisions` / F012 | `request_id, lane_id, assignment_id, actor_user_id, actor_person_id, decision, evidence_digest, reliance_digest, request_version_at_decision, assignment_version_at_decision, designation_version, roster_revision, protected_comment, signature_evidence_id` | decision approve/reject only; unique lane decision for its exact request/evidence. Signature evidence immutable, binds exact decision/digest/current actor; synthetic signature evidence is not actual professional signing. No late decision on terminal request.
 
-- [ ] T033 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-PORT-001] Implement pure warning acknowledgement, normal override and assignment transition policies with evidence-bound invalidation, own release and current invalid-holder-only takeover — `packages/core/src/feature-012/review-policy.ts`, `packages/core/src/feature-012/index.ts`
+- [x] T033 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-PORT-001] Implement pure warning acknowledgement, normal override and assignment transition policies with evidence-bound invalidation, own release and current invalid-holder-only takeover — `packages/core/src/feature-012/review-policy.ts`, `packages/core/src/feature-012/index.ts`
   - Depends on: `T031, T032`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t033.json` — Current request CAS separate from immutable evidence/reliance; opposite lane changes cannot erase approval; release/revocation invalidates future reliance, not stored signatures/history; rejection/expiry requires corrected evidence and fresh linked request; AC-02, AC-04, AC-05, AC-08, AC-10.
 
