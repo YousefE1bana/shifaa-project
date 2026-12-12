@@ -1495,7 +1495,7 @@ async function runInstalledReviewerCurrentness() {
       body: {
         ...decisionState.policy.binding,
         lane: 'pharmacist',
-        decision: 'reject',
+        decision: 'approve',
         comment: 'synthetic review decision',
         simulationConfirmation: true,
         signatureDigest: digest(['synthetic assertion']),
@@ -1511,8 +1511,8 @@ async function runInstalledReviewerCurrentness() {
         designationVersion: 1,
         rosterRevision: 2,
       }),
-      laneState: 'rejected',
-      requestState: 'rejected',
+      laneState: 'approved',
+      requestState: 'live',
     };
     const decisionIdempotencyKey = randomBytes(32);
     const decisionRequest = {
@@ -1537,6 +1537,41 @@ async function runInstalledReviewerCurrentness() {
         await repository.close();
       }
     }
+    const decisionEffects = async () => {
+      const [state] = await owner`
+        SELECT request.version, request.state, lane.assignment_version, lane.decision_state,
+          lane.decision_id IS NULL AS pending,
+          (SELECT count(*)::int FROM clinical.override_review_decisions) AS decisions,
+          (SELECT count(*)::int FROM audit.signature_evidence) AS signatures,
+          (SELECT count(*)::int FROM audit.events) AS audit,
+          (SELECT count(*)::int FROM platform.outbox_events) AS outbox,
+          (SELECT count(*)::int FROM platform.idempotency_records) AS receipts,
+          (SELECT count(*)::int FROM clinical.f012_review_commit_obligations) AS obligations
+        FROM clinical.override_requests request
+        JOIN clinical.override_review_lanes lane ON lane.request_id = request.id
+        WHERE request.id = ${request}::uuid AND lane.lane = 'pharmacist'
+      `;
+      return state;
+    };
+    const beforeFault = await decisionEffects();
+    assert.ok(beforeFault && beforeFault['pending']);
+    await owner`
+      CREATE TRIGGER f012_fixture_fail_decision_receipt
+        BEFORE UPDATE ON platform.idempotency_records FOR EACH ROW
+        WHEN (NEW.state = 'completed' AND NEW.route_template = '/v1/override-requests/{overrideId}/decisions')
+        EXECUTE FUNCTION f012_s4_fixture.fail_decision_receipt()
+    `;
+    try {
+      await assert.rejects(
+        decideThroughService(decisionEffect.body),
+        /Synthetic decision receipt fault/,
+      );
+    } finally {
+      await owner`DROP TRIGGER f012_fixture_fail_decision_receipt ON platform.idempotency_records`;
+    }
+    assert.deepEqual(await decisionEffects(), beforeFault);
+    cases.push('normal-approve-receipt-fault-rolls-back-all-decision-effects');
+
     const decisionReceipt = await decideThroughService(decisionEffect.body);
     assert.equal(decisionReceipt.status, 200);
     committedDecisionId = decisionReceipt.targetId;
@@ -1549,13 +1584,15 @@ async function runInstalledReviewerCurrentness() {
     );
     cases.push('normal-decision-service-replays-original-and-rejects-changed-body');
     const [decisionStored] = await owner<{ intact: boolean }[]>`
-      SELECT decision.decision = 'reject' AND decision.roster_revision = 3
+      SELECT decision.decision = 'approve' AND decision.roster_revision = 3
+        AND lane.decision_state = 'approved' AND lane.decision_id = decision.id
         AND assigned.roster_revision = 2 AND assigned.designation_id = ${designation}::uuid
         AND decision.reliance_digest = signature.artifact_digest
         AND decision.reliance_digest = decode(${decisionEffect.relianceDigest}, 'hex')
         AND signature.signer_role = 'pharmacist' AND signature.audit_event_id = obligation.audit_event_id
         AND outbox.payload = '{}'::jsonb AND receipt.resource_id = decision.id AND receipt.state = 'completed' AS intact
       FROM clinical.override_review_decisions decision
+      JOIN clinical.override_review_lanes lane ON lane.id = decision.lane_id
       JOIN clinical.override_review_assignments assigned ON assigned.id = decision.assignment_id
       JOIN audit.signature_evidence signature ON signature.id = decision.signature_evidence_id
       JOIN clinical.f012_review_commit_obligations obligation ON obligation.target_id = decision.id
@@ -1564,7 +1601,7 @@ async function runInstalledReviewerCurrentness() {
       WHERE decision.id = ${committedDecisionId}::uuid
     `;
     assert.equal(decisionStored?.intact, true);
-    cases.push('normal-actual-decision-commits-synthetic-signature-and-immutable-claim-binding');
+    cases.push('normal-approve-commits-synthetic-signature-and-immutable-claim-binding');
     const terminal = {
       ...expected,
       requestVersion: decisionVersion,
@@ -1587,7 +1624,7 @@ async function runInstalledReviewerCurrentness() {
       await retainSourceWriter(tx, subject);
       return readNormalReviewCase(tx, claimNative);
     });
-    assert.ok(releaseCase && releaseCase.policy.requestState === 'rejected');
+    assert.ok(releaseCase && releaseCase.policy.requestState === 'live');
     let releaseGuardObserved = false;
     await assert.rejects(
       runReviewerEffect(
@@ -1604,7 +1641,8 @@ async function runInstalledReviewerCurrentness() {
         async (tx) => {
           const released = await readNormalReviewCase(tx, claimNative);
           assert.equal(released?.policy.holder.status, 'unassigned');
-          assert.equal(released?.policy.decisionState, 'rejected');
+          assert.equal(released?.policy.decisionState, 'approved');
+          assert.equal(released?.policy.requestState, 'invalidated');
           assert.equal(released?.policy.binding.assignmentVersion, releaseVersion);
           releaseGuardObserved = true;
           throw new Error('Synthetic release receipt fault');
@@ -1678,17 +1716,21 @@ async function runInstalledReviewerCurrentness() {
     await assert.rejects(decideThroughService(decisionEffect.body), { code: 'permission-denied' });
     cases.push('normal-decision-service-replay-denied-after-current-evidence-loss');
     const prescriberToken = prescriberAuth.token;
-    async function captureCorrectedIssue(priorVersion: number) {
+    async function captureCorrectedIssue(priorVersion: number, checkOnly = false) {
       const rootId = prescription.prescriptionRef;
       const [cutoff] = await owner<{ expiry: string }[]>`
-        SELECT (clock_timestamp() + interval '14 minutes' + ${priorVersion} * interval '1 second')::text AS expiry
+        SELECT CASE WHEN ${checkOnly} THEN expires_at
+          ELSE clock_timestamp() + interval '14 minutes' + ${priorVersion} * interval '1 second'
+        END::text AS expiry FROM clinical.prescriptions WHERE id = ${rootId}::uuid
       `;
       assert.ok(cutoff);
       const input = { ...revision, expiresAt: new Date(cutoff.expiry).toISOString() };
       const response = await app!.inject({
-        method: 'PATCH',
-        url: '/v1/prescriptions/' + rootId,
-        payload: { ...input, mechanismScenarioRef: scenario },
+        method: checkOnly ? 'POST' : 'PATCH',
+        url: '/v1/prescriptions/' + rootId + (checkOnly ? '/safety-checks' : ''),
+        payload: checkOnly
+          ? { mechanismScenarioRef: scenario }
+          : { ...input, mechanismScenarioRef: scenario },
         headers: {
           authorization: 'Bearer ' + prescriberToken,
           'x-purpose': 'care',
@@ -1703,7 +1745,8 @@ async function runInstalledReviewerCurrentness() {
           (routeFailure ?? 'no route error') +
           ')',
       );
-      const { safetyResult: safety } = response.json();
+      const safety = checkOnly ? response.json() : response.json().safetyResult;
+      assert.equal(safety.prescriptionVersion, checkOnly ? priorVersion : priorVersion + 1);
       assert.equal(safety.mechanismOutcome, 'mechanism_complete');
       const [row] = await owner<
         {
@@ -1754,7 +1797,12 @@ async function runInstalledReviewerCurrentness() {
             ${safety.checkRef}::uuid, 'contraindicated', 'open', ${row.sourceRevision},
             decode(${current.clinicalEvidenceDigest},'hex'), 'N', ${mechanism.approvalRef})`;
       });
-      return { issueId: nextIssue, evidenceRevision: current.clinicalEvidenceDigest };
+      return {
+        issueId: nextIssue,
+        evidenceRevision: current.clinicalEvidenceDigest,
+        revisionId: row.revision,
+        snapshotId: row.snapshot,
+      };
     }
 
     const successorRepository = new PostgresIdentityRepository(url);
@@ -1806,16 +1854,83 @@ async function runInstalledReviewerCurrentness() {
       const superseded = await requestSuccessor(firstCorrection, request, 60);
       assert.equal(superseded.status, 201);
       const newerIssue = await captureCorrectedIssue(2);
-      const previous = await requestSuccessor(newerIssue, superseded.targetId, 3);
+      const currentRequest = await requestSuccessor(newerIssue, superseded.targetId, 60);
       const [invalidated] = await owner<{ exact: boolean }[]>`
         SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at
           AND successor.predecessor_request_id = old.id AND successor.evidence_digest <> old.evidence_digest AS exact
         FROM clinical.override_requests old JOIN clinical.override_requests successor ON successor.predecessor_request_id = old.id
-        WHERE old.id = ${superseded.targetId}::uuid AND successor.id = ${previous.targetId}::uuid
+        WHERE old.id = ${superseded.targetId}::uuid AND successor.id = ${currentRequest.targetId}::uuid
       `;
       assert.equal(invalidated?.exact, true);
       cases.push('normal-corrected-revision-invalidates-live-predecessor-atomically');
+      assert.equal(currentRequest.status, 201);
+      const checkWithCurrentFacts = await captureCorrectedIssue(3, true);
+      assert.equal(checkWithCurrentFacts.revisionId === newerIssue.revisionId, true);
+      await assert.rejects(
+        requestSuccessor(
+          {
+            ...checkWithCurrentFacts,
+            evidenceRevision: digest(['caller-supplied different evidence']),
+          },
+          currentRequest.targetId,
+          60,
+        ),
+      );
+      const [priorCheck] = await owner<{ requestData: string; laneData: string; live: boolean }[]>`
+        SELECT (to_jsonb(old) - ARRAY['version','state','updated_at'])::text AS "requestData",
+          to_jsonb(lane)::text AS "laneData", old.state = 'live' AND clock_timestamp() < old.expires_at AS live
+        FROM clinical.override_requests old JOIN clinical.override_review_lanes lane ON lane.request_id = old.id
+        WHERE old.id = ${currentRequest.targetId}::uuid
+      `;
+      assert.ok(priorCheck?.live);
+      await changeHead(digest(['material source change after same-revision check']));
+      const checkedIssue = await captureCorrectedIssue(3, true);
+      assert.equal(checkedIssue.revisionId === newerIssue.revisionId, true);
+      assert.equal(checkedIssue.snapshotId !== newerIssue.snapshotId, true);
+      assert.equal(checkedIssue.evidenceRevision !== newerIssue.evidenceRevision, true);
+      const setPriorContract = (contract: string) =>
+        fixtureWriter(
+          (tx) => tx`
+        UPDATE f012_s4_fixture.captured SET contract = ${contract}
+        WHERE snapshot = ${newerIssue.snapshotId}::uuid AND producer = ${allergy.producer}
+      `,
+        );
+      await setPriorContract('wrong');
+      try {
+        await assert.rejects(requestSuccessor(checkedIssue, currentRequest.targetId, 60));
+        const [unproven] = await owner<{ unchanged: boolean }[]>`
+          SELECT old.state = 'live' AND old.version = 1 AND clock_timestamp() < old.expires_at
+            AND NOT EXISTS (SELECT FROM clinical.override_requests next WHERE next.predecessor_request_id = old.id) AS unchanged
+          FROM clinical.override_requests old WHERE old.id = ${currentRequest.targetId}::uuid
+        `;
+        assert.equal(unproven?.unchanged, true);
+      } finally {
+        await setPriorContract('1');
+      }
+      cases.push('normal-same-revision-different-digest-and-unproven-predecessor-deny');
+      const previous = await requestSuccessor(checkedIssue, currentRequest.targetId, 3);
       assert.equal(previous.status, 201);
+      const [sameRevision] = await owner<{ atomic: boolean }[]>`
+        SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at
+          AND (to_jsonb(old) - ARRAY['version','state','updated_at'])::text = ${priorCheck.requestData}
+          AND to_jsonb(old_lane)::text = ${priorCheck.laneData}
+          AND prior_issue.prescription_revision_id = next_issue.prescription_revision_id
+          AND next.evidence_digest <> old.evidence_digest AND next_lane.decision_state = 'pending'
+          AND next_lane.lane = 'pharmacist' AND outbox.payload = '{}'::jsonb AND receipt.state = 'completed' AS atomic
+        FROM clinical.override_requests old
+        JOIN clinical.override_review_lanes old_lane ON old_lane.request_id = old.id
+        JOIN clinical.detected_issues prior_issue ON prior_issue.id = old.issue_id
+        JOIN clinical.override_requests next ON next.predecessor_request_id = old.id
+        JOIN clinical.detected_issues next_issue ON next_issue.id = next.issue_id
+        JOIN clinical.override_review_lanes next_lane ON next_lane.request_id = next.id
+        JOIN clinical.f012_review_commit_obligations effect ON effect.target_id = next.id
+        JOIN audit.events event ON event.id = effect.audit_event_id
+        JOIN platform.outbox_events outbox ON outbox.id = effect.outbox_event_id
+        JOIN platform.idempotency_records receipt ON receipt.id = effect.receipt_record_id
+        WHERE (old.id, next.id) = (${currentRequest.targetId}::uuid, ${previous.targetId}::uuid)
+      `;
+      assert.equal(sameRevision?.atomic, true);
+      cases.push('normal-current-check-invalidates-stale-live-predecessor-on-same-revision');
       const secondCorrection = await captureCorrectedIssue(3);
       assert.equal(firstCorrection.evidenceRevision !== secondCorrection.evidenceRevision, true);
       const [wait] = await owner<{ until: number }[]>`
