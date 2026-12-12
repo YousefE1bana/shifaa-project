@@ -73,6 +73,10 @@ const additions = new Map([
     `${directory}/20261112001216_f012_prescribing_routes.sql`,
     'b6f521369821d46c4e2ce7a17109dd42a4aefbedd876f85646808f87379b2cf6',
   ],
+  [
+    `${directory}/20261112001217_f012_reviewer_authorization.sql`,
+    '09a92891131d839d33dfe582f06972acabea1736a978f6b5f66e24ee4557232d',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';

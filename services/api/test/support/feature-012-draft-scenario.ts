@@ -41,7 +41,7 @@ const sourceNames: Record<string, PrescribingSource['producer']> = {
   content: 'f011_content_status',
 };
 
-function verifyApprovedScenario() {
+export function verifyApprovedScenario<Control extends 'W-M' | 'N'>(context: Control) {
   const path = 'evidence/implementation/t003-candidate/';
   const manifestDigest = sha(artifact(path + 'manifest.json'));
   const vectors = artifact(path + 'vectors.json');
@@ -51,13 +51,18 @@ function verifyApprovedScenario() {
     sha(readFileSync(new URL('../../../../packages/test-kit/src/feature-012.ts', import.meta.url))),
     '52dd389af1c6baa827baf341a22a455194c4aec44e8ae56adc08c6a4923e5a3d',
   );
-  const control = JSON.parse(vectors.toString()).controls['W-M'];
+  const control = JSON.parse(vectors.toString()).controls[context];
+  assert.equal(control.origin, 'trusted-synthetic-fixture');
+  assert.equal(control.caseId, 'SYNTHETIC_CASE_0001');
+  assert.equal(control.evidence.caseId, control.caseId);
+  assert.equal(control.context, context);
+  assert.equal(control.evidence.context, context);
   assert.equal(control.evidence.allergyHistory, 'declared-synthetic-zero');
   assert.equal(control.evidence.medicationHistory, 'declared-synthetic-zero');
   assert.equal(control.evidence.completeness, 'T2');
   assert.equal(control.evidence.state, 'current');
   return {
-    context: 'W-M' as const,
+    context,
     approvalRef: 't003-reusable-nonclinical-acceptance-2026-11-22',
     manifestDigest,
     current: true,
@@ -137,7 +142,7 @@ export async function bindAdmittedDraftScenario(): Promise<DraftScenario> {
       },
     ]),
   );
-  const mechanism = verifyApprovedScenario();
+  const mechanism = verifyApprovedScenario('W-M');
   const fixtureEvidence = (ref: string | undefined): PrescribingEvidenceReader<TransactionSql> => ({
     async read(tx, subject, source) {
       if (unavailable) return { kind: 'unavailable' };

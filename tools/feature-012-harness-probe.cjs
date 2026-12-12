@@ -26,7 +26,7 @@ async function auth(path, options, timeoutMs = 2500) {
   });
 }
 
-async function fixtures(clinical = false) {
+async function fixtures(clinical = false, includeNativeTiming = false) {
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     const response = await auth('/health').catch(() => null);
@@ -79,7 +79,23 @@ async function fixtures(clinical = false) {
   }
   writeFileSync(fixturePath, JSON.stringify(persons), { flag: 'wx', mode: 0o600 });
   console.log(
-    JSON.stringify(persons.map(({ subject, session, person }) => ({ subject, session, person }))),
+    JSON.stringify(
+      persons.map(({ subject, session, person, token }) => {
+        if (!includeNativeTiming) return { subject, session, person };
+        const claims = nativeClaims(token);
+        return {
+          subject,
+          session,
+          person,
+          jwtExpiresAt: claims.exp,
+          totpAt: Math.max(
+            ...claims.amr
+              .filter(({ method }) => method === 'totp')
+              .map(({ timestamp }) => timestamp),
+          ),
+        };
+      }),
+    ),
   );
 }
 
@@ -373,6 +389,8 @@ async function main() {
     } else {
       await mutateNative(operation, persons[Number(fixtureIndex)]);
     }
+  } else if (phase === 'reviewer-authority-fixtures') {
+    await fixtures(true, true);
   } else if (phase === 'fixtures' || phase === 'clinical-fixtures') {
     await fixtures(phase === 'clinical-fixtures');
   } else if (process.argv[2] === 'probe') {
