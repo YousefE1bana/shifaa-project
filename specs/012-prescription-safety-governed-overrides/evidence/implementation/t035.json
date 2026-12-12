@@ -2,14 +2,19 @@
   "schemaVersion": 1,
   "task": "T035",
   "issue": 546,
-  "status": "IMPLEMENTATION_AND_VERIFICATION_IN_PROGRESS",
+  "status": "CURRENTNESS_VERIFIED_PENDING_INDEPENDENT_REVIEW_AND_INTEGRATION",
   "scope": "Synthetic warning acknowledgement and normal pharmacist review service",
   "integratedBase": "11a3abe30f44ccc2e2984d2088f08461950ef818",
   "verifiedRuntime": [
     {
       "source": "d10a872cee07d704d4f0a788b3b9398473fa9433",
       "mode": "reviewer-authority-native",
-      "passed": { "schema": 53, "nonOwner": 23, "terminalReadback": 7, "nativeAuthority": 15 },
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23,
+        "terminalReadback": 7,
+        "nativeAuthority": 15
+      },
       "receiptSha256": "2d7e346c08c0611a24dd1fe94a2793358ff170a2ee9a27c45a40d1b6f84b0805",
       "retainedResourcesMatched": true
     },
@@ -47,16 +52,22 @@
       "passed": 45,
       "receiptSha256": "b32710ac9cfab340955d3eb91dace9d5976df18ffe9939210369a4920f240466",
       "retainedResourcesMatched": true
+    },
+    {
+      "mode": "reviewer-currentness",
+      "passed": 46,
+      "source": "d91436053ad4950430e7e3765d4c298be98801e2",
+      "receiptSha256": "9b0b833bc68a99fd17b74f2406e243ccf60b3c83ff9f8b891a46e88b54155a51",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "680f5567faae3eed53c0901771764f86935be98a",
+      "passed": 49,
+      "retainedResourcesMatched": true,
+      "mode": "reviewer-currentness",
+      "receiptSha256": "3633cf8734da2202c6a24dd00531b309e79931d027bc480ee89673b1e433db89"
     }
   ],
-  "failedRun": {
-    "source": "c81a926fb33ef49d75e8d05f37e6a3d0b258e3f4",
-    "mode": "review-schema-upgrade",
-    "exit": 2,
-    "reason": "An edit changed a migration while this run was still reading its source. The migration inventory rejected the changed source bytes. The upgrade run passed from a fixed source revision.",
-    "receiptSha256": "6933dadb06a1bd6dd0768211c67901db42574d8b5967cd00358ad9eda7ca43ac",
-    "retainedResourcesMatched": true
-  },
   "assignedDetailApproval": {
     "record": "decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md",
     "recordSha256": "bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5",
@@ -65,11 +76,56 @@
     "binding": "The wire reference identifies the exact existing synthetic approval. Historical references, bytes and authority are preserved."
   },
   "limits": [
-    "Nonempty captured histories without lawful per-member coding, status and issue necessity remain unavailable.",
-    "Fresh normal request lineage currently requires a persisted terminal predecessor. A clock-expired predecessor still stored as live fails closed.",
-    "Successful invalid-holder takeover and a committed terminal own-release need installed evidence for acceptance.",
     "The runtime proofs use disposable native authentication and PostgreSQL with admitted synthetic source facts. The default producer remains fail-closed.",
-    "Each result applies to its recorded source revision. Integration and independent review are pending.",
+    "Nonempty captured histories without lawful per-member coding, status and issue necessity remain unavailable.",
+    "The new clock-expiry path is limited to an exact predecessor of the same prescription. A cross-prescription predecessor must already have a persisted terminal state.",
+    "Each result applies to its recorded source revision. Final candidate evidence, independent review and integration are pending.",
     "Public route execution belongs to T036. The clinical assessment remains not_fully_checked and #658 remains open. Clinical and production readiness remain NOT_APPROVED."
+  ],
+  "failedRuns": [
+    {
+      "source": "c81a926fb33ef49d75e8d05f37e6a3d0b258e3f4",
+      "mode": "review-schema-upgrade",
+      "exit": 2,
+      "reason": "An edit changed a migration while this run was still reading its source. The migration inventory rejected the changed source bytes. The upgrade run passed from a fixed source revision.",
+      "receiptSha256": "6933dadb06a1bd6dd0768211c67901db42574d8b5967cd00358ad9eda7ca43ac",
+      "retainedResourcesMatched": true
+    },
+    {
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "receiptSha256": "c28dbce2f7b2106f2bc4ea603bccd8406ddf7d42401cfe4cb035b596b2489a15",
+      "source": "148970c0eff869ebf68897cfedd758688c941d02",
+      "reason": "Docker inventory inspection reported a missing container before disposable resource admission. The retry reached the application scenarios."
+    },
+    {
+      "source": "148970c0eff869ebf68897cfedd758688c941d02",
+      "receiptSha256": "fd84b3f0ed126c72667275e5db2f4b91d47a649f0e31c5125814de40dce15f51",
+      "retainedResourcesMatched": true,
+      "reason": "The read negative incorrectly expected no item-column privilege on the existing care API. The revised assertion verifies forced RLS and zero reviewer rows.",
+      "mode": "reviewer-currentness",
+      "exit": 2
+    },
+    {
+      "source": "e4ee8b29539caa2e1d74746d7f84af2d21ae6345",
+      "receiptSha256": "ccd7ac768615702ed150848ea7748495214d18b4c1d52de263c860dbfc947984",
+      "retainedResourcesMatched": true,
+      "reason": "The new correction scenario reached the prescriber update route, which returned 503 before reaching predecessor recovery.",
+      "mode": "reviewer-currentness",
+      "exit": 2
+    },
+    {
+      "reason": "The disposable source fixture admitted original create operations only. The exact authorized correction had no producer facts. The subsequent run admitted that fixture-specific correction and passed.",
+      "receiptSha256": "015c3577e18f2cdca4279724726af01bef1f7bb54f96618d87598d698a6eb480",
+      "source": "d9ce0d38f2997341aee06cfb89927ed827c71e31",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "retainedResourcesMatched": true
+    }
+  ],
+  "implementationCommit": "680f5567faae3eed53c0901771764f86935be98a",
+  "verificationNotes": [
+    "The 49-scenario run includes actual service request creation and replay, assigned detail, independent takeover after a real roster revocation, committed own release, terminal-release rollback, decision and exact terminal readback, and same-prescription clock-expired predecessor recovery.",
+    "The prior read-only delegated review at 148970c0 reported no confirmed defect in its bounded scope. It did not run tests or approve the final candidate."
   ]
 }
