@@ -267,12 +267,13 @@ async function runInstalledReviewerCurrentness() {
       feature012FixtureEvidence: (ref) =>
         ref === scenario ? reader : { read: async () => ({ kind: 'unavailable' }) },
     }));
-    app.addHook('onError', async (_request, _reply, error) => {
-      const location = error.stack?.split('
-').find((line) => /services\/api\/src\//.test(line));
+    app.addHook('onError', async (_request: unknown, _reply: unknown, error: Error) => {
+      const location = error.stack?.split('\n').find((line) => /services\/api\/src\//.test(line));
       const source = location?.match(/services\/api\/src\/([\w/-]+\.ts):([0-9]+)/);
-      const code = 'code' in error && typeof error.code === 'string' && /^[a-z0-9-]+$/i.test(error.code)
-        ? error.code : error.name;
+      const code =
+        'code' in error && typeof error.code === 'string' && /^[a-z0-9-]+$/i.test(error.code)
+          ? error.code
+          : error.name;
       routeFailure = source ? code + ' ' + source[1] + ':' + source[2] : code;
     });
     const created = await app.inject({
@@ -1668,7 +1669,9 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(
         response.statusCode,
         200,
-        'The correction must produce a current immutable prescription capture (' + (routeFailure ?? 'no route error') + ')',
+        'The correction must produce a current immutable prescription capture (' +
+          (routeFailure ?? 'no route error') +
+          ')',
       );
       const { safetyResult: safety } = response.json();
       assert.equal(safety.mechanismOutcome, 'mechanism_complete');
