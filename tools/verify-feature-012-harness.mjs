@@ -6565,14 +6565,23 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
     path.endsWith('_f012_reviewer_authorization.sql'),
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
+  const reviewSuccessors = additivePaths.filter((path) =>
+    /_f012_review_(?:issue_authority|decision_readback)\.sql$/.test(path),
+  );
   const unsigned = (path) =>
     /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
   const paths =
     upgrade && review
       ? [
-          ...additivePaths.filter((path) => path !== reviewMigration && path !== reviewerAuthority),
+          ...additivePaths.filter(
+            (path) =>
+              path !== reviewMigration &&
+              path !== reviewerAuthority &&
+              !reviewSuccessors.includes(path),
+          ),
           reviewMigration,
           reviewerAuthority,
+          ...reviewSuccessors,
         ]
       : upgrade
         ? [
@@ -6581,12 +6590,14 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
                 path !== migration &&
                 path !== reviewMigration &&
                 path !== reviewerAuthority &&
+                !reviewSuccessors.includes(path) &&
                 !unsigned(path),
             ),
             migration,
             ...additivePaths.filter(unsigned),
             reviewMigration,
             reviewerAuthority,
+            ...reviewSuccessors,
           ]
         : additivePaths;
   const proof = review ? 'reviewSchema' : 'prescribingSchema';
@@ -6676,11 +6687,15 @@ async function runReviewerAuthorityNative(db, auth, probe, fixtures) {
   const cases = [...observed.stdout.matchAll(/^T034_NATIVE\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm)].map(
     ([, name, result]) => ({ name, result }),
   );
+  const terminalReadback = [
+    ...observed.stdout.matchAll(/^T035_TERMINAL\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm),
+  ].map(([, name, result]) => ({ name, result }));
   receipt.reviewerAuthorityNative = {
     path,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     ...observed,
     cases,
+    terminalReadback,
   };
   assert.equal(observed.exit, 0, observed.stderr);
   assert.ok(observed.stdout.split(/\r?\n/).includes('T034_NATIVE_COMPLETE'));
@@ -6688,6 +6703,12 @@ async function runReviewerAuthorityNative(db, auth, probe, fixtures) {
   assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
   assert.deepEqual(
     cases.filter(({ result }) => result !== 'pass'),
+    [],
+  );
+  assert.equal(terminalReadback.length, 5, 'Expected every T035 terminal readback observation');
+  assert.equal(new Set(terminalReadback.map(({ name }) => name)).size, terminalReadback.length);
+  assert.deepEqual(
+    terminalReadback.filter(({ result }) => result !== 'pass'),
     [],
   );
 }
