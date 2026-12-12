@@ -137,7 +137,7 @@ async function runInstalledReviewerCurrentness() {
   const issueId = randomUUID();
   const request = randomUUID();
   const lane = randomUUID();
-  const assignment = randomUUID();
+  let assignment: string = randomUUID();
   const cases: string[] = [];
   let app: Awaited<ReturnType<typeof buildApp>>['app'] | undefined;
 
@@ -986,9 +986,22 @@ async function runInstalledReviewerCurrentness() {
       reviewCase: claimRead,
       body: { action: 'claim', lane: 'pharmacist', ...claimBinding },
     };
-    const claimReceipt = await runReviewerEffect(claimNative, claimEffect, '"1"');
-    assert.equal(claimReceipt.targetId === assignment, true);
-    cases.push('normal-actual-claim-commits-scoped-assignment-and-protected-receipt');
+    const outcomes = await Promise.allSettled([
+      runReviewerEffect(claimNative, claimEffect, '"1"'),
+      runReviewerEffect(claimNative, { ...claimEffect, ref: randomUUID() }, '"1"'),
+    ]);
+    const committed = outcomes.filter((outcome) => outcome.status === 'fulfilled');
+    assert.equal(committed.length, 1, 'Independent claims must linearize to one committed receipt');
+    assert.equal(outcomes.filter((outcome) => outcome.status === 'rejected').length, 1);
+    assignment = committed[0]!.value.targetId;
+    const [claimCounts] = await owner<{ held: number; effects: number }[]>`
+      SELECT (SELECT count(*)::int FROM clinical.override_review_assignments
+        WHERE lane_id = ${lane}::uuid AND released_at IS NULL AND invalidated_at IS NULL) AS held,
+        (SELECT count(*)::int FROM clinical.f012_review_commit_obligations
+          WHERE case_id = ${request}::uuid AND action = 'transitionOverrideReviewAssignment') AS effects
+    `;
+    assert.deepEqual(claimCounts, { held: 1, effects: 1 });
+    cases.push('normal-independent-claim-sessions-commit-one-holder-and-one-effect');
     assert.deepEqual((await discover('eligible')).data, []);
     const own = await discover('own');
     assert.equal(own.data.length, 1);
@@ -1221,6 +1234,31 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.ok(currentDesignation);
     assert.notEqual(currentDesignation.id, designation);
+    const takeoverNative = await makeNative(foreignAuth.token, foreign, {
+      action: 'transitionOverrideReviewAssignment',
+    });
+    const takeoverCase = await api.begin(async (tx) => {
+      await configureNative(tx, takeoverNative, 'PHA');
+      await retainSourceWriter(tx, subject);
+      return readNormalReviewCase(tx, takeoverNative);
+    });
+    assert.ok(takeoverCase?.policy.holder.status === 'held');
+    await assert.rejects(
+      runReviewerEffect(
+        takeoverNative,
+        {
+          ...claimEffect,
+          ref: randomUUID(),
+          reviewCase: takeoverCase,
+          resourceVersion: 3,
+          assignmentVersion: 3,
+          body: { ...takeoverCase.policy.binding, action: 'takeover_invalid', lane: 'pharmacist' },
+        },
+        '"2"',
+      ),
+      { code: 'access-denied' },
+    );
+    cases.push('normal-takeover-cannot-displace-current-other-holder');
     await check('unrelated-roster-import-preserves-assigned-detail', 'valid');
     await check(
       'unrelated-roster-import-current-roster-cas-authorizes-decision-guard',

@@ -12,6 +12,9 @@ on:
       - 'infra/db/tests/feature-012-prescribing-schema.sql'
       - 'infra/db/tests/feature-012-review-schema.sql'
       - 'supabase/migrations/20261112001217_f012_reviewer_authorization.sql'
+      - 'supabase/migrations/*_f012_review_*.sql'
+      - 'services/api/src/adapters/postgres/feature-012-review-*.ts'
+      - 'services/api/src/modules/feature-012/reviews.ts'
       - 'infra/db/tests/feature-012-reviewer-*.sql'
       - 'services/api/src/adapters/postgres/feature-012-review.ts'
       - 'services/api/src/modules/feature-012/reviewer-authorization*.ts'
@@ -164,14 +167,18 @@ jobs:
           NODE
             test "$result" -eq 0 || exit "$result"
           done
-      - name: Verify S4 reviewer authority and captured-evidence currentness when affected
+      - name: Verify S4 authority and affected review effects
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- supabase/migrations/20261112001217_f012_reviewer_authorization.sql 'infra/db/tests/feature-012-reviewer-*.sql' services/api/src/adapters/postgres/feature-012-review.ts 'services/api/src/modules/feature-012/reviewer-authorization*.ts' services/api/test/support/feature-012-reviewer-scenario.ts services/api/test/support/feature-012-draft-scenario.ts; then
+          if git diff --quiet "$BASE_SHA" HEAD -- supabase/migrations/20261112001217_f012_reviewer_authorization.sql 'supabase/migrations/*_f012_review_*.sql' 'services/api/src/adapters/postgres/feature-012-review-*.ts' services/api/src/modules/feature-012/reviews.ts 'infra/db/tests/feature-012-reviewer-*.sql' services/api/src/adapters/postgres/feature-012-review.ts 'services/api/src/modules/feature-012/reviewer-authorization*.ts' services/api/test/support/feature-012-reviewer-scenario.ts services/api/test/support/feature-012-draft-scenario.ts; then
             exit 0
           fi
-          for mode in reviewer-authority-native reviewer-currentness; do
+          modes=(reviewer-authority-native reviewer-currentness)
+          if ! git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_review_*.sql' 'services/api/src/adapters/postgres/feature-012-review-*.ts' services/api/src/modules/feature-012/reviews.ts; then
+            modes+=(review-warning-monitoring review-warning-no-monitoring)
+          fi
+          for mode in "${modes[@]}"; do
             set +e
             node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
             result=$?
