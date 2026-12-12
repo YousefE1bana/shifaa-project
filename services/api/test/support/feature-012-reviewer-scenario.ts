@@ -1940,13 +1940,14 @@ async function runInstalledReviewerCurrentness() {
       cases.push('normal-same-revision-different-digest-and-unproven-predecessor-deny');
       const previous = await requestSuccessor(checkedIssue, currentRequest.targetId, 3);
       assert.equal(previous.status, 201);
-      const [sameRevision] = await owner<{ atomic: boolean }[]>`
-        SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at
-          AND (to_jsonb(old) - ARRAY['version','state','updated_at'])::text = ${priorCheck.requestData}
-          AND to_jsonb(old_lane)::text = ${priorCheck.laneData}
-          AND prior_issue.prescription_revision_id = next_issue.prescription_revision_id
-          AND next.evidence_digest <> old.evidence_digest AND next_lane.decision_state = 'pending'
-          AND next_lane.lane = 'pharmacist' AND outbox.payload = '{}'::jsonb AND receipt.state = 'completed' AS atomic
+      const [sameRevision] = await owner`
+        SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at AS invalidated,
+          (to_jsonb(old) - ARRAY['version','state','updated_at']) = ${priorCheck.requestData}::jsonb AS "requestPreserved",
+          to_jsonb(old_lane) = ${priorCheck.laneData}::jsonb AS "lanePreserved",
+          prior_issue.prescription_revision_id = next_issue.prescription_revision_id
+            AND next.evidence_digest <> old.evidence_digest AS "sameRevision",
+          next_lane.decision_state = 'pending' AND next_lane.lane = 'pharmacist' AS "pendingLane",
+          outbox.payload = '{}'::jsonb AND receipt.state = 'completed' AS "committedEffects"
         FROM clinical.override_requests old
         JOIN clinical.override_review_lanes old_lane ON old_lane.request_id = old.id
         JOIN clinical.detected_issues prior_issue ON prior_issue.id = old.issue_id
@@ -1959,7 +1960,14 @@ async function runInstalledReviewerCurrentness() {
         JOIN platform.idempotency_records receipt ON receipt.id = effect.receipt_record_id
         WHERE (old.id, next.id) = (${currentRequest.targetId}::uuid, ${previous.targetId}::uuid)
       `;
-      assert.equal(sameRevision?.atomic, true);
+      assert.deepEqual(sameRevision, {
+        invalidated: true,
+        requestPreserved: true,
+        lanePreserved: true,
+        sameRevision: true,
+        pendingLane: true,
+        committedEffects: true,
+      });
       cases.push('normal-current-check-invalidates-stale-live-predecessor-on-same-revision');
       const secondCorrection = await captureCorrectedIssue(3);
       assert.equal(firstCorrection.evidenceRevision !== secondCorrection.evidenceRevision, true);
