@@ -915,10 +915,11 @@ async function runInstalledReviewerCurrentness() {
     const firstCase = await readCase(firstHolderNative);
     assert.ok(firstCase && firstCase.policy.holder.status === 'unassigned');
     assert.deepEqual(firstCase.policy.binding, claimBinding);
+    const firstAssignmentId = randomUUID();
     const priorAssignmentId = randomUUID();
     const firstEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
       action: 'transitionOverrideReviewAssignment',
-      ref: priorAssignmentId,
+      ref: firstAssignmentId,
       resourceVersion: 2,
       assignmentVersion: 2,
       evidenceRevision,
@@ -926,8 +927,44 @@ async function runInstalledReviewerCurrentness() {
       body: { action: 'claim', lane: 'pharmacist', ...claimBinding },
     };
     const firstReceipt = await runReviewerEffect(firstHolderNative, firstEffect, '"1"');
-    assert.equal(firstReceipt.targetId === priorAssignmentId, true);
+    assert.equal(firstReceipt.targetId === firstAssignmentId, true);
     cases.push('normal-initial-claim-commits-own-assignment-with-native-authority');
+    const heldByFirst = await readCase(firstHolderNative);
+    assert.ok(heldByFirst && heldByFirst.policy.holder.status === 'held');
+    const released = await runReviewerEffect(
+      firstHolderNative,
+      {
+        ...firstEffect,
+        reviewCase: heldByFirst,
+        resourceVersion: 3,
+        assignmentVersion: 3,
+        body: { ...heldByFirst.policy.binding, action: 'release_own', lane: 'pharmacist' },
+      },
+      '"2"',
+    );
+    assert.equal(released.targetId === firstAssignmentId, true);
+    const afterRelease = await readCase(firstHolderNative);
+    assert.ok(afterRelease && afterRelease.policy.holder.status === 'unassigned');
+    const [releasedHistory] = await owner<{ released: boolean }[]>`
+      SELECT EXISTS (SELECT FROM clinical.override_review_assignments previous
+        WHERE previous.id = ${firstAssignmentId}::uuid AND previous.released_at IS NOT NULL
+          AND previous.invalidated_at IS NULL AND previous.designation_id = ${priorDesignation}::uuid) AS released
+    `;
+    assert.equal(releasedHistory?.released, true);
+    cases.push('normal-release-commits-exact-own-binding-and-preserves-assignment-history');
+    const priorReceipt = await runReviewerEffect(
+      firstHolderNative,
+      {
+        ...firstEffect,
+        reviewCase: afterRelease,
+        ref: priorAssignmentId,
+        resourceVersion: 4,
+        assignmentVersion: 4,
+        body: { ...afterRelease.policy.binding, action: 'claim', lane: 'pharmacist' },
+      },
+      '"3"',
+    );
+    assert.equal(priorReceipt.targetId === priorAssignmentId, true);
     const admitted = { deploymentId, admissionEpoch };
     const rosterConfig = {
       ...admitted,
@@ -970,7 +1007,7 @@ async function runInstalledReviewerCurrentness() {
     assert.equal(revoked.revision, 2);
     const claimRead = await readCase(claimNative);
     assert.ok(claimRead && claimRead.policy.holder.status === 'invalid');
-    const heldVersion = 3;
+    const heldVersion = 5;
     const decisionVersion = heldVersion + 1;
     const releaseVersion = decisionVersion + 1;
     const claimEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
@@ -983,8 +1020,8 @@ async function runInstalledReviewerCurrentness() {
       body: { action: 'takeover_invalid', lane: 'pharmacist', ...claimRead.policy.binding },
     };
     const outcomes = await Promise.allSettled([
-      runReviewerEffect(claimNative, claimEffect, '"2"'),
-      runReviewerEffect(claimNative, { ...claimEffect, ref: randomUUID() }, '"2"'),
+      runReviewerEffect(claimNative, claimEffect, '"4"'),
+      runReviewerEffect(claimNative, { ...claimEffect, ref: randomUUID() }, '"4"'),
     ]);
     const committed = outcomes.filter((outcome) => outcome.status === 'fulfilled');
     assert.equal(
@@ -1004,7 +1041,7 @@ async function runInstalledReviewerCurrentness() {
             AND old.roster_revision = 2 AND old.invalidity_reason = 'designation_revoked'
             AND old.invalidated_at < old.expires_at AND old.released_at IS NULL) AS invalidated
     `;
-    assert.deepEqual(claimCounts, { held: 1, effects: 2, invalidated: true });
+    assert.deepEqual(claimCounts, { held: 1, effects: 4, invalidated: true });
     cases.push('normal-two-takeovers-after-verified-revocation-commit-one-new-holder');
     assert.deepEqual((await discover('eligible')).data, []);
     const own = await discover('own');
@@ -1013,6 +1050,24 @@ async function runInstalledReviewerCurrentness() {
     assert.equal(own.data[0]?.state, 'held_own');
     assert.equal('syntheticPatientRef' in own.data[0]!, false);
     cases.push('r1-own-discovery-shows-only-current-held-minimized-case');
+    const [reviewBoundaries] = await owner<{ blocked: boolean }[]>`
+      SELECT EXISTS (
+        SELECT FROM pg_catalog.pg_roles WHERE rolname = 'shifaa_api'
+          AND NOT (rolsuper OR rolbypassrls)
+      )
+      AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.override_requests', 'rationale_ciphertext', 'SELECT')
+      AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.prescription_items', 'payload_ciphertext', 'SELECT')
+      AND NOT pg_catalog.has_column_privilege('shifaa_api', 'clinical.override_review_decisions', 'comment_ciphertext', 'SELECT')
+      AND NOT pg_catalog.has_column_privilege('shifaa_f012_discovery_executor', 'clinical.override_requests', 'rationale_ciphertext', 'SELECT')
+      AND NOT pg_catalog.has_column_privilege('shifaa_f012_detail_executor', 'clinical.override_review_decisions', 'comment_ciphertext', 'SELECT')
+      AS blocked
+    `;
+    assert.equal(reviewBoundaries?.blocked, true);
+    await assert.rejects(
+      api`SELECT rationale_ciphertext FROM clinical.override_requests WHERE id = ${request}::uuid`,
+      { code: '42501' },
+    );
+    cases.push('r1-non-owner-protected-base-column-reads-denied');
 
     // The currentness regression separately establishes missing-proof denial.
     await fixtureWriter(async (tx) => {
