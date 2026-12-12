@@ -1899,8 +1899,8 @@ async function runInstalledReviewerCurrentness() {
       type Json = Parameters<typeof owner.json>[0];
       const [priorCheck] = await owner<{ requestData: Json; laneData: Json; live: boolean }[]>`
         SELECT (to_jsonb(old) - ARRAY['version','state','updated_at']) AS "requestData",
-          to_jsonb(lane) AS "laneData", old.state = 'live' AND clock_timestamp() < old.expires_at AS live
-        FROM clinical.override_requests old JOIN clinical.override_review_lanes lane ON lane.request_id = old.id
+          to_jsonb(old_lane) AS "laneData", old.state = 'live' AND clock_timestamp() < old.expires_at AS live
+        FROM clinical.override_requests old JOIN clinical.override_review_lanes old_lane ON old_lane.request_id = old.id
         WHERE old.id = ${currentRequest.targetId}::uuid
       `;
       assert.ok(priorCheck?.live);
