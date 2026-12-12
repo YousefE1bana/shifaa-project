@@ -132,6 +132,7 @@ async function runInstalledReviewerCurrentness() {
   const mechanism = verifyApprovedScenario(mechanismContext);
   const roster = randomUUID();
   const designation = randomUUID();
+  const priorDesignation = randomUUID();
   const issueId = randomUUID();
   let request: string;
   let lane: string;
@@ -597,8 +598,7 @@ async function runInstalledReviewerCurrentness() {
     }
     cases.push('approved-n-native-prescriber-capture-persisted-and-digests-reconciled');
 
-    // Case topology is fixture setup. The unsigned path above owns actual
-    // capture. The fixture does not implement T035's request/decision services.
+    // The fixture provisions the roster and binds the saved issue to the actual unsigned capture.
     await owner.begin(async (tx) => {
       const generation = await rosterWriter(tx);
       await tx`INSERT INTO clinical.f012_reviewer_roster_versions
@@ -607,6 +607,10 @@ async function runInstalledReviewerCurrentness() {
       await tx`INSERT INTO clinical.f012_reviewer_designations
         (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
         VALUES (${designation}::uuid, ${roster}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
+          ${facilityId}::uuid, 'pharmacist', 1,
+          date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
+          date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes'),
+          (${priorDesignation}::uuid, ${roster}::uuid, ${foreign}::uuid, ${foreignAuth.subject}::uuid,
           ${facilityId}::uuid, 'pharmacist', 1,
           date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
           date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes')`;
@@ -887,42 +891,121 @@ async function runInstalledReviewerCurrentness() {
       rosterRevision: 2,
       evidenceRevision,
     };
-    const claimRead = await api.begin(async (tx) => {
-      await tx`SELECT set_config('shifaa.person_id',${reviewer},true),set_config('shifaa.principal',${claimNative.subjectId},true),
-        set_config('shifaa.session_id',${claimNative.sessionId},true),set_config('shifaa.actor_role','PHA',true),
-        set_config('shifaa.aal','2',true),set_config('shifaa.purposes','care',true),
-        set_config('shifaa.facility_id',${facilityId},true),set_config('shifaa.case_id',${request},true),
-        set_config('shifaa.action',${claimNative.action},true)`;
-      await retainSourceWriter(tx, subject);
-      return readNormalReviewCase(tx, claimNative);
-    });
-    assert.ok(claimRead, 'Pre-claim case metadata is currently authorized');
-    assert.deepEqual(claimRead.policy.binding, claimBinding);
-    const claimEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
+    const readCase = (context: Native) =>
+      api.begin(async (tx) => {
+        await configureNative(tx, context, 'PHA');
+        await retainSourceWriter(tx, subject);
+        return readNormalReviewCase(tx, context);
+      });
+    const firstHolderNative = await verifyNativeAuthorityContext(
+      auth,
+      foreignAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: foreign,
+        facilityId,
+        caseId: request,
+        action: 'transitionOverrideReviewAssignment',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const firstCase = await readCase(firstHolderNative);
+    assert.ok(firstCase && firstCase.policy.holder.status === 'unassigned');
+    assert.deepEqual(firstCase.policy.binding, claimBinding);
+    const priorAssignmentId = randomUUID();
+    const firstEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
       action: 'transitionOverrideReviewAssignment',
-      ref: assignment,
+      ref: priorAssignmentId,
       resourceVersion: 2,
       assignmentVersion: 2,
       evidenceRevision,
-      reviewCase: claimRead,
+      reviewCase: firstCase,
       body: { action: 'claim', lane: 'pharmacist', ...claimBinding },
     };
+    const firstReceipt = await runReviewerEffect(firstHolderNative, firstEffect, '"1"');
+    assert.equal(firstReceipt.targetId === priorAssignmentId, true);
+    cases.push('normal-initial-claim-commits-own-assignment-with-native-authority');
+    const admitted = { deploymentId, admissionEpoch };
+    const rosterConfig = {
+      ...admitted,
+      mode: 'isolated-synthetic',
+      sourceIdentity: 'synthetic-t034-roster-approval',
+    };
+    const revoke = {
+      kind: 'revoke',
+      revision: 2,
+      designation: {
+        personId: foreign,
+        userId: foreignAuth.subject,
+        facilityId,
+        lane: 'pharmacist',
+        designationVersion: 1,
+      },
+    };
+    const revokeDigest = rosterProvisioner.digestFeature012Roster(rosterConfig, revoke);
+    const revoked = await rosterProvisioner.provisionFeature012Roster(
+      rosterConfig,
+      {
+        approve: async () => ({
+          ...admitted,
+          sourceIdentity: rosterConfig.sourceIdentity,
+          approverPersonId: prescriber,
+          digest: revokeDigest,
+        }),
+      },
+      {
+        actorPersonId: prescriber,
+        pool: owner,
+        authorize: async (kind: string, scope: typeof admitted) => {
+          assert.equal(kind, revoke.kind);
+          assert.deepEqual(scope, admitted);
+        },
+      },
+      revoke,
+      { dryRun: false },
+    );
+    assert.equal(revoked.revision, 2);
+    const claimRead = await readCase(claimNative);
+    assert.ok(claimRead && claimRead.policy.holder.status === 'invalid');
+    const heldVersion = 3;
+    const decisionVersion = heldVersion + 1;
+    const releaseVersion = decisionVersion + 1;
+    const claimEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
+      action: 'transitionOverrideReviewAssignment',
+      ref: assignment,
+      resourceVersion: heldVersion,
+      assignmentVersion: heldVersion,
+      evidenceRevision,
+      reviewCase: claimRead,
+      body: { action: 'takeover_invalid', lane: 'pharmacist', ...claimRead.policy.binding },
+    };
     const outcomes = await Promise.allSettled([
-      runReviewerEffect(claimNative, claimEffect, '"1"'),
-      runReviewerEffect(claimNative, { ...claimEffect, ref: randomUUID() }, '"1"'),
+      runReviewerEffect(claimNative, claimEffect, '"2"'),
+      runReviewerEffect(claimNative, { ...claimEffect, ref: randomUUID() }, '"2"'),
     ]);
     const committed = outcomes.filter((outcome) => outcome.status === 'fulfilled');
-    assert.equal(committed.length, 1, 'Independent claims must linearize to one committed receipt');
+    assert.equal(
+      committed.length,
+      1,
+      'Independent takeovers must linearize to one committed receipt',
+    );
     assert.equal(outcomes.filter((outcome) => outcome.status === 'rejected').length, 1);
     assignment = committed[0]!.value.targetId;
-    const [claimCounts] = await owner<{ held: number; effects: number }[]>`
+    const [claimCounts] = await owner<{ held: number; effects: number; invalidated: boolean }[]>`
       SELECT (SELECT count(*)::int FROM clinical.override_review_assignments
         WHERE lane_id = ${lane}::uuid AND released_at IS NULL AND invalidated_at IS NULL) AS held,
         (SELECT count(*)::int FROM clinical.f012_review_commit_obligations
-          WHERE case_id = ${request}::uuid AND action = 'transitionOverrideReviewAssignment') AS effects
+          WHERE case_id = ${request}::uuid AND action = 'transitionOverrideReviewAssignment') AS effects,
+        EXISTS (SELECT FROM clinical.override_review_assignments old
+          WHERE old.id = ${priorAssignmentId}::uuid AND old.designation_id = ${priorDesignation}::uuid
+            AND old.roster_revision = 2 AND old.invalidity_reason = 'designation_revoked'
+            AND old.invalidated_at < old.expires_at AND old.released_at IS NULL) AS invalidated
     `;
-    assert.deepEqual(claimCounts, { held: 1, effects: 1 });
-    cases.push('normal-independent-claim-sessions-commit-one-holder-and-one-effect');
+    assert.deepEqual(claimCounts, { held: 1, effects: 2, invalidated: true });
+    cases.push('normal-two-takeovers-after-verified-revocation-commit-one-new-holder');
     assert.deepEqual((await discover('eligible')).data, []);
     const own = await discover('own');
     assert.equal(own.data.length, 1);
@@ -939,8 +1022,8 @@ async function runInstalledReviewerCurrentness() {
       overrideId: request,
       lane: 'pharmacist',
       assignmentId: assignment,
-      requestVersion: 2,
-      assignmentVersion: 2,
+      requestVersion: heldVersion,
+      assignmentVersion: heldVersion,
       evidenceRevision,
     };
     const makeNative = (
@@ -1054,8 +1137,8 @@ async function runInstalledReviewerCurrentness() {
     const detailSelector = {
       overrideId: request,
       lane: 'pharmacist',
-      requestVersion: 2,
-      assignmentVersion: 2,
+      requestVersion: heldVersion,
+      assignmentVersion: heldVersion,
       evidenceRevision,
     } as const;
     const staleDetail = { ...detailSelector, requestVersion: 1 };
@@ -1125,13 +1208,10 @@ async function runInstalledReviewerCurrentness() {
     const manifest = {
       kind: 'import',
       revision: 3,
-      designations: [carried, { ...carried, personId: foreign, userId: foreignAuth.subject }],
-    };
-    const admitted = { deploymentId, admissionEpoch };
-    const rosterConfig = {
-      ...admitted,
-      mode: 'isolated-synthetic',
-      sourceIdentity: 'synthetic-t034-roster-approval',
+      designations: [
+        carried,
+        { ...carried, personId: foreign, userId: foreignAuth.subject, designationVersion: 2 },
+      ],
     };
     const approvedDigest = rosterProvisioner.digestFeature012Roster(rosterConfig, manifest);
     const immutableHistory = () => owner`
@@ -1199,11 +1279,11 @@ async function runInstalledReviewerCurrentness() {
           ...claimEffect,
           ref: randomUUID(),
           reviewCase: takeoverCase,
-          resourceVersion: 3,
-          assignmentVersion: 3,
+          resourceVersion: decisionVersion,
+          assignmentVersion: decisionVersion,
           body: { ...takeoverCase.policy.binding, action: 'takeover_invalid', lane: 'pharmacist' },
         },
-        '"2"',
+        JSON.stringify(String(heldVersion)),
       ),
       { code: 'access-denied' },
     );
@@ -1332,8 +1412,8 @@ async function runInstalledReviewerCurrentness() {
       action: 'decideOverride',
       ref: committedDecisionId,
       signatureRef: signatureId,
-      resourceVersion: 3,
-      assignmentVersion: 3,
+      resourceVersion: decisionVersion,
+      assignmentVersion: decisionVersion,
       evidenceRevision,
       reviewCase: decisionState,
       body: {
@@ -1350,7 +1430,7 @@ async function runInstalledReviewerCurrentness() {
         requestPayloadDigest: decisionState.requestPayloadDigest,
         lane: 'pharmacist',
         assignmentId: assignment,
-        assignmentVersion: 2,
+        assignmentVersion: heldVersion,
         designationId: designation,
         designationVersion: 1,
         rosterRevision: 2,
@@ -1358,7 +1438,11 @@ async function runInstalledReviewerCurrentness() {
       laneState: 'rejected',
       requestState: 'rejected',
     };
-    const decisionReceipt = await runReviewerEffect(decisionNative, decisionEffect, '"2"');
+    const decisionReceipt = await runReviewerEffect(
+      decisionNative,
+      decisionEffect,
+      JSON.stringify(String(heldVersion)),
+    );
     assert.equal(decisionReceipt.targetId === committedDecisionId, true);
     const [decisionStored] = await owner<{ intact: boolean }[]>`
       SELECT decision.decision = 'reject' AND decision.roster_revision = 3
@@ -1377,7 +1461,12 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.equal(decisionStored?.intact, true);
     cases.push('normal-actual-decision-commits-synthetic-signature-and-immutable-claim-binding');
-    const terminal = { ...expected, requestVersion: 3, assignmentVersion: 3, rosterRevision: 3 };
+    const terminal = {
+      ...expected,
+      requestVersion: decisionVersion,
+      assignmentVersion: decisionVersion,
+      rosterRevision: 3,
+    };
     await check(
       'exact-terminal-decision-readback-uses-authoritative-capture',
       'valid',
@@ -1403,16 +1492,16 @@ async function runInstalledReviewerCurrentness() {
           ...claimEffect,
           reviewCase: releaseCase,
           ref: assignment,
-          resourceVersion: 4,
-          assignmentVersion: 4,
+          resourceVersion: releaseVersion,
+          assignmentVersion: releaseVersion,
           body: { ...releaseCase.policy.binding, lane: 'pharmacist', action: 'release_own' },
         },
-        '"3"',
+        JSON.stringify(String(decisionVersion)),
         async (tx) => {
           const released = await readNormalReviewCase(tx, claimNative);
           assert.equal(released?.policy.holder.status, 'unassigned');
           assert.equal(released?.policy.decisionState, 'rejected');
-          assert.equal(released?.policy.binding.assignmentVersion, 4);
+          assert.equal(released?.policy.binding.assignmentVersion, releaseVersion);
           releaseGuardObserved = true;
           throw new Error('Synthetic release receipt fault');
         },
