@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "task": "T034",
+  "issue": 545,
+  "decisionDate": "2026-12-12",
+  "baseline": "559915700b53be555bb9d60645c5ca3667cb22ea",
+  "decisionOwner": "Yousef Osama, SHIFAA Product Owner and delegated Engineering/Security authority under OPEN-TEAM-001",
+  "source": {
+    "channel": "Direct Product Owner directive",
+    "title": "SHIFAA — T034 API/Security Purpose Decision",
+    "section": "1. Attributable API/Security decision"
+  },
+  "purpose": "care",
+  "operations": [
+    { "operationId": "getOverrideReviewCases", "branch": "assigned detail" },
+    { "operationId": "decideOverride", "branch": "current assigned reviewer" }
+  ],
+  "comparison": [
+    "../../contracts/openapi.yaml#L1188-L1196",
+    "../../contract-amendment/plan-closure-consolidated-v0.2.0.md#L53-L59",
+    "../../contract-amendment/source-consumption-successor-v0.1.0.md#L75-L85",
+    "../../readiness/post-merge-plan-approval-2026-11-12.md#L58-L74",
+    "../../../../docs/architecture/SHIFAA-Data-RLS.md#L275-L288"
+  ],
+  "compatibility": "The existing purpose carrier can select care without conferring permission. The exact action, isolated synthetic admission, current native authority, and exact case/assignment must be independently established. Ordinary prescribing and treating-care predicates are ineligible to validate as a reviewer.",
+  "scope": "Isolated synthetic F012 engineering and approved S4 validation of already lawfully captured evidence",
+  "excludes": [
+    "Unclaimed discovery or unrelated operations",
+    "General treating-care, patient-history or F011 read access",
+    "Prescriber impersonation or borrowed authority",
+    "Clinical, professional, legal and production approval"
+  ],
+  "clinicalAssessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistIssue": { "number": 658, "status": "OPEN" }
+}

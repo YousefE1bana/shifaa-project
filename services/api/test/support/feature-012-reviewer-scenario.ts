@@ -1,0 +1,581 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifaa/core/feature-012';
+import postgres, { type TransactionSql } from 'postgres';
+import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
+import {
+  retainSourceCapture,
+  retainSourceWriter,
+} from '../../src/adapters/postgres/feature-012-source-fence.js';
+import { SupabaseAuthIssuer } from '../../src/adapters/supabase-auth.js';
+import { buildApp } from '../../src/app.js';
+import { loadConfig } from '../../src/config.js';
+import {
+  capturePrescribingEvidence,
+  prescribingSources,
+  type PrescribingEvidenceReader,
+  type PrescribingProducerRead,
+} from '../../src/modules/feature-012/evidence.js';
+import { verifyNativeAuthorityContext } from '../../src/modules/feature-012/native-authority.js';
+import type {
+  AssignedReview,
+  CapturedSetValidation,
+} from '../../src/modules/feature-012/reviewer-authorization.js';
+import { verifyApprovedScenario } from './feature-012-draft-scenario.js';
+
+function required(name: string) {
+  const value = process.env[name];
+  assert.ok(value, 'Missing admitted T034 test configuration');
+  return value;
+}
+
+const artifact = (path: string) =>
+  readFileSync(
+    new URL(
+      '../../../../specs/012-prescription-safety-governed-overrides/' + path,
+      import.meta.url,
+    ),
+  );
+const digest = (value: Feature012CanonicalValue) =>
+  createHash('sha256').update(encodeFeature012Canonical(value)).digest('hex');
+
+type Declaration = Extract<PrescribingProducerRead, { kind: 'authoritative' }>['declaration'];
+type Fixture = { token: string; subject: string };
+type Head = {
+  head: string;
+  eligibility: string;
+  updated: string;
+  eligible: boolean;
+  member: string | null;
+  role: string;
+};
+type Native = Awaited<ReturnType<typeof verifyNativeAuthorityContext>>;
+
+async function runInstalledReviewerCurrentness() {
+  assert.equal(required('F012_T034_INSTALLED'), '1');
+  assert.equal(process.cwd(), '/tmp/f012-core-api');
+  const [system, instanceId] = process.argv.slice(2);
+  assert.match(system ?? '', /^\d+$/);
+  assert.ok(instanceId);
+  const [prescriberAuth, reviewerAuth, foreignAuth] = JSON.parse(
+    readFileSync('/tmp/f012-admission-fixtures.json', 'utf8'),
+  ) as Fixture[];
+  assert.ok(prescriberAuth && reviewerAuth && foreignAuth);
+  const [apiPassword, ownerPassword] = ['F012_CORE_API_PASSWORD', 'F012_US1_OWNER_PASSWORD'].map(
+    required,
+  );
+  assert.match(apiPassword!, /^[a-f0-9]{64}$/);
+  assert.match(ownerPassword!, /^[a-f0-9]{64}$/);
+  const url = 'postgresql://shifaa_api:' + apiPassword + '@db:5432/postgres';
+  const owner = postgres('postgresql://supabase_admin:' + ownerPassword + '@db:5432/postgres', {
+    max: 2,
+  });
+  const api = postgres(url, { max: 2 });
+  const issuer = 'http://auth:9999';
+  const auth = new SupabaseAuthIssuer({
+    url: issuer,
+    issuer,
+    jwksUrl: issuer + '/.well-known/jwks.json',
+    audience: 'authenticated',
+    anonKey: 'unused-disposable-anon-key',
+  });
+  const deploymentId = required('F012_WRITER_DEPLOYMENT_ID');
+  const admissionEpoch = required('F012_WRITER_ADMISSION_EPOCH');
+  const patientId = 'f0110000-0000-4000-8000-000000000001';
+  const managedPatientId = 'f0110000-0000-4000-8100-000000000001';
+  const prescriber = 'f0110000-0000-4000-8000-000000000002';
+  const reviewer = 'f0110000-0000-4000-8000-000000000003';
+  const foreign = 'f0110000-0000-4000-8000-000000000005';
+  const facilityId = 'f0110000-0000-4000-8200-000000000001';
+  const encounter = 'f0110000-0000-4000-8400-000000000001';
+  const subject = { deploymentId, admissionEpoch, patientId, managedPatientId };
+  const sources = prescribingSources(subject);
+  const allergy = sources[0]!;
+  const content = sources[1]!;
+  const scenario = randomUUID();
+  const mechanism = verifyApprovedScenario('N');
+  const roster = randomUUID();
+  const designation = randomUUID();
+  const request = randomUUID();
+  const lane = randomUUID();
+  const assignment = randomUUID();
+  const cases: string[] = [];
+  let app: Awaited<ReturnType<typeof buildApp>>['app'] | undefined;
+
+  async function rosterWriter(tx: TransactionSql, expected?: string) {
+    const [row] = await tx<{ generation: string }[]>`
+      SELECT platform.f012_roster_writer_v1(${deploymentId}::uuid, ${admissionEpoch}::uuid,
+        ${expected ?? null}::bigint)::text AS generation
+    `;
+    assert.ok(row);
+    return row.generation;
+  }
+  async function fixtureWriter(effect: (tx: TransactionSql) => Promise<unknown>) {
+    await owner.begin(async (tx) => {
+      const held = await tx`SELECT deployment_id FROM platform.f012_source_admission
+        WHERE (deployment_id, admission_epoch) = (${deploymentId}::uuid, ${admissionEpoch}::uuid) FOR UPDATE`;
+      assert.equal(held.length, 1);
+      await effect(tx);
+    });
+  }
+
+  try {
+    const [database] = await owner<
+      { system: string; principal: string }[]
+    >`SELECT system_identifier::text AS system,
+      session_user AS principal FROM pg_control_system()`;
+    assert.equal(database?.system, system);
+    assert.equal(database?.principal, 'supabase_admin');
+
+    const approved = JSON.parse(
+      artifact('readiness/engineering-fixtures.candidate.json').toString(),
+    ).cases[0];
+    assert.equal(approved.caseId, 'SYNTHETIC_CASE_0001');
+    const items = [
+      { caseId: approved.caseId, item: approved.item, inputSha256: digest(approved.item) },
+    ];
+    const [clock] = await owner<{ expiry: string }[]>`
+      SELECT (clock_timestamp() + interval '15 minutes')::text AS expiry
+    `;
+    assert.ok(clock);
+    const revision = {
+      items,
+      substitutionAllowed: false,
+      expiresAt: new Date(clock.expiry).toISOString(),
+    };
+    await fixtureWriter(async (tx) => {
+      for (const source of sources) {
+        const member = source.producer === content.producer ? randomUUID() : null;
+        await tx`INSERT INTO f012_s4_fixture.heads
+          (deployment, epoch, producer, scope, contract, head, eligibility, updated_at,
+           eligible_from, eligible_until, member, encounter, prescriber)
+          VALUES (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${source.producer}, ${source.scope}, '1',
+            ${digest([source.producer, approved.caseId, mechanism.manifestDigest])},
+            ${digest([source.producer, mechanism.inputDigests[0]!, 'current'])},
+            clock_timestamp(), clock_timestamp(), 'infinity', ${member}::uuid, ${encounter}::uuid, ${prescriber}::uuid)`;
+      }
+    });
+
+    const declarations = new Map<string, Declaration>();
+    const reader: PrescribingEvidenceReader<TransactionSql> = {
+      async read(tx, scope, source, actionAt) {
+        const [head] = await tx<Head[]>`
+          SELECT head, eligibility, updated_at::text AS updated, member, session_user AS role,
+            ${actionAt}::timestamptz >= eligible_from AND ${actionAt}::timestamptz < eligible_until AS eligible
+          FROM f012_s4_fixture.heads
+          WHERE (deployment, epoch, producer, f012_s4_fixture.heads.scope, contract) =
+            (${scope.deploymentId}::uuid, ${scope.admissionEpoch}::uuid, ${source.producer}, ${source.scope}, '1')
+        `;
+        if (!head?.eligible) return { kind: 'unavailable' };
+        assert.equal(head.role, 'shifaa_api');
+        const [generation] = await tx<{ value: string }[]>`SELECT clinical.f012_read_generation_v1(
+          ${scope.deploymentId}::uuid, ${scope.admissionEpoch}::uuid, ${source.producer}, ${source.scope}, '1', false
+        )::text AS value`;
+        assert.ok(generation);
+        const declaration: Declaration = {
+          source,
+          deploymentId: scope.deploymentId,
+          admissionEpoch: scope.admissionEpoch,
+          contractVersion: '1',
+          generation: generation.value,
+          projection: source.producer,
+          sourceRevision: head.head,
+          sourceUpdatedAt: head.updated,
+          eligibilityDigest: head.eligibility,
+          state: head.member ? 'present' : 'verified_empty',
+          completeness: 'complete_within_declared_scope',
+          freshness: 'current',
+          endReached: true,
+          declaredCount: head.member ? 1 : 0,
+          members: head.member
+            ? [
+                {
+                  id: head.member,
+                  revisionId: head.member,
+                  version: '1',
+                  sourceUpdatedAt: head.updated,
+                  digest: head.head,
+                },
+              ]
+            : [],
+          ...(source.producer === content.producer && { mechanism }),
+        };
+        declarations.set(source.producer, declaration);
+        return { kind: 'authoritative', declaration };
+      },
+    };
+
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      AUTH_ADAPTER: 'supabase',
+      REPOSITORY_ADAPTER: 'postgres',
+      SHIFAA_SYNTHETIC_MODE: 'true',
+      SUPABASE_URL: issuer,
+      SUPABASE_JWKS_URL: issuer + '/.well-known/jwks.json',
+      SUPABASE_JWT_ISSUER: issuer,
+      SUPABASE_ANON_KEY: 'unused-disposable-anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'unused-disposable-service-role-placeholder',
+      DATABASE_URL: url,
+      F012_WRITER_DEPLOYMENT_ID: deploymentId,
+      F012_WRITER_ADMISSION_EPOCH: admissionEpoch,
+      F012_US1_SYNTHETIC_ENABLED: 'true',
+      F012_US1_AUTH_INSTANCE_ID: instanceId,
+      F012_US1_PAYLOAD_KEY: randomBytes(32).toString('base64'),
+    });
+    ({ app } = await buildApp({
+      config,
+      feature012FixtureEvidence: (ref) =>
+        ref === scenario ? reader : { read: async () => ({ kind: 'unavailable' }) },
+    }));
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/encounters/' + encounter + '/prescriptions',
+      payload: { ...revision, mechanismScenarioRef: scenario },
+      headers: {
+        authorization: 'Bearer ' + prescriberAuth.token,
+        'x-purpose': 'care',
+        'accept-language': 'en-EG',
+        'idempotency-key': randomUUID(),
+      },
+    });
+    assert.equal(
+      created.statusCode,
+      201,
+      'The existing unsigned path must persist the approved N capture',
+    );
+    const { prescription, safetyResult } = created.json();
+    assert.equal(safetyResult.mechanismOutcome, 'mechanism_complete');
+    assert.equal(safetyResult.overallAssessment, 'not_fully_checked');
+    const [stored] = await owner<
+      {
+        id: string;
+        captured_at: string;
+        technical_level: string;
+        mechanism_context: string;
+        revision: string;
+        digest: string;
+        source_revision: string;
+        check_digest: string;
+        item: string;
+      }[]
+    >`
+      SELECT snapshot.id, snapshot.captured_at::text AS captured_at, snapshot.technical_level, snapshot.mechanism_context,
+        snapshot.prescription_revision_id AS revision, encode(snapshot.source_set_digest, 'hex') AS digest,
+        snapshot.source_set_revision AS source_revision, encode(checked.check_digest, 'hex') AS check_digest,
+        item.item_id AS item
+      FROM clinical.prescription_safety_checks checked
+      JOIN clinical.f012_evidence_snapshots snapshot ON snapshot.id = checked.evidence_snapshot_id
+      JOIN clinical.prescription_items item ON item.prescription_revision_id = snapshot.prescription_revision_id
+      WHERE checked.id = ${safetyResult.checkRef}::uuid AND checked.prescription_id = ${prescription.prescriptionRef}::uuid
+    `;
+    assert.ok(stored);
+    assert.equal(stored.technical_level, 'T2');
+    assert.equal(stored.mechanism_context, 'N');
+    const retained = [...declarations.values()].map((d) => ({
+      source: d.source,
+      generation: BigInt(d.generation),
+    }));
+    const captured = await capturePrescribingEvidence(
+      null,
+      {
+        async read(_tx, _subject, source) {
+          const declaration = declarations.get(source.producer);
+          return declaration ? { kind: 'authoritative', declaration } : { kind: 'unavailable' };
+        },
+      },
+      subject,
+      retained,
+      revision,
+      stored.captured_at,
+    );
+    assert.equal(stored.digest, captured.sourceSetDigest);
+    assert.equal(stored.source_revision, captured.sourceSetRevision);
+    const evidenceRevision = captured.clinicalEvidenceDigest;
+    assert.equal(
+      stored.check_digest,
+      digest([stored.revision, evidenceRevision, 'mechanism_complete']),
+    );
+    cases.push('approved-n-native-prescriber-capture-persisted-and-digests-reconciled');
+
+    // Case topology is fixture setup. The unsigned path above owns actual
+    // capture. The fixture does not implement T035's request/decision services.
+    await owner.begin(async (tx) => {
+      const generation = await rosterWriter(tx);
+      await tx`INSERT INTO clinical.f012_reviewer_roster_versions
+        (id, deployment_id, admission_epoch, revision, manifest_digest, approved_by_ref)
+        VALUES (${roster}::uuid, ${deploymentId}::uuid, ${admissionEpoch}::uuid, 2, repeat('a',64), ${prescriber}::uuid)`;
+      await tx`INSERT INTO clinical.f012_reviewer_designations
+        (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
+        VALUES (${designation}::uuid, ${roster}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
+          ${facilityId}::uuid, 'pharmacist', 1, clock_timestamp() - interval '1 minute',
+          clock_timestamp() + interval '10 minutes')`;
+      await rosterWriter(tx, generation);
+      const [issue] = await tx<{ id: string }[]>`INSERT INTO clinical.detected_issues
+        (prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
+         source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+        VALUES (${prescription.prescriptionRef}::uuid, ${stored.revision}::uuid, ${stored.item}::uuid,
+          ${safetyResult.checkRef}::uuid, 'contraindicated', 'open', ${captured.sourceSetRevision},
+          decode(${evidenceRevision},'hex'), 'N', ${mechanism.approvalRef}) RETURNING id`;
+      assert.ok(issue);
+      await tx`INSERT INTO clinical.override_requests
+        (id, issue_id, patient_id, prescription_id, facility_id, requester_person_id, pathway, evidence_digest,
+         expires_at, rationale_contract_id, rationale_key_ref, rationale_nonce, rationale_ciphertext, rationale_auth_tag,
+         alternatives_contract_id, alternatives_key_ref, alternatives_nonce, alternatives_ciphertext, alternatives_auth_tag,
+         monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag)
+        VALUES (${request}::uuid,${issue.id}::uuid,${patientId}::uuid,${prescription.prescriptionRef}::uuid,
+          ${facilityId}::uuid,${prescriber}::uuid,'normal',decode(${evidenceRevision},'hex'),
+          statement_timestamp()+interval '8 minutes',
+          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('a1',12),'hex'),decode('a2','hex'),decode(repeat('a3',16),'hex'),
+          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('b1',12),'hex'),decode('b2','hex'),decode(repeat('b3',16),'hex'),
+          'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('c1',12),'hex'),decode('c2','hex'),decode(repeat('c3',16),'hex'))`;
+      await tx`INSERT INTO clinical.override_review_lanes(id, request_id, lane)
+        VALUES (${lane}::uuid, ${request}::uuid, 'pharmacist')`;
+      await tx`UPDATE clinical.override_requests SET version = 2 WHERE id = ${request}::uuid`;
+      await tx`INSERT INTO clinical.override_review_assignments
+        (id, lane_id, assignee_person_id, assignee_user_id, designation_id, designation_version, roster_revision, claimed_at, expires_at)
+        VALUES (${assignment}::uuid, ${lane}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
+          ${designation}::uuid, 1, 2, statement_timestamp(), statement_timestamp()+interval '5 minutes')`;
+      await tx`UPDATE clinical.override_review_lanes SET current_assignment_id = ${assignment}::uuid, assignment_version = 2
+        WHERE id = ${lane}::uuid`;
+    });
+
+    const expected: AssignedReview = {
+      overrideId: request,
+      lane: 'pharmacist',
+      assignmentId: assignment,
+      requestVersion: 2,
+      assignmentVersion: 2,
+      rosterRevision: 2,
+      evidenceRevision,
+    };
+    const makeNative = (
+      token: string,
+      personId: string,
+      overrides: Partial<Parameters<typeof verifyNativeAuthorityContext>[2]> = {},
+    ) =>
+      verifyNativeAuthorityContext(
+        auth,
+        token,
+        {
+          deploymentId,
+          admissionEpoch,
+          instanceId,
+          personId,
+          facilityId,
+          caseId: request,
+          action: 'getOverrideReviewCases',
+          purpose: 'care',
+          ...overrides,
+        },
+        'workforce_sensitive',
+      );
+    const native = await makeNative(reviewerAuth.token, reviewer);
+    const asReviewer = (ctx: Native, selector = expected) =>
+      api.begin(async (tx) => {
+        await tx`SELECT
+        set_config('transaction_timeout','5000',true),set_config('lock_timeout','2000',true),
+        set_config('shifaa.person_id',${ctx.personId},true),set_config('shifaa.principal',${ctx.subjectId},true),
+        set_config('shifaa.session_id',${ctx.sessionId},true),set_config('shifaa.actor_role','PHA',true),
+        set_config('shifaa.aal',${String(ctx.aal)},true),set_config('shifaa.purposes',${ctx.purpose},true),
+        set_config('shifaa.facility_id',${ctx.facilityId},true),set_config('shifaa.case_id',${ctx.caseId},true),
+        set_config('shifaa.action',${ctx.action},true)`;
+        await retainSourceCapture(tx, subject);
+        return validateCapturedReview(tx, ctx, selector);
+      });
+    async function check(
+      name: string,
+      status: CapturedSetValidation['status'],
+      read = asReviewer(native),
+    ) {
+      assert.deepEqual(
+        await read,
+        status === 'valid' ? { status, binding: evidenceRevision } : { status },
+        name,
+      );
+      cases.push(name);
+    }
+
+    await check('current-holder-before-source-admission-is-unavailable', 'unavailable');
+    await fixtureWriter(async (tx) => {
+      for (const d of captured.declarations) {
+        await tx`INSERT INTO f012_s4_fixture.captured VALUES (
+          ${stored.id}::uuid, ${d.deploymentId}::uuid, ${d.admissionEpoch}::uuid, decode(${captured.sourceSetDigest},'hex'),
+          ${captured.sourceSetRevision}, ${d.source.producer}, ${d.source.scope}, ${d.contractVersion},
+          ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
+      }
+    });
+    await check('exact-current-assigned-reviewer-valid-minimal-binding', 'valid');
+    await check(
+      'exact-current-decider-valid-minimal-binding',
+      'valid',
+      asReviewer(await makeNative(reviewerAuth.token, reviewer, { action: 'decideOverride' })),
+    );
+    await check(
+      'foreign-native-reviewer-denied',
+      'invalid',
+      asReviewer(await makeNative(foreignAuth.token, foreign)),
+    );
+    await check(
+      'incorrect-facility-denied',
+      'invalid',
+      asReviewer(await makeNative(reviewerAuth.token, reviewer, { facilityId: randomUUID() })),
+    );
+    await check(
+      'incorrect-case-denied',
+      'invalid',
+      asReviewer(native, { ...expected, overrideId: randomUUID() }),
+    );
+    await check(
+      'incorrect-lane-denied',
+      'invalid',
+      asReviewer(native, { ...expected, lane: 'second_physician' }),
+    );
+    await check(
+      'incorrect-assignment-denied',
+      'invalid',
+      asReviewer(native, { ...expected, assignmentId: randomUUID() }),
+    );
+    await check(
+      'incorrect-binding-denied',
+      'invalid',
+      asReviewer(native, { ...expected, evidenceRevision: '1'.repeat(64) }),
+    );
+    await check(
+      'incorrect-purpose-denied',
+      'invalid',
+      asReviewer(await makeNative(reviewerAuth.token, reviewer, { purpose: 'operations' })),
+    );
+    await check(
+      'incorrect-deployment-denied',
+      'invalid',
+      asReviewer(await makeNative(reviewerAuth.token, reviewer, { deploymentId: randomUUID() })),
+    );
+    await check(
+      'incorrect-epoch-denied',
+      'invalid',
+      asReviewer(await makeNative(reviewerAuth.token, reviewer, { admissionEpoch: randomUUID() })),
+    );
+
+    const first = captured.declarations[0]!;
+    const changeHead = (head: string) =>
+      fixtureWriter(
+        (tx) => tx`UPDATE f012_s4_fixture.heads SET head = ${head}
+      WHERE producer = ${allergy.producer}`,
+      );
+    await changeHead(digest(['changed', first.sourceRevision]));
+    await check('source-head-changed-at-unchanged-generation-invalid', 'invalid');
+    await changeHead(first.sourceRevision);
+    await fixtureWriter(
+      (
+        tx,
+      ) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = clock_timestamp() + interval '1 second'
+      WHERE producer = ${content.producer}`,
+    );
+    await check('before-database-source-cutoff-valid', 'valid');
+    await owner`SELECT pg_sleep(GREATEST(0, (SELECT extract(epoch FROM eligible_until - clock_timestamp())
+      FROM f012_s4_fixture.heads WHERE producer = ${content.producer})))`;
+    await check('time-only-expiry-at-or-after-database-cutoff-invalid', 'invalid');
+    await fixtureWriter(
+      (tx) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = 'infinity'
+      WHERE producer = ${content.producer}`,
+    );
+
+    // An independent writer holds the real rank-zero fence; require an
+    // observed lock wait and retry the read only from its fresh transaction.
+    let ready!: (pid: number) => void;
+    const writerReady = new Promise<number>((resolve) => {
+      ready = resolve;
+    });
+    let release!: () => void;
+    const writerRelease = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const writer = api.begin(async (tx) => {
+      const fence = await retainSourceWriter(tx, subject);
+      await fence.lockGeneration(allergy);
+      await fence.advance(allergy);
+      const [backend] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      assert.ok(backend);
+      ready(backend.pid);
+      await writerRelease;
+    });
+    const pid = await Promise.race([
+      writerReady,
+      writer.then(() => {
+        throw new Error('Writer did not retain admission');
+      }),
+    ]);
+    const readerAfterWriter = asReviewer(native);
+    try {
+      let blocked = false;
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        const [state] = await owner<
+          { blocked: boolean }[]
+        >`SELECT EXISTS (SELECT FROM pg_stat_activity a
+          WHERE usename = 'shifaa_api' AND ${pid}::integer = ANY(pg_blocking_pids(a.pid))) AS blocked`;
+        if (state?.blocked) {
+          blocked = true;
+          break;
+        }
+        await delay(20);
+      }
+      assert.equal(blocked, true, 'Reader must wait behind the independent source writer');
+    } finally {
+      release();
+      await writer;
+    }
+    await check(
+      'fresh-read-after-writer-commit-rejects-captured-generation',
+      'invalid',
+      readerAfterWriter,
+    );
+
+    await owner.begin(async (tx) => {
+      const generation = await rosterWriter(tx);
+      await tx`UPDATE clinical.f012_reviewer_designations SET revoked_at = clock_timestamp(),
+        revocation_ref = ${prescriber}::uuid, revocation_manifest_digest = repeat('b',64)
+        WHERE id = ${designation}::uuid`;
+      await rosterWriter(tx, generation);
+    });
+    const [lease] = await owner<{ live: boolean }[]>`SELECT expires_at > clock_timestamp() AS live
+      FROM clinical.override_review_assignments WHERE id = ${assignment}::uuid`;
+    assert.equal(lease?.live, true);
+    await check(
+      'revoked-designation-under-live-immutable-lease-denied',
+      'invalid',
+      asReviewer(native, {
+        ...expected,
+        evidenceRevision,
+      }),
+    );
+    return cases;
+  } finally {
+    await app?.close();
+    await Promise.all([api.end({ timeout: 1 }), owner.end({ timeout: 1 })]);
+  }
+}
+
+try {
+  const cases = await runInstalledReviewerCurrentness();
+  console.log(JSON.stringify({ cases }));
+} catch (error) {
+  // Keep runner output free of driver details, SQL parameters and tokens.
+  console.log(
+    JSON.stringify({
+      failure: {
+        name: error instanceof Error ? error.name : 'UnknownError',
+        code: (error as { code?: string })?.code,
+        location:
+          error instanceof Error
+            ? error.stack
+                ?.split('\n')
+                .find((line) => /\s+at .*feature-012-reviewer-scenario/.test(line))
+                ?.trim()
+            : undefined,
+        ...(error instanceof assert.AssertionError && { assertion: error.message }),
+      },
+    }),
+  );
+}

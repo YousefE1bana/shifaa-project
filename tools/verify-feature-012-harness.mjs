@@ -6200,7 +6200,15 @@ function runCoordinator(db, auth, probe, fixtures, foundationCheckpoint, signing
   assert.equal(result.cases.skipped, 0);
 }
 
-async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gateway) {
+async function runPrescribingRoutes(
+  db,
+  auth,
+  probe,
+  fixtures,
+  draftCases,
+  gateway,
+  reviewerCurrentness = false,
+) {
   applySealedF011(db, [auth, probe, gateway]);
   const result = (receipt.prescribingRoutes = { inputs: [], migrations: [] });
   preparePredecessorActors(db, result, fixtures, [2, 3, 5, 6]);
@@ -6226,6 +6234,10 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gatew
       ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_prescribed_statements', 'f0110000-0000-4000-8000-000000000001', '1', 1);
   `,
   );
+  if (reviewerCurrentness) {
+    runReviewerCurrentness(db, probe, fixtures, result);
+    return;
+  }
   const entry = gateway
     ? 'tools/feature-012-clinic-native-probe.mjs'
     : draftCases
@@ -6449,6 +6461,67 @@ async function runPrescribingRoutes(db, auth, probe, fixtures, draftCases, gatew
   });
 }
 
+function runReviewerCurrentness(db, probe, fixtures, result) {
+  const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
+  const bytes = readFileSync(safeSource(root, path));
+  const installed = observedSql(db, bytes);
+  result.reviewerFixture = {
+    path,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...installed,
+  };
+  assert.equal(installed.exit, 0, installed.stderr);
+  sql(
+    db,
+    `
+    INSERT INTO clinical.safety_source_generations
+      (deployment_id, admission_epoch, producer_key, scope_key, contract_version, generation)
+    VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_reviewer_roster', 'deployment', '1', 1);
+  `,
+  );
+  const entry = 'services/api/test/support/feature-012-reviewer-scenario.ts';
+  const spec = 'specs/012-prescription-safety-governed-overrides/';
+  result.sourceSha256 = stageLinkedCoreApi(probe, [
+    entry,
+    'services/api/test/support/feature-012-draft-scenario.ts',
+    'packages/test-kit/src/feature-012.ts',
+    spec + 'readiness/engineering-fixtures.candidate.json',
+    spec + 'evidence/implementation/t003-candidate/manifest.json',
+    spec + 'evidence/implementation/t003-candidate/vectors.json',
+  ]);
+  const actor = fixtures[0].subject;
+  assert.match(actor, /^[a-f0-9-]{36}$/);
+  const instance = sql(db, "SELECT instance_id FROM auth.users WHERE id='" + actor + "';").trim();
+  assert.match(instance, /^[a-f0-9-]{36}$/);
+  const command = [
+    'node',
+    '--import',
+    '/opt/deps/services/api/node_modules/tsx/dist/loader.mjs',
+    '--input-type=module',
+    '-e',
+    "process.chdir('/tmp/f012-core-api'); await import(process.argv[1]);",
+    '/tmp/f012-core-api/' + entry,
+    db.system,
+    instance,
+  ];
+  const output = exec(probe, command).toString().trim().split(/\r?\n/).at(-1);
+  result.reviewerCurrentness = JSON.parse(output);
+  assert.equal(
+    result.reviewerCurrentness.failure,
+    undefined,
+    'Installed T034 reviewer probe failed',
+  );
+  assert.equal(
+    result.reviewerCurrentness.cases.length,
+    18,
+    'Every installed T034 currentness observation',
+  );
+  assert.equal(
+    new Set(result.reviewerCurrentness.cases).size,
+    result.reviewerCurrentness.cases.length,
+  );
+}
+
 function runPrescribingDraftCases(db, probe, result, instance, entry) {
   exec(probe, ['ln', '-s', '/opt/deps/node_modules', '/tmp/f012-core-api/node_modules']);
   const launch = `
@@ -6481,25 +6554,38 @@ function runPrescribingDraftCases(db, probe, result, instance, entry) {
   assert.deepEqual(result.cases, { passed: 29, failed: 0, skipped: 0 });
 }
 
-async function runPrescribingSchema(db, upgrade, review = false) {
-  applySealedF011(db);
+async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) {
+  applySealedF011(db, admittedPeers);
   const migration = additivePaths.find((path) => path.endsWith('_f012_prescribing.sql'));
   assert.ok(migration, 'T023 migration is outside the candidate inventory');
   const reviewMigration = additivePaths.find((path) => path.endsWith('_f012_review.sql'));
   assert.ok(reviewMigration, 'T032 migration is outside the candidate inventory');
+  const reviewerAuthority = additivePaths.find((path) =>
+    path.endsWith('_f012_reviewer_authorization.sql'),
+  );
+  assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
   const unsigned = (path) =>
     /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
   const paths =
     upgrade && review
-      ? [...additivePaths.filter((path) => path !== reviewMigration), reviewMigration]
+      ? [
+          ...additivePaths.filter((path) => path !== reviewMigration && path !== reviewerAuthority),
+          reviewMigration,
+          reviewerAuthority,
+        ]
       : upgrade
         ? [
             ...additivePaths.filter(
-              (path) => path !== migration && path !== reviewMigration && !unsigned(path),
+              (path) =>
+                path !== migration &&
+                path !== reviewMigration &&
+                path !== reviewerAuthority &&
+                !unsigned(path),
             ),
             migration,
             ...additivePaths.filter(unsigned),
             reviewMigration,
+            reviewerAuthority,
           ]
         : additivePaths;
   const proof = review ? 'reviewSchema' : 'prescribingSchema';
@@ -6539,7 +6625,70 @@ async function runPrescribingSchema(db, upgrade, review = false) {
   );
   const failed = cases.filter(({ result }) => result === 'fail');
   assert.deepEqual(failed, [], `${task} schema assertions failed`);
-  if (review) await runReviewClaimRace(db, result);
+  if (review) {
+    await runReviewClaimRace(db, result);
+    runReviewerAuthorizationBoundary(db);
+  }
+}
+
+function runReviewerAuthorizationBoundary(db) {
+  const path = 'infra/db/tests/feature-012-reviewer-authorization.sql';
+  const bytes = readFileSync(safeSource(root, path));
+  const observed = observedSql(db, bytes);
+  const cases = [...observed.stdout.matchAll(/^T034\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm)].map(
+    ([, name, result]) => ({ name, result }),
+  );
+  receipt.reviewerAuthorizationBoundary = {
+    path,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...observed,
+    cases,
+  };
+  assert.equal(observed.exit, 0, observed.stderr);
+  assert.ok(observed.stdout.split(/\r?\n/).includes('T034_BOUNDARY_COMPLETE'));
+  assert.equal(cases.length, 20, 'Expected every T034 boundary observation');
+  assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
+  assert.deepEqual(
+    cases.filter(({ result }) => result !== 'pass'),
+    [],
+  );
+}
+
+async function runReviewerAuthorityNative(db, auth, probe, fixtures) {
+  await runPrescribingSchema(db, false, true, [auth, probe]);
+  const path = 'infra/db/tests/feature-012-reviewer-native.sql';
+  const bytes = readFileSync(safeSource(root, path));
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const inputs = fixtures.slice(0, 2).flatMap((fixture, index) => {
+    const instance = sql(
+      db,
+      `SELECT instance_id FROM auth.users WHERE id = '${fixture.subject}';`,
+    ).trim();
+    assert.match(instance, uuid);
+    assert.ok(Number.isSafeInteger(fixture.jwtExpiresAt));
+    assert.ok(Number.isSafeInteger(fixture.totpAt));
+    return Object.entries({ ...fixture, instance }).map(
+      ([key, value]) => `\\set native${index}_${key} '${value}'\n`,
+    );
+  });
+  const observed = observedSql(db, Buffer.concat([Buffer.from(inputs.join('')), bytes]));
+  const cases = [...observed.stdout.matchAll(/^T034_NATIVE\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm)].map(
+    ([, name, result]) => ({ name, result }),
+  );
+  receipt.reviewerAuthorityNative = {
+    path,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...observed,
+    cases,
+  };
+  assert.equal(observed.exit, 0, observed.stderr);
+  assert.ok(observed.stdout.split(/\r?\n/).includes('T034_NATIVE_COMPLETE'));
+  assert.equal(cases.length, 11, 'Expected every T034 native fixture observation');
+  assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
+  assert.deepEqual(
+    cases.filter(({ result }) => result !== 'pass'),
+    [],
+  );
 }
 
 async function runReviewClaimRace(db, proof) {
@@ -6677,13 +6826,18 @@ async function admit() {
   const onlyArgument = argumentsList.length === 1 ? argumentsList[0] : undefined;
   const roster = onlyArgument === '--roster';
   const prescribingDraftCases = onlyArgument === '--prescribing-draft-cases';
+  const reviewerCurrentness = onlyArgument === '--reviewer-currentness';
   const clinicNative = onlyArgument === '--clinic-native-auth';
   const prescribingRoutes =
-    clinicNative || prescribingDraftCases || onlyArgument === '--prescribing-routes';
+    clinicNative ||
+    prescribingDraftCases ||
+    reviewerCurrentness ||
+    onlyArgument === '--prescribing-routes';
   const prescribingSchema =
     onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
   const reviewSchema =
     onlyArgument === '--review-schema' || onlyArgument === '--review-schema-upgrade';
+  const reviewerAuthorityNative = onlyArgument === '--reviewer-authority-native';
   const foundationRls = onlyArgument === '--foundation-rls';
   const foundationCheckpoint = onlyArgument === '--foundation-checkpoint';
   const coordinator = foundationRls || foundationCheckpoint || onlyArgument === '--coordinator';
@@ -6815,6 +6969,7 @@ async function admit() {
       nativeDeadlines ||
       nativeLogoutFirst ||
       nativeRetainedGuard ||
+      reviewerAuthorityNative ||
       applicationWriter ||
       nativeMutation
       ? []
@@ -7010,6 +7165,8 @@ async function admit() {
       publication,
       prescribingRoutes,
       prescribingDraftCases,
+      reviewerCurrentness,
+      reviewerAuthorityNative,
       clinicNative,
       predecessorNative,
     });
@@ -7034,6 +7191,8 @@ async function admit() {
   if (applicationWriter) receipt.status = 'PASS_T012_CORE_API_WRITER';
   if (prescribingRoutes) receipt.status = 'PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE';
   if (prescribingDraftCases) receipt.status = 'PASS_T027_INSTALLED_T022_DRAFT_CASES';
+  if (reviewerAuthorityNative) receipt.status = 'PASS_T034_NATIVE_AUTHORITY_DENIALS';
+  if (reviewerCurrentness) receipt.status = 'PASS_T034_INSTALLED_REVIEWER_CURRENTNESS';
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
@@ -7068,6 +7227,8 @@ async function runNativeAdmission({
   publication,
   prescribingRoutes,
   prescribingDraftCases,
+  reviewerCurrentness,
+  reviewerAuthorityNative,
   clinicNative,
   predecessorNative,
 }) {
@@ -7081,6 +7242,8 @@ async function runNativeAdmission({
     nativeRetainedGuard ||
     nativeMutation ||
     applicationWriter ||
+    reviewerAuthorityNative ||
+    reviewerCurrentness ||
     coordinator
       ? null
       : startDatabase('restore', 'none');
@@ -7153,6 +7316,9 @@ async function runNativeAdmission({
             F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
           }
         : {}),
+      ...(reviewerCurrentness
+        ? { F012_T034_INSTALLED: '1', F012_US1_OWNER_PASSWORD: dbPassword }
+        : {}),
       ...(prescribingDraftCases
         ? { F012_US1_DRAFT_CASES: '1', F012_US1_OWNER_PASSWORD: dbPassword }
         : {}),
@@ -7206,14 +7372,33 @@ async function runNativeAdmission({
   }
   receipt.probeSha256 = createHash('sha256').update(source).digest('hex');
   const nativeClinicalFixture =
-    prescribingRoutes || publication || predecessorNative || coordinator;
-  const phase = nativeClinicalFixture ? 'clinical-fixtures' : 'fixtures';
+    prescribingRoutes || publication || predecessorNative || coordinator || reviewerAuthorityNative;
+  const phase = reviewerAuthorityNative
+    ? 'reviewer-authority-fixtures'
+    : nativeClinicalFixture
+      ? 'clinical-fixtures'
+      : 'fixtures';
   const fixtures = JSON.parse(exec(probe, ['node', '-', phase], { input: source }));
   bindFixtures(db, fixtures, nativeClinicalFixture ? 4 : 2);
   receipt.syntheticSessions = fixtures;
+  if (reviewerAuthorityNative) {
+    stage = 'T034 current reviewer authority on disposable PostgreSQL and native Auth';
+    await runReviewerAuthorityNative(db, auth, probe, fixtures);
+    return;
+  }
   if (prescribingRoutes) {
-    stage = 'T027 App routes on admitted PostgreSQL and native Auth';
-    await runPrescribingRoutes(db, auth, probe, fixtures, prescribingDraftCases, gateway);
+    stage = reviewerCurrentness
+      ? 'T034 installed S4 on admitted PostgreSQL and native Auth'
+      : 'T027 App routes on admitted PostgreSQL and native Auth';
+    await runPrescribingRoutes(
+      db,
+      auth,
+      probe,
+      fixtures,
+      prescribingDraftCases,
+      gateway,
+      reviewerCurrentness,
+    );
     return;
   }
   if (coordinator) {
