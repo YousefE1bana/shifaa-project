@@ -1,0 +1,228 @@
+{
+  "schemaVersion": 1,
+  "task": "T034",
+  "issue": 545,
+  "recordedAt": "2026-12-12",
+  "status": "LOCAL_INSTALLED_PROOFS_PASSED_PENDING_INDEPENDENT_REVIEW",
+  "startingMain": "559915700b53be555bb9d60645c5ca3667cb22ea",
+  "testedSource": "0180ec7a0959ea78c0b84b18da9953a98ffc9928",
+  "scope": "S4 case-bound validation under admitted disposable synthetic PostgreSQL and native Auth",
+  "authorityAndSourceHashes": [
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/tasks.md",
+      "sha256": "b3afe206f7970325bc74d60855220ab4688ad2fb580991c8060a2a6a5a4eb3f8"
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/readiness/post-merge-plan-approval-2026-11-12.md",
+      "sha256": "d7b53e97de147a1e3cc1ee04f777d1b9a799f18b620cc1a7c6e73fcfb14c6825"
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/contract-amendment/plan-closure-consolidated-v0.2.0.md",
+      "sha256": "85d2f5ba8c9c640b500a2aaded34f0fb895610eb6c5f4c73da53094ce766be3e"
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/contract-amendment/reviewer-contract-v0.1.0.md",
+      "sha256": "6436f1ea96c50cc422f8cab51fb692b2245e859500123cca18a8784f47b0af63"
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md",
+      "sha256": "bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5"
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/evidence/implementation/t025.json",
+      "sha256": "3273c72a895b68cae051be1566cccff12e73ef8048116c0ef4869f6622a0decf"
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/evidence/implementation/t027.json",
+      "sha256": "a6dc6307047c3ff1fbcf35e874d616949e24e82711a6704a091e614f7ab46750"
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/evidence/implementation/t034-purpose-decision.json",
+      "sha256": "27c60d45be0db786bd2b8c894b5e7b1262ced0443010130ba2a3cb13690a1c8d"
+    },
+    {
+      "path": "supabase/migrations/20261112001217_f012_reviewer_authorization.sql",
+      "sha256": "3e5a807fb2047e6fef3e01fe90982670113ad77e41c8afcdb5800524fadbf5d1"
+    }
+  ],
+  "installationProofs": [
+    {
+      "command": "node tools/verify-feature-012-harness.mjs --reviewer-currentness",
+      "testedSource": "0180ec7a0959ea78c0b84b18da9953a98ffc9928",
+      "exit": 0,
+      "status": "PASS_T034_INSTALLED_REVIEWER_CURRENTNESS",
+      "privateReceipt": {
+        "id": "reviewer-currentness-0180ec7.json",
+        "bytes": 128608,
+        "sha256": "4c6a56452be0f0a358c603a11545141cb02cd8c054df1dab47f066eb2da0791d"
+      },
+      "observations": [
+        "approved-n-native-prescriber-capture-persisted-and-digests-reconciled",
+        "current-holder-before-source-admission-is-unavailable",
+        "exact-current-assigned-reviewer-valid-minimal-binding",
+        "exact-current-decider-valid-minimal-binding",
+        "foreign-native-reviewer-denied",
+        "incorrect-facility-denied",
+        "incorrect-case-denied",
+        "incorrect-lane-denied",
+        "incorrect-assignment-denied",
+        "incorrect-binding-denied",
+        "incorrect-purpose-denied",
+        "incorrect-deployment-denied",
+        "incorrect-epoch-denied",
+        "source-head-changed-at-unchanged-generation-invalid",
+        "mismatched-producer-contract-proof-is-unavailable",
+        "before-database-source-cutoff-valid",
+        "time-only-expiry-at-or-after-database-cutoff-invalid",
+        "fresh-read-after-writer-commit-rejects-captured-generation"
+      ],
+      "totalMigrations": 53,
+      "sourceArchiveSha256": "07e7a71f74ff8dae24da2275e59e71f1177fd6139cb8f894668f772bb2fc4dd6",
+      "fixtureSha256": "273e85e8a991b5968bfbc92a1198266c3d3ab32d2ce3cac658213b4bfdc2f9da"
+    },
+    {
+      "command": "node tools/verify-feature-012-harness.mjs --reviewer-authority-native",
+      "testedSource": "0180ec7a0959ea78c0b84b18da9953a98ffc9928",
+      "exit": 0,
+      "status": "PASS_T034_NATIVE_AUTHORITY_DENIALS",
+      "privateReceipt": {
+        "id": "reviewer-native-0180ec7.json",
+        "bytes": 130738,
+        "sha256": "1ea9c855e897d9695a43b9e7c4e5b8b4c24a75d5e7022e99dee9116db9e58964"
+      },
+      "observations": [
+        "current-holder-with-unproven-capture-is-unavailable",
+        "request-version-mismatch",
+        "assignment-version-mismatch",
+        "evidence-revision-mismatch",
+        "released-prior-assignment-cannot-be-used",
+        "current-decider-with-unproven-capture-is-unavailable",
+        "current-decider-with-stale-roster-is-denied",
+        "care-without-current-assignment-is-denied",
+        "same-person-reference-from-other-account-is-denied",
+        "prescriber-person-reference-does-not-confer-authority",
+        "revoked-designation-under-unexpired-stored-lease-denied"
+      ],
+      "freshSchema": {
+        "totalMigrations": 53,
+        "reviewChecks": 53,
+        "nonOwnerBoundaryChecks": 21,
+        "committedHolder": "one_holder|t"
+      }
+    },
+    {
+      "command": "node tools/verify-feature-012-harness.mjs --review-schema-upgrade",
+      "testedSource": "0180ec7a0959ea78c0b84b18da9953a98ffc9928",
+      "exit": 0,
+      "status": "PASS_T032_REVIEW_SCHEMA",
+      "privateReceipt": {
+        "id": "review-upgrade-0180ec7.json",
+        "bytes": 107590,
+        "sha256": "ba65d9eb63aca25b1662d36c9f2e8da78529e3d9c87a454ea18dfd04c7663625"
+      },
+      "schema": {
+        "totalMigrations": 53,
+        "reviewChecks": 53,
+        "nonOwnerBoundaryChecks": 21,
+        "committedHolder": "one_holder|t"
+      }
+    },
+    {
+      "command": "node tools/verify-feature-012-harness.mjs --prescribing-draft-cases",
+      "testedSource": "0180ec7a0959ea78c0b84b18da9953a98ffc9928",
+      "exit": 0,
+      "status": "PASS_T027_INSTALLED_T022_DRAFT_CASES",
+      "privateReceipt": {
+        "id": "prescribing-drafts-0180ec7.json",
+        "bytes": 147585,
+        "sha256": "d77898e5808cb3d1ac7e951a8bd94f4447a1d31e1013e4619a2768607bcf988b"
+      },
+      "cases": {
+        "passed": 29,
+        "failed": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "focusedVerification": [
+    {
+      "command": "node node_modules/vitest/vitest.mjs run --configLoader runner --no-cache --maxWorkers 1 services/api/src/modules/feature-012 packages/core/src/feature-012",
+      "exit": 0,
+      "passed": 149,
+      "skipped": 3,
+      "privateReceipt": {
+        "id": "focused-0180ec7.log",
+        "bytes": 266,
+        "sha256": "9fde96e11cbe72ff278fdf0810dbc241a83e5aaf338a73b1c370b505657430cb"
+      }
+    },
+    {
+      "command": "node services/api/node_modules/typescript/bin/tsc --project services/api/tsconfig.json --noEmit",
+      "exit": 0,
+      "privateReceipt": {
+        "id": "typecheck-0180ec7.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "command": "node --test tools/verify-feature-012-migration-chain.test.mjs",
+      "exit": 0,
+      "passed": 10,
+      "privateReceipt": {
+        "id": "migration-verifier-0180ec7.log",
+        "bytes": 881,
+        "sha256": "b3aff514a5e6a110cd45a9744a8db6709dcf20cf6d86d94fa2880fb0e6c52774"
+      }
+    }
+  ],
+  "priorObservation": {
+    "status": "unavailable",
+    "reason": "A valid current assignment and historical capture did not supply producer proof.",
+    "privateReceipt": {
+      "id": "reviewer-authority-native-v2.json",
+      "bytes": 125996,
+      "sha256": "3264f70175a04cb6b262dc64b5cd41add50f1b80dcb44130757a5a3d2a1e07d2"
+    },
+    "currentSourceReproduced": true
+  },
+  "retainedBlockedRuns": [
+    {
+      "privateReceipt": {
+        "id": "reviewer-currentness-attempt-1.json",
+        "bytes": 117863,
+        "sha256": "9d7dd83105b717fe3ff6785ba6a954cf53b37c14270a88543a88f48b3052140b"
+      },
+      "reason": "Local draft migration bytes changed before the pinned-hash check."
+    },
+    {
+      "privateReceipt": {
+        "id": "reviewer-currentness-d88bbd4.json",
+        "bytes": 127112,
+        "sha256": "a0b2e2245135a98b1eaa8b84b6ef195b2c739fc1d0eacbedc15fbf4174863e08"
+      },
+      "reason": "The review history guard rejected claiming a request created in the same transaction. Fixture creation and claim now use distinct valid transactions."
+    }
+  ],
+  "observations": [
+    "The approved N control supplied declared synthetic source facts. The actual unsigned API created and bound the T2 capture using native prescriber authority. The reviewer used a distinct native subject and session.",
+    "The source-set revision and digest were reconciled with the persisted snapshot. The normal review fixture references the recorded check and case evidence digest. The fixture does not install a prescribed-statement emitter.",
+    "The actual S4 application guard and non-owner SQL connection enforced the exact case, purpose, current assignment, roster, and native authority. PostgreSQL independently checked source contract, generations, heads and eligibility at database time under the existing admission fence.",
+    "Independent writer and reader sessions were observed blocking at the source fence. The reader rejected the capture after the writer committed its generation change.",
+    "Equality was asserted on PostgreSQL using the same predicate called by S4. The installed clock observation crossed the source eligibility cutoff while generation and the stored assignment lease remained unchanged.",
+    "The current-holder unavailable observation remains part of both currentness and native authorization suites. Missing fixture admission never establishes reliance.",
+    "Retained resource inventories matched before and after each disposable run. Raw captures are restricted engineering evidence and are indexed by bytes and digest."
+  ],
+  "deferred": [
+    "T035 atomic review services and T036 installed routes remain separately gated. No installed review-route claim is made.",
+    "T039 signing and P3 emission are separate work. The default product source-facts projection supplies no proof, so the product runtime remains fail closed.",
+    "The fixture projection is installed only by the admitted test harness. Existing T025 F011 producer tests are prior accepted evidence. Treating-source access is outside this S4 candidate."
+  ],
+  "clinicalAssessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistIssue": {
+    "number": 658,
+    "status": "OPEN"
+  }
+}
