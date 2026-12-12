@@ -1896,9 +1896,10 @@ async function runInstalledReviewerCurrentness() {
         ),
         { code: 'version-conflict' },
       );
-      const [priorCheck] = await owner<{ requestData: string; laneData: string; live: boolean }[]>`
-        SELECT (to_jsonb(old) - ARRAY['version','state','updated_at'])::text AS "requestData",
-          to_jsonb(lane)::text AS "laneData", old.state = 'live' AND clock_timestamp() < old.expires_at AS live
+      type Json = Parameters<typeof owner.json>[0];
+      const [priorCheck] = await owner<{ requestData: Json; laneData: Json; live: boolean }[]>`
+        SELECT (to_jsonb(old) - ARRAY['version','state','updated_at']) AS "requestData",
+          to_jsonb(lane) AS "laneData", old.state = 'live' AND clock_timestamp() < old.expires_at AS live
         FROM clinical.override_requests old JOIN clinical.override_review_lanes lane ON lane.request_id = old.id
         WHERE old.id = ${currentRequest.targetId}::uuid
       `;
@@ -1942,8 +1943,8 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(previous.status, 201);
       const [sameRevision] = await owner`
         SELECT old.state = 'invalidated' AND old.version = 2 AND old.updated_at < old.expires_at AS invalidated,
-          (to_jsonb(old) - ARRAY['version','state','updated_at']) = ${priorCheck.requestData}::jsonb AS "requestPreserved",
-          to_jsonb(old_lane) = ${priorCheck.laneData}::jsonb AS "lanePreserved",
+          (to_jsonb(old) - ARRAY['version','state','updated_at']) = ${owner.json(priorCheck.requestData)}::jsonb AS "requestPreserved",
+          to_jsonb(old_lane) = ${owner.json(priorCheck.laneData)}::jsonb AS "lanePreserved",
           prior_issue.prescription_revision_id = next_issue.prescription_revision_id
             AND next.evidence_digest <> old.evidence_digest AS "sameRevision",
           next_lane.decision_state = 'pending' AND next_lane.lane = 'pharmacist' AS "pendingLane",
