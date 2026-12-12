@@ -4,6 +4,7 @@
   "branch": "codex/issue-541-t031-us2-review",
   "startingMain": "3f53ff6ef8386ed25595f8941d67d14fecc05fba",
   "scope": "T031 to T033, F012 US2 normal pharmacist review",
+  "currentCandidateEvidence": "us2-review-corrections.md",
   "assessment": "not_fully_checked",
   "status": "AUTHORITY_VERIFIED_IMPLEMENTATION_AUTHORIZED",
   "authorityVerification": {
