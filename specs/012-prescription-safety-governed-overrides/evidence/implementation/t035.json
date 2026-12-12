@@ -66,6 +66,39 @@
       "retainedResourcesMatched": true,
       "mode": "reviewer-currentness",
       "receiptSha256": "3633cf8734da2202c6a24dd00531b309e79931d027bc480ee89673b1e433db89"
+    },
+    {
+      "source": "d3d3eebf323c1d9f3a2f1a1b3d8ab0e2d5655957",
+      "mode": "review-warning-no-monitoring",
+      "passed": 10,
+      "receiptSha256": "1b900d1884a3ee0b750bd0ac479b29d202ecec8974a13e48553717635438b104",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5a2d7dc3f46169e02fbb98b883ef5062605c32d8",
+      "mode": "reviewer-authority-native",
+      "passed": {
+        "schema": 53,
+        "nonOwner": 23,
+        "terminalReadback": 7,
+        "nativeAuthority": 15
+      },
+      "receiptSha256": "1ecded7f8956e880e679e58557780cd00f1a2e44cf1be84acdada854aedc2157",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "b1f78fccf1bc78846a55f74c59621f2ebe141ffa",
+      "mode": "reviewer-currentness",
+      "passed": 52,
+      "receiptSha256": "8b0f0eb6fbd58a4cd08d381590c19d3fb8e87f7a9a224ba2607c9d8a99b69908",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "b1f78fccf1bc78846a55f74c59621f2ebe141ffa",
+      "mode": "review-schema-upgrade",
+      "passed": 53,
+      "receiptSha256": "c8caf9ac1dd3af5d09e52c7a6365465c2d4c8e9214d606f319b6b1b0957114a7",
+      "retainedResourcesMatched": true
     }
   ],
   "assignedDetailApproval": {
@@ -78,8 +111,8 @@
   "limits": [
     "The runtime proofs use disposable native authentication and PostgreSQL with admitted synthetic source facts. The default producer remains fail-closed.",
     "Nonempty captured histories without lawful per-member coding, status and issue necessity remain unavailable.",
-    "The new clock-expiry path is limited to an exact predecessor of the same prescription. A cross-prescription predecessor must already have a persisted terminal state.",
-    "Each result applies to its recorded source revision. Final candidate evidence, independent review and integration are pending.",
+    "Automatic expiry and invalidation apply only to the exact predecessor on the same prescription. A cross-prescription predecessor must already have a persisted terminal state.",
+    "Each result applies to its recorded source revision. Current-head hosted checks, final independent review and integration are pending.",
     "Public route execution belongs to T036. The clinical assessment remains not_fully_checked and #658 remains open. Clinical and production readiness remain NOT_APPROVED."
   ],
   "failedRuns": [
@@ -121,11 +154,36 @@
       "mode": "reviewer-currentness",
       "exit": 2,
       "retainedResourcesMatched": true
+    },
+    {
+      "source": "d3d3eebf323c1d9f3a2f1a1b3d8ab0e2d5655957",
+      "mode": "reviewer-authority-native",
+      "exit": 2,
+      "reason": "The S4 executor had acquired review mutation and protected-capture privileges. After splitting the mutation executor, the unchanged boundary assertions passed.",
+      "receiptSha256": "3da39aa4e91523982a3516cbbfbed67e52fd6b992c0640502b9d44fa7166e121",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "d3d3eebf323c1d9f3a2f1a1b3d8ab0e2d5655957",
+      "mode": "review-schema-upgrade",
+      "exit": 2,
+      "reason": "The upgrade run hit the same two S4 non-owner assertions. The corrected upgrade run passed.",
+      "receiptSha256": "ffa4d961e599085762bd0df237abcc9065af578e8f1158fae9d530ce21d9dfa8",
+      "retainedResourcesMatched": true
+    },
+    {
+      "source": "5a2d7dc3f46169e02fbb98b883ef5062605c32d8",
+      "mode": "reviewer-currentness",
+      "exit": 2,
+      "reason": "Replay after evidence loss was denied. The assertion expected the wrong public denial code. The corrected assertion checks permission-denied.",
+      "receiptSha256": "7f187567a963228fb3cd31357f9a916de131ede74a97aba6c8dd7dfcf3b78851",
+      "retainedResourcesMatched": true
     }
   ],
-  "implementationCommit": "680f5567faae3eed53c0901771764f86935be98a",
+  "implementationCommit": "b1f78fccf1bc78846a55f74c59621f2ebe141ffa",
   "verificationNotes": [
     "The 49-scenario run includes actual service request creation and replay, assigned detail, independent takeover after a real roster revocation, committed own release, terminal-release rollback, decision and exact terminal readback, and same-prescription clock-expired predecessor recovery.",
+    "The 52-scenario run verifies exact original decision receipt replay, changed-body conflict, denial after evidence loss, canonical persisted expiry, and atomic invalidation of a corrected live predecessor. The native proof differs from this source only in the installed scenario's denial-code assertion.",
     "The prior read-only delegated review at 148970c0 reported no confirmed defect in its bounded scope. It did not run tests or approve the final candidate."
   ]
 }
