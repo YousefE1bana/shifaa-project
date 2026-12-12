@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "task": "T032",
+  "issue": 543,
+  "scope": "Synthetic review schema, structural invariants and forced RLS",
+  "status": "VERIFIED_LOCAL_PENDING_INTEGRATION",
+  "implementationCommit": "eca16f8a308029b000edbfd72e7c4a24f8ccbfd3",
+  "contractBasis": "us2-contract-basis.json",
+  "files": [
+    "supabase/migrations/20261112001205_f012_review.sql",
+    "infra/db/tests/feature-012-review-schema.sql",
+    "tools/verify-feature-012-migration-chain.mjs",
+    "tools/verify-feature-012-harness.mjs",
+    ".github/workflows/f012-migration-chain-candidate.yml"
+  ],
+  "approvedMigrationPath": "supabase/migrations/20261112001205_f012_review.sql",
+  "migrationSha256": "fe112596a0917a61a41fe0e17477692d8ddc647a7e3a2b2eb02fbcc9364871d4",
+  "assertionSha256": "5809c980fa91e8e5f3fb402f35e98b2fec27959055bba461323469126a7ecdda",
+  "profile": {
+    "runtime": "Node 24.22.1",
+    "databaseImage": "public.ecr.aws/supabase/postgres@sha256:99b1729aeb0bac314445024fc149fbd39306170b61dd50800ccf180327ab3459",
+    "isolation": "Pinned disposable PostgreSQL with no external networking or retained mounts",
+    "restrictedRoles": ["shifaa_api"]
+  },
+  "p1": "The caller supplies an explicit immutable expiry no later than creation plus thirty minutes and the earlier applicable bound. Structural guards enforce time, origin and roster ceilings. T033 evaluates earlier evidence invalidation and T034–T035 own current proof and protected mutations. Native TOTP freshness is independent of the assignment lease.",
+  "runs": [
+    {
+      "mode": "fresh",
+      "command": "node tools/verify-feature-012-harness.mjs --review-schema",
+      "testedSource": "eca16f8a308029b000edbfd72e7c4a24f8ccbfd3",
+      "exit": 0,
+      "migrationsApplied": 52,
+      "checks": {
+        "executed": 47,
+        "passed": 47,
+        "failed": 0,
+        "skipped": 0
+      },
+      "claimRace": {
+        "independentBackends": 2,
+        "winnerExit": 0,
+        "contenderExit": 3,
+        "contenderSqlstate": "55P03",
+        "staleRetryWrites": 0,
+        "committedHolders": 1
+      },
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t032-fresh-final.json",
+        "sha256": "62f3d7a9a5119cd1a9c317ef8aba63ae06bf220db2017c91596d8c4d28fc94f4"
+      }
+    },
+    {
+      "mode": "apply after the existing integrated migration chain",
+      "command": "node tools/verify-feature-012-harness.mjs --review-schema-upgrade",
+      "testedSource": "4714ebe465ec65f0e4afd8f19879d8986ad0646e",
+      "exit": 0,
+      "migrationsApplied": 52,
+      "checks": {
+        "executed": 47,
+        "passed": 47,
+        "failed": 0,
+        "skipped": 0
+      },
+      "claimRace": {
+        "independentBackends": 2,
+        "winnerExit": 0,
+        "contenderExit": 3,
+        "contenderSqlstate": "55P03",
+        "staleRetryWrites": 0,
+        "committedHolders": 1
+      },
+      "retainedResourcesPreserved": true,
+      "privateReceipt": {
+        "id": "t032-upgrade-final.json",
+        "sha256": "3eb756cceea255e509d715c67c9daf76cf2ba37c859e03d4e81f22f91bed95ec"
+      }
+    }
+  ],
+  "migrationVerifier": {
+    "command": "node --test tools/verify-feature-012-migration-chain.test.mjs",
+    "testedSource": "4714ebe465ec65f0e4afd8f19879d8986ad0646e",
+    "exit": 0,
+    "checks": {
+      "executed": 10,
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    "privateReceipt": {
+      "id": "t032-verifier.log",
+      "sha256": "b623a4abe3bd5e4b5f3de89dfe70d9b7f3b43ed579e74a9bd7b49aeaeb797df2"
+    }
+  },
+  "sourceFence": {
+    "command": "node tools/verify-feature-012-harness.mjs --source-fence",
+    "testedSource": "4714ebe465ec65f0e4afd8f19879d8986ad0646e",
+    "exit": 0,
+    "status": "PASS_SOURCE_FENCE_SQL",
+    "retainedResourcesPreserved": true,
+    "privateReceipt": {
+      "id": "t032-source-fence.json",
+      "sha256": "a52cce1955133bbc084d6a9c6fa164eb988a02da79bc9ef2e3e2f2276e382c07"
+    }
+  },
+  "priorFailure": {
+    "testedSource": "0dc33e2cfa9ccab7195d5df091a45ffcdc0ecaef",
+    "sqlExit": 3,
+    "stage": "Synthetic T2 setup",
+    "observation": "The seed omitted mechanism_manifest_digest and source_set_revision. The validation stopped before assertion execution. The corrected source was rerun."
+  },
+  "limits": [
+    "Non-owner checks use actual shifaa_api session authorization. The SELECT grants that isolate the RLS predicate are confined to the test transaction.",
+    "Two independent database backends demonstrated structural contention. Future T035 owns guarded application mutation and receipt behavior.",
+    "The decision fixture seeds synthetic audit evidence structurally. T035 owns application-side signature evidence and effects.",
+    "T034 supplies case-bound RLS and verification under eligible reviewer context. T035 and T036 own the five approved use cases and installed routes."
+  ],
+  "independentTechnicalReview": "PENDING",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED"
+}

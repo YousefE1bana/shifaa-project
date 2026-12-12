@@ -1,0 +1,193 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-11",
+  "branch": "codex/issue-541-t031-us2-review",
+  "startingMain": "3f53ff6ef8386ed25595f8941d67d14fecc05fba",
+  "scope": "T031 to T033, F012 US2 normal pharmacist review",
+  "currentCandidateEvidence": "us2-review-corrections.md",
+  "assessment": "not_fully_checked",
+  "status": "AUTHORITY_VERIFIED_IMPLEMENTATION_AUTHORIZED",
+  "authorityVerification": {
+    "recordedAt": "2026-12-11",
+    "verifiedMain": "3f53ff6ef8386ed25595f8941d67d14fecc05fba",
+    "branch": "codex/issue-541-t031-us2-review",
+    "startingCommit": "2d8e79f7e00864b85c03c0c10f3343a35efa7c96",
+    "priorRecord": {
+      "status": "CONTRACT_BASIS_RECORDED_NOT_IMPLEMENTED",
+      "sha256": "0e29aee88d58f67e3c5a674f5a5a7e96e13fd3984e5c88eb7e37a55148f3c1ef",
+      "interpretation": "The sources, resolvedDecisions, openQuestions and nextActions below preserve the initial readback. The migration-path and fixed request-duration entries in resolvedDecisions, the provisional T032 relation-count locator, and the implementation steps in nextActions are superseded. Apply the approved 01205 migration, five-relation contract, explicit bounded request expiry and task order in authorityVerification."
+    },
+    "activeSpecification": {
+      "path": "spec.md",
+      "revision": "0.4.0-spec-approval-candidate",
+      "approval": "readiness/specification-approval-2026-10-23.md",
+      "integratedCommit": "d62ec5d15d831552065da256ab7041e7f227964f",
+      "sha256": "f4d2e7f1113467f5997e27809394c7f03a191dba276bfc895e0398a1bb8fa15a"
+    },
+    "activeDataModel": {
+      "path": "data-model.md",
+      "integratedCommit": "d62ec5d15d831552065da256ab7041e7f227964f",
+      "sha256": "c701cc178447cc683f73dedef2f77591e476c40c7f4367822c1ac63098fc7b14",
+      "approval": "readiness/plan-approval-2026-11-12.md",
+      "integration": "readiness/post-merge-plan-approval-2026-11-12.md",
+      "qualifiedBy": {
+        "path": "contract-amendment/plan-closure-consolidated-v0.2.0.md",
+        "sha256": "85d2f5ba8c9c640b500a2aaded34f0fb895610eb6c5f4c73da53094ce766be3e"
+      }
+    },
+    "approvedOpenApi": {
+      "path": "contracts/openapi.yaml",
+      "revision": "0.7.0-final-product-reconciliation",
+      "sha256": "c135c26a4e897a86d6d37ea756e46904a83c5fcc55387003ceeb71c97635fb9d",
+      "operations": {
+        "acknowledgeWarning": "POST /v1/detected-issues/{issueId}/acknowledgements",
+        "requestContraindicatedOverride": "POST /v1/detected-issues/{issueId}/override-requests",
+        "decideOverride": "POST /v1/override-requests/{overrideId}/decisions",
+        "getOverrideReviewCases": "GET /v1/override-review-cases",
+        "transitionOverrideReviewAssignment": "POST /v1/override-requests/{overrideId}/assignment-transitions"
+      }
+    },
+    "roadmap": {
+      "path": "docs/governance/SHIFAA-Remaining-Specs-Roadmap.md",
+      "scope": "F012 owns prescription safety and governed overrides. FR-SAFE-004, FR-SAFE-005 and FR-SAFE-006 are within its closure scope. FR-SAFE-009 and FR-SAFE-010 remain prerequisites. Dispensing and final substitution remain outside F012.",
+      "reviewerSuccessor": "F012-REVIEWER-CONTRACT/0.1.0",
+      "reviewerIntegrationCommit": "e7e606532c97568fa17d1e98c4160b84390db9d5",
+      "graduationRestoration": "decisions/f012-graduation-scope-restoration-2026-12-07.md"
+    },
+    "findings": {
+      "separateClocks": "Under consolidated §§4–5, the whole-second five-minute native TOTP freshness ceiling is inclusive. The nonrenewable assignment ends at the earliest of claim plus five minutes, request expiry, designation end, or applicable authority invalidation. Equality at the assignment or request deadline is expired.",
+      "migration": "Current tasks.md T032 and Issue #543 already name supabase/migrations/20261112001205_f012_review.sql. The referenced harness pattern is for sealed predecessor migrations. The active F012 additive chain has separate explicit path and hash bindings. Five relations are assigned to T032.",
+      "currentRoutes": "The existing F012 route registration serves the three unsigned prescribing operations. Runtime patterns can be reused where compatible, with methods and paths taken from the approved OpenAPI.",
+      "t030": "PR #696 is merged and the integrated task ledger and t030.json record acceptance. Issue #541 still shows OPEN. No T030 source or evidence was edited."
+    },
+    "blockingDecisions": [
+      {
+        "topic": "Override request expiry",
+        "approved": "P1 in readiness/product-p1-p2-p3-approval-2026-10-23.md and consolidated v0.2.0 §5 require an explicit immutable expiry no later than creation plus thirty minutes, bounded by earlier applicable expiry. NormalOverrideRequest requires expiresAt.",
+        "mandate": "The requested exact creation plus thirty minutes would exclude shorter contract-valid values and could override an earlier applicable bound.",
+        "requiredDisposition": "Use the approved P1 bound or provide the approved successor for expiry and the corresponding wire contract."
+      },
+      {
+        "topic": "Task boundaries and acceptance",
+        "approved": "T031 authors tests, T032 implements schema, and T033 implements pure policy after T032. T034 owns case-bound S4 authorization, T035 owns atomic review services, and T036 owns five review route branches including acknowledgeWarning.",
+        "mandate": "Implementing the policy during T031 and requiring four installed routes by T033 crosses the approved task order and the T034 authorization dependency.",
+        "requiredDisposition": "Preserve T031–T033 with route cases deferred to the owning tasks, or authorize a T031–T036 scope with the existing dependency order and all five approved review operations."
+      }
+    ],
+    "scopeDecision": {
+      "source": "Product Owner instruction in the assignment conversation after the authority readback",
+      "expiry": "Preserve P1 and the required explicit immutable expiresAt. The thirty-minute ceiling and any earlier applicable bound both apply. Native TOTP freshness and assignment expiry are separate.",
+      "authorized": "T031 test authoring, T032 review schema and forced RLS, T033 pure review policy in ledger dependency order.",
+      "deferred": "T034 case-bound authorization, T035 atomic operations including acknowledgeWarning, and T036 route registration and installed route testing. Preserve all five operation mappings for those tasks."
+    },
+    "execution": "Authority verification and primary reconciliation completed. The recorded scope decision resolves both blockers. Scope remains synthetic engineering, with independent assurance #658 open, assessment not_fully_checked and clinical and production readiness NOT_APPROVED."
+  },
+  "sources": [
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/spec.md",
+      "used": {
+        "lines 183-185": "FR-SAFE-004/005/006 requirement statements",
+        "lines 240-268": "guarded transition table and independence rules; every action re-evaluates native session, action, purpose, facility, roster validity, independence and evidence",
+        "line 63 and 80": "assignment lease, request lifetime, separate mechanism clock; equality at expiry denies"
+      }
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/data-model.md",
+      "used": {
+        "§1 lines 10-14": "identity, version, digest, protected payload, RESTRICT FK rules",
+        "§2 lines 27-31": "exact proposed columns for warning_acknowledgements, override_requests, override_review_lanes, override_review_assignments, override_review_decisions",
+        "§3 lines 41-43": "clinicalEvidenceDigest and relianceDigest composition",
+        "§4 lines 49-60": "claim/release/takeover/decision guards and denied behavior",
+        "§5 lines 86-108": "lock ranks, race outcomes including decision/release and equality expiry",
+        "§6 lines 111-123": "forced RLS and field disclosure ceilings"
+      }
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/tasks.md",
+      "used": {
+        "T031": "policy boundaries 5/30 minutes, min rule, equality expired, no renewal; normal review claim/release/takeover/reject; independence; AC-04/05/06/08/10",
+        "T032": "four review tables, capture relations, forced RLS, named functions, non-owner negatives",
+        "T033": "four narrow mutations, reject blocks sign, one valid holder, stale conflict without old payload"
+      }
+    },
+    {
+      "path": "specs/012-prescription-safety-governed-overrides/contracts/openapi.yaml",
+      "used": {
+        "lines 530-560": "POST /detected-issues/{issueId}/override-requests (requestContraindicatedOverride)",
+        "lines 604-650": "POST /override-requests/{overrideId}/decisions (decideOverride, approve or reject only)",
+        "lines 955-1000": "GET /override-review-cases (getOverrideReviewCases, scoped metadata only)",
+        "lines 1103-1160": "POST /override-requests/{overrideId}/assignment-transitions (transitionOverrideReviewAssignment: claim, release_own, takeover_invalid; server-derived assignee; initial assignmentVersion 1; no clinical payload)"
+      }
+    },
+    {
+      "path": "packages/core/src/feature-012",
+      "used": {
+        "digests.ts": "relianceDigest already exists and is the decision binding input",
+        "prescribing-policy.ts": "pure policy style, closed value sets, no runtime I/O",
+        "index.ts": "public export surface"
+      }
+    },
+    {
+      "path": "supabase/migrations/20261112001204_f012_prescribing.sql",
+      "used": {
+        "lines 181-378": "established pattern: clinical tables, forced RLS loop over relations, per-relation shifaa_api SELECT policies, executor role grants"
+      }
+    },
+    {
+      "path": "supabase/migrations/20261112001216_f012_prescribing_routes.sql",
+      "used": {
+        "lines 5-79": "route-level policies and dedicated executor with fixed search_path; EXECUTE granted only to shifaa_api"
+      }
+    }
+  ],
+  "resolvedDecisions": [
+    {
+      "decision": "Migration is authored as supabase/migrations/20261112001217_f012_review.sql, not infra/db/migrations/feature-012-review.sql",
+      "basis": "tools/verify-feature-012-harness.mjs asserts the filename pattern ^supabase/migrations/\\d{14}_[a-z0-9_]+\\.sql$ and every F012 schema migration since T023 lives there",
+      "effect": "tasks.md wording for the path is stale; the deliverable is unchanged"
+    },
+    {
+      "decision": "Assignment deadline is exactly min(claimed_at + 5 minutes, request.expires_at, designation.valid_until, plus any earlier evidence invalidity)",
+      "basis": "data-model §2 override_review_assignments and §4 claim/expiry rows",
+      "effect": "the deadline is derived from immutable claimed_at at read time and never materialized as extendable authority"
+    },
+    {
+      "decision": "Request deadline is immutable created_at + 30 minutes with no extension, and equality now >= deadline denies",
+      "basis": "data-model §2 override_requests and §4 expiry rows",
+      "effect": "replay and heartbeat recompute the same deadline; no renewal path is exposed"
+    },
+    {
+      "decision": "Independence compares underlying persons, not accounts; a second account of an already involved person cannot claim or decide",
+      "basis": "spec lines 260-261 and AC-06",
+      "effect": "policy preflight takes person identities for requester, attending, second physician and pharmacist"
+    },
+    {
+      "decision": "Reject is terminal for the request and blocks signing; a second terminal or late decision is denied rather than rewritten",
+      "basis": "data-model §4 lane decision and sign rows",
+      "effect": "T033 adds the reject path only; approve remains bound to the US2 lane decision without exercising sign"
+    },
+    {
+      "decision": "Assignment transitions stay a single narrow operation with claim, release_own and takeover_invalid only, and the assignee is always server-derived",
+      "basis": "OpenAPI transitionOverrideReviewAssignment and data-model §4",
+      "effect": "no caller-supplied assignee and no fourth transition"
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Does T031's 'less than 5 min availability' mean the native qualifying-factor freshness ceiling or the assignment lease window?",
+      "resolution": "The OpenAPI authorization clause refers to a qualifying factor of at most 5 minutes while data-model §2 refers to a 5-minute assignment lease; both must hold, so the tests assert the native freshness probe and the lease boundary separately rather than merging them",
+      "blocking": false
+    },
+    {
+      "question": "Which route paths does the runtime expose for the four review operations before generated-client publication?",
+      "resolution": "Follow the installed T026 prescribing-route pattern in services/api/src/modules/feature-012 rather than inventing new paths",
+      "blocking": false
+    }
+  ],
+  "nextActions": [
+    "T031: author review-policy tests plus the pure policy module for the 5/30 minute boundaries, min rule, equality expiry, no renewal, independence and transition preflight",
+    "T031: author normal review integration tests for claim, release, takeover and reject, including the second-account self-review negative",
+    "T032: author the review migration with forced RLS, route policies, named functions and non-owner SQL negatives",
+    "T033: author the four narrow mutations with reject blocking sign, one valid holder and stale-binding conflict without old payload"
+  ]
+}
