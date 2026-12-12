@@ -649,6 +649,7 @@ async function runInstalledReviewerCurrentness() {
         { action: 'decideOverride' | 'transitionOverrideReviewAssignment' }
       >,
       ifMatch: string,
+      afterReadback?: (tx: TransactionSql) => Promise<void>,
     ) {
       const repository = new PostgresIdentityRepository(url);
       try {
@@ -734,6 +735,7 @@ async function runInstalledReviewerCurrentness() {
                   binding: evidenceRevision,
                 });
               }
+              await afterReadback?.(tx);
             }
           },
           async authorizeReplay() {
@@ -1440,6 +1442,42 @@ async function runInstalledReviewerCurrentness() {
       asReviewer(native, terminal),
     );
 
+    const releaseCase = await api.begin(async (tx) => {
+      await configureNative(tx, claimNative, 'PHA');
+      await retainSourceWriter(tx, subject);
+      return readNormalReviewCase(tx, claimNative);
+    });
+    assert.ok(releaseCase && releaseCase.policy.requestState === 'rejected');
+    let releaseGuardObserved = false;
+    await assert.rejects(
+      runReviewerEffect(
+        claimNative,
+        {
+          ...claimEffect,
+          reviewCase: releaseCase,
+          ref: assignment,
+          resourceVersion: 4,
+          assignmentVersion: 4,
+          body: { ...releaseCase.policy.binding, lane: 'pharmacist', action: 'release_own' },
+        },
+        '"3"',
+        async (tx) => {
+          const released = await readNormalReviewCase(tx, claimNative);
+          assert.equal(released?.policy.holder.status, 'unassigned');
+          assert.equal(released?.policy.decisionState, 'rejected');
+          assert.equal(released?.policy.binding.assignmentVersion, 4);
+          releaseGuardObserved = true;
+          throw new Error('Synthetic release receipt fault');
+        },
+      ),
+      /Synthetic release receipt fault/,
+    );
+    assert.equal(releaseGuardObserved, true);
+    assert.deepEqual(await asReviewer(decisionNative, terminal, committedDecisionId), {
+      status: 'valid',
+      binding: evidenceRevision,
+    });
+    cases.push('normal-own-terminal-release-and-receipt-fault-preserve-original-history');
     // An independent writer holds the real rank-zero fence; require an
     // observed lock wait and retry the read only from its fresh transaction.
     let ready!: (pid: number) => void;
