@@ -1,6 +1,3 @@
-model = "gpt-6-luna"
-model_reasoning_effort = "medium"
-
 [agents]
 enabled = true
 default_subagent_model = "gpt-6-luna"
