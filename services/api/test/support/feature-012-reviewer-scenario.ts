@@ -1644,6 +1644,20 @@ async function runInstalledReviewerCurrentness() {
           assert.equal(released?.policy.decisionState, 'approved');
           assert.equal(released?.policy.requestState, 'invalidated');
           assert.equal(released?.policy.binding.assignmentVersion, releaseVersion);
+          await configureNative(tx, decisionNative, 'PHA');
+          assert.deepEqual(
+            await validateCapturedReview(
+              tx,
+              decisionNative,
+              {
+                ...terminal,
+                requestVersion: releaseVersion,
+                assignmentVersion: releaseVersion,
+              },
+              committedDecisionId,
+            ),
+            { status: 'invalid' },
+          );
           releaseGuardObserved = true;
           throw new Error('Synthetic release receipt fault');
         },
@@ -1866,6 +1880,11 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(currentRequest.status, 201);
       const checkWithCurrentFacts = await captureCorrectedIssue(3, true);
       assert.equal(checkWithCurrentFacts.revisionId === newerIssue.revisionId, true);
+      const priorNative = await makeNative(prescriberToken, prescriber, {
+        caseId: newerIssue.issueId,
+        action: 'requestContraindicatedOverride',
+      });
+      assert.equal((await readIssue(priorNative))?.sourceStatus, 'current');
       await assert.rejects(
         requestSuccessor(
           {
@@ -1875,6 +1894,7 @@ async function runInstalledReviewerCurrentness() {
           currentRequest.targetId,
           60,
         ),
+        { code: 'version-conflict' },
       );
       const [priorCheck] = await owner<{ requestData: string; laneData: string; live: boolean }[]>`
         SELECT (to_jsonb(old) - ARRAY['version','state','updated_at'])::text AS "requestData",
@@ -1883,11 +1903,18 @@ async function runInstalledReviewerCurrentness() {
         WHERE old.id = ${currentRequest.targetId}::uuid
       `;
       assert.ok(priorCheck?.live);
-      await changeHead(digest(['material source change after same-revision check']));
+      await fixtureWriter(
+        (tx) => tx`
+        UPDATE f012_s4_fixture.heads SET head = ${digest(['material synthetic allergy change'])},
+          member = ${randomUUID()}::uuid, updated_at = clock_timestamp()
+        WHERE producer = ${allergy.producer}
+      `,
+      );
       const checkedIssue = await captureCorrectedIssue(3, true);
       assert.equal(checkedIssue.revisionId === newerIssue.revisionId, true);
       assert.equal(checkedIssue.snapshotId !== newerIssue.snapshotId, true);
       assert.equal(checkedIssue.evidenceRevision !== newerIssue.evidenceRevision, true);
+      assert.equal((await readIssue(priorNative))?.sourceStatus, 'stale');
       const setPriorContract = (contract: string) =>
         fixtureWriter(
           (tx) => tx`
@@ -1897,7 +1924,10 @@ async function runInstalledReviewerCurrentness() {
         );
       await setPriorContract('wrong');
       try {
-        await assert.rejects(requestSuccessor(checkedIssue, currentRequest.targetId, 60));
+        assert.equal((await readIssue(priorNative))?.sourceStatus, 'unavailable');
+        await assert.rejects(requestSuccessor(checkedIssue, currentRequest.targetId, 60), {
+          code: 'permission-denied',
+        });
         const [unproven] = await owner<{ unchanged: boolean }[]>`
           SELECT old.state = 'live' AND old.version = 1 AND clock_timestamp() < old.expires_at
             AND NOT EXISTS (SELECT FROM clinical.override_requests next WHERE next.predecessor_request_id = old.id) AS unchanged
