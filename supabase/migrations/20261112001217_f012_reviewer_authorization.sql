@@ -185,6 +185,14 @@ REVOKE ALL ON FUNCTION clinical.f012_s4_source_facts_v1(uuid,uuid,uuid,bytea,tex
 GRANT EXECUTE ON FUNCTION clinical.f012_s4_source_facts_v1(uuid,uuid,uuid,bytea,text,text,text,text),
   clinical.f012_read_generation_v1(uuid,uuid,text,text,text,boolean) TO shifaa_f012_review_executor;
 
+-- Both authority and captured-source eligibility expire at equality.
+CREATE FUNCTION clinical.f012_s4_before_cutoff_v1(observed_at timestamptz, cutoff timestamptz)
+RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SET search_path = ''
+AS $fn$ SELECT observed_at < cutoff $fn$;
+REVOKE ALL ON FUNCTION clinical.f012_s4_before_cutoff_v1(timestamptz,timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION clinical.f012_s4_before_cutoff_v1(timestamptz,timestamptz)
+  TO shifaa_f012_review_executor;
+
 CREATE FUNCTION clinical.f012_s4_validate_case_v1(
   p_deployment uuid, p_epoch uuid, p_instance uuid, p_subject uuid, p_session uuid, p_person uuid,
   p_jwt_exp bigint, p_totp bigint,
@@ -306,7 +314,8 @@ BEGIN
       AND (roster.roster_revision, roster.designation_version)
         = (held.roster_revision, held.designation_version)
       AND (p_roster_revision IS NULL OR roster.roster_revision = p_roster_revision);
-  IF NOT FOUND OR action_at >= LEAST(held.request_ends, held.prescription_ends, held.lease_ends, eligible.valid_until) THEN
+  IF NOT FOUND OR clinical.f012_s4_before_cutoff_v1(action_at,
+    LEAST(held.request_ends, held.prescription_ends, held.lease_ends, eligible.valid_until)) IS NOT TRUE THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text;
     RETURN;
   END IF;
@@ -388,12 +397,14 @@ BEGIN
       RETURN;
   END;
   checked_at := pg_catalog.clock_timestamp();
-  IF checked_at >= LEAST(held.request_ends, held.prescription_ends, held.lease_ends, eligible.valid_until) THEN
+  IF clinical.f012_s4_before_cutoff_v1(checked_at,
+    LEAST(held.request_ends, held.prescription_ends, held.lease_ends, eligible.valid_until)) IS NOT TRUE THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text;
     RETURN;
   END IF;
 
-  IF checked_at < source_eligible_from OR checked_at >= source_eligible_until THEN
+  IF checked_at < source_eligible_from
+    OR clinical.f012_s4_before_cutoff_v1(checked_at, source_eligible_until) IS NOT TRUE THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text;
   ELSIF missing_proof THEN
     RETURN QUERY SELECT 'unavailable'::text, NULL::text;

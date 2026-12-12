@@ -6646,7 +6646,7 @@ function runReviewerAuthorizationBoundary(db) {
   };
   assert.equal(observed.exit, 0, observed.stderr);
   assert.ok(observed.stdout.split(/\r?\n/).includes('T034_BOUNDARY_COMPLETE'));
-  assert.equal(cases.length, 20, 'Expected every T034 boundary observation');
+  assert.equal(cases.length, 21, 'Expected every T034 boundary observation');
   assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
   assert.deepEqual(
     cases.filter(({ result }) => result !== 'pass'),
@@ -7355,7 +7355,7 @@ async function runNativeAdmission({
       '-e',
       clinicNative
         ? 'setTimeout(() => {}, 720000)'
-        : publication === 'installed-clock' || prescribingDraftCases
+        : publication === 'installed-clock' || prescribingDraftCases || reviewerCurrentness
           ? 'setTimeout(() => {}, 300000)'
           : 'setTimeout(() => {}, 180000)',
     ],

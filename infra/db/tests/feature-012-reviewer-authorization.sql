@@ -69,6 +69,9 @@ SELECT pg_temp.t034_check('executor-cannot-open-protected-capture',
   AND NOT has_any_column_privilege('shifaa_f012_review_executor', 'clinical.f012_evidence_members',
     'SELECT'));
 
+SELECT pg_temp.t034_check('exact-current-authority-and-evidence-cutoff-is-expired',
+  NOT clinical.f012_s4_before_cutoff_v1('2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')
+  AND clinical.f012_s4_before_cutoff_v1('2026-12-11T23:59:59.999999Z', '2026-12-12T00:00:00Z'));
 SELECT pg_temp.t034_check('executor-no-treating-source-privileges',
   NOT has_function_privilege('shifaa_f012_review_executor',
     'clinical.f012_f011_evidence_batch_v1(uuid,uuid,uuid,uuid,uuid,text,uuid)', 'EXECUTE')

@@ -52,6 +52,11 @@ export function verifyApprovedScenario<Control extends 'W-M' | 'N'>(context: Con
     '52dd389af1c6baa827baf341a22a455194c4aec44e8ae56adc08c6a4923e5a3d',
   );
   const control = JSON.parse(vectors.toString()).controls[context];
+  assert.equal(control.origin, 'trusted-synthetic-fixture');
+  assert.equal(control.caseId, 'SYNTHETIC_CASE_0001');
+  assert.equal(control.evidence.caseId, control.caseId);
+  assert.equal(control.context, context);
+  assert.equal(control.evidence.context, context);
   assert.equal(control.evidence.allergyHistory, 'declared-synthetic-zero');
   assert.equal(control.evidence.medicationHistory, 'declared-synthetic-zero');
   assert.equal(control.evidence.completeness, 'T2');

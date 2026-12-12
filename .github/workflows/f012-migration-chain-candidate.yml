@@ -11,6 +11,12 @@ on:
       - 'supabase/migrations/20261112001205_f012_review.sql'
       - 'infra/db/tests/feature-012-prescribing-schema.sql'
       - 'infra/db/tests/feature-012-review-schema.sql'
+      - 'supabase/migrations/20261112001217_f012_reviewer_authorization.sql'
+      - 'infra/db/tests/feature-012-reviewer-*.sql'
+      - 'services/api/src/adapters/postgres/feature-012-review.ts'
+      - 'services/api/src/modules/feature-012/reviewer-authorization*.ts'
+      - 'services/api/test/support/feature-012-reviewer-scenario.ts'
+      - 'services/api/test/support/feature-012-draft-scenario.ts'
       - 'supabase/migrations/20261112001210_f012_receipt_executor_isolation.sql'
       - 'infra/db/tests/feature-012-source-fence.sql'
       - 'infra/db/tests/feature-012-roster.sql'
@@ -154,6 +160,38 @@ jobs:
             passed: cases.filter(({ result }) => result === 'pass').length,
             failed: cases.filter(({ result }) => result === 'fail').map(({ name }) => name),
             coordinator: r.coordinator?.cases,
+          }, null, 2));
+          NODE
+            test "$result" -eq 0 || exit "$result"
+          done
+      - name: Verify S4 reviewer authority and captured-evidence currentness when affected
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- supabase/migrations/20261112001217_f012_reviewer_authorization.sql 'infra/db/tests/feature-012-reviewer-*.sql' services/api/src/adapters/postgres/feature-012-review.ts 'services/api/src/modules/feature-012/reviewer-authorization*.ts' services/api/test/support/feature-012-reviewer-scenario.ts services/api/test/support/feature-012-draft-scenario.ts; then
+            exit 0
+          fi
+          for mode in reviewer-authority-native reviewer-currentness; do
+            set +e
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
+            result=$?
+            set -e
+            node --input-type=module - "$RUNNER_TEMP/$mode.json" <<'NODE' > ".tmp/f012-candidate-evidence/$mode-summary.json"
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const r = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          assert.equal(r.base, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request.head.sha);
+          const { reviewerFixture, reviewerCurrentness, sourceSha256 } = r.prescribingRoutes ?? {};
+          console.log(JSON.stringify({
+            testedHead: r.base,
+            status: r.status,
+            stage: r.stage,
+            resourcesPreserved: r.preservation?.matches,
+            forcedRlsBoundary: r.reviewerAuthorizationBoundary?.cases,
+            nativeAuthority: r.reviewerAuthorityNative?.cases,
+            currentness: reviewerCurrentness?.cases,
+            fixtureSha256: reviewerFixture?.sha256,
+            sourceArchiveSha256: sourceSha256,
           }, null, 2));
           NODE
             test "$result" -eq 0 || exit "$result"

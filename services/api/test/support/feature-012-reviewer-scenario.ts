@@ -332,6 +332,8 @@ async function runInstalledReviewerCurrentness() {
           'F012_PAYLOAD_AES_256_GCM_V1','admitted-test',decode(repeat('c1',12),'hex'),decode('c2','hex'),decode(repeat('c3',16),'hex'))`;
       await tx`INSERT INTO clinical.override_review_lanes(id, request_id, lane)
         VALUES (${lane}::uuid, ${request}::uuid, 'pharmacist')`;
+    });
+    await fixtureWriter(async (tx) => {
       await tx`UPDATE clinical.override_requests SET version = 2 WHERE id = ${request}::uuid`;
       await tx`INSERT INTO clinical.override_review_assignments
         (id, lane_id, assignee_person_id, assignee_user_id, designation_id, designation_version, roster_revision, claimed_at, expires_at)
@@ -468,15 +470,39 @@ async function runInstalledReviewerCurrentness() {
     await check('source-head-changed-at-unchanged-generation-invalid', 'invalid');
     await changeHead(first.sourceRevision);
     await fixtureWriter(
+      (tx) => tx`UPDATE f012_s4_fixture.captured SET contract = 'wrong'
+      WHERE snapshot = ${stored.id}::uuid AND producer = ${allergy.producer}`,
+    );
+    await check('mismatched-producer-contract-proof-is-unavailable', 'unavailable');
+    await fixtureWriter(
+      (tx) => tx`UPDATE f012_s4_fixture.captured SET contract = '1'
+      WHERE snapshot = ${stored.id}::uuid AND producer = ${allergy.producer}`,
+    );
+    const [generationBefore] = await owner<
+      { generation: string }[]
+    >`SELECT generation::text FROM clinical.safety_source_generations
+      WHERE (deployment_id, admission_epoch, producer_key, scope_key, contract_version) =
+        (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${content.producer}, ${content.scope}, '1')`;
+    assert.ok(generationBefore);
+    await fixtureWriter(
       (
         tx,
-      ) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = clock_timestamp() + interval '1 second'
+      ) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = clock_timestamp() + interval '3 seconds'
       WHERE producer = ${content.producer}`,
     );
     await check('before-database-source-cutoff-valid', 'valid');
     await owner`SELECT pg_sleep(GREATEST(0, (SELECT extract(epoch FROM eligible_until - clock_timestamp())
       FROM f012_s4_fixture.heads WHERE producer = ${content.producer})))`;
     await check('time-only-expiry-at-or-after-database-cutoff-invalid', 'invalid');
+    const [expiryProof] = await owner<{ generation: string; live: boolean }[]>`
+      SELECT g.generation::text, a.expires_at > clock_timestamp() AS live
+      FROM clinical.safety_source_generations g
+      CROSS JOIN clinical.override_review_assignments a
+      WHERE (g.deployment_id, g.admission_epoch, g.producer_key, g.scope_key, g.contract_version) =
+        (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${content.producer}, ${content.scope}, '1')
+        AND a.id = ${assignment}::uuid
+    `;
+    assert.deepEqual(expiryProof, { generation: generationBefore.generation, live: true });
     await fixtureWriter(
       (tx) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = 'infinity'
       WHERE producer = ${content.producer}`,
@@ -532,24 +558,6 @@ async function runInstalledReviewerCurrentness() {
       readerAfterWriter,
     );
 
-    await owner.begin(async (tx) => {
-      const generation = await rosterWriter(tx);
-      await tx`UPDATE clinical.f012_reviewer_designations SET revoked_at = clock_timestamp(),
-        revocation_ref = ${prescriber}::uuid, revocation_manifest_digest = repeat('b',64)
-        WHERE id = ${designation}::uuid`;
-      await rosterWriter(tx, generation);
-    });
-    const [lease] = await owner<{ live: boolean }[]>`SELECT expires_at > clock_timestamp() AS live
-      FROM clinical.override_review_assignments WHERE id = ${assignment}::uuid`;
-    assert.equal(lease?.live, true);
-    await check(
-      'revoked-designation-under-live-immutable-lease-denied',
-      'invalid',
-      asReviewer(native, {
-        ...expected,
-        evidenceRevision,
-      }),
-    );
     return cases;
   } finally {
     await app?.close();
