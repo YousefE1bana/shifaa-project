@@ -6481,6 +6481,11 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
   );
   const entry = 'services/api/test/support/feature-012-reviewer-scenario.ts';
   const spec = 'specs/012-prescription-safety-governed-overrides/';
+  const approval = spec + 'decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md';
+  const approvalHash = createHash('sha256')
+    .update(readFileSync(safeSource(root, approval)))
+    .digest('hex');
+  assert.equal(approvalHash, 'bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5');
   result.sourceSha256 = stageLinkedCoreApi(probe, [
     entry,
     'tools/provision-feature-012-roster.mjs',
@@ -6515,7 +6520,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
   );
   assert.equal(
     result.reviewerCurrentness.cases.length,
-    mechanismContext === 'N' ? 44 : 10,
+    mechanismContext === 'N' ? 45 : 10,
     'Every installed reviewer or warning-effect observation',
   );
   assert.equal(
@@ -6567,7 +6572,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
   const reviewSuccessors = additivePaths.filter((path) =>
-    /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt)\.sql$/.test(
+    /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection)\.sql$/.test(
       path,
     ),
   );

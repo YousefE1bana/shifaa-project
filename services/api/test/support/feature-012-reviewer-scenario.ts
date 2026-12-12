@@ -242,6 +242,7 @@ async function runInstalledReviewerCurrentness() {
       },
     };
 
+    const payloadKey = randomBytes(32);
     const config = loadConfig({
       NODE_ENV: 'test',
       AUTH_ADAPTER: 'supabase',
@@ -257,7 +258,7 @@ async function runInstalledReviewerCurrentness() {
       F012_WRITER_ADMISSION_EPOCH: admissionEpoch,
       F012_US1_SYNTHETIC_ENABLED: 'true',
       F012_US1_AUTH_INSTANCE_ID: instanceId,
-      F012_US1_PAYLOAD_KEY: randomBytes(32).toString('base64'),
+      F012_US1_PAYLOAD_KEY: payloadKey.toString('base64'),
     });
     ({ app } = await buildApp({
       config,
@@ -548,7 +549,6 @@ async function runInstalledReviewerCurrentness() {
           continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
           idempotencyKey: randomBytes(32),
           protection,
-          detail: async () => undefined,
         });
         const request = {
           context: native,
@@ -770,8 +770,8 @@ async function runInstalledReviewerCurrentness() {
       }
     }
     const requestProtection = createLocalFeature012PayloadProtection(
-      'synthetic-normal-review',
-      randomBytes(32),
+      'synthetic-us1-v1',
+      payloadKey,
     );
     const requestRepository = new PostgresIdentityRepository(url);
     try {
@@ -780,7 +780,6 @@ async function runInstalledReviewerCurrentness() {
         continuity: new PostgresIdentityContinuityService(requestRepository, randomBytes(32), 'ci'),
         idempotencyKey: randomBytes(32),
         protection: requestProtection,
-        detail: async () => undefined,
       });
       const [time] = await owner<{ expiry: string }[]>`
         SELECT (clock_timestamp() + interval '8 minutes')::text AS expiry
@@ -1071,6 +1070,34 @@ async function runInstalledReviewerCurrentness() {
       binding: evidenceRevision,
     });
     cases.push('r1-exact-current-holder-selector-validates');
+    const detailRepository = new PostgresIdentityRepository(url);
+    try {
+      const service = createPostgresReviewService({
+        repository: detailRepository,
+        continuity: new PostgresIdentityContinuityService(detailRepository, randomBytes(32), 'ci'),
+        idempotencyKey: randomBytes(32),
+        protection: requestProtection,
+      });
+      const result = await service.getOverrideReviewCases(
+        { context: native, requestId: randomUUID() },
+        { view: 'detail', ...detailSelector },
+      );
+      assert.ok(
+        'case' in result,
+        'Assigned reviewer receives detail through the composed SQL service',
+      );
+      assert.equal(result.case.overrideRef === request, true);
+      assert.equal(result.items.length, 1);
+      assert.equal(result.items[0]?.itemRef === stored.item, true);
+      assert.equal(result.overallAssessment, 'not_fully_checked');
+      const mechanismProof = result.evidence.find((member) => 'scenarioApprovalRef' in member);
+      assert.ok(mechanismProof && 'scenarioApprovalRef' in mechanismProof);
+      assert.equal(mechanismProof.scenarioApprovalRef, 'bfcf90d6-b90f-838b-bfc6-62513efbb76f');
+      assert.equal(mechanismProof.mechanismManifestDigest === mechanism.manifestDigest, true);
+      cases.push('r1-assigned-detail-opens-only-bound-item-and-reviewed-approval');
+    } finally {
+      await detailRepository.close();
+    }
     assert.deepEqual(await checkDetail(native, staleDetail), { status: 'conflict' });
     cases.push('r1-current-holder-stale-selector-conflicts-without-binding');
     const unassignedNative = await makeNative(foreignAuth.token, foreign);

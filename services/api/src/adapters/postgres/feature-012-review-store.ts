@@ -24,7 +24,7 @@ import {
   resolveNormalReviewCaseScope,
   retainNormalReviewCase,
 } from './feature-012-review-assignment.js';
-import { validateReviewDetailSelector } from './feature-012-review-detail.js';
+import { readReviewDetail, validateReviewDetailSelector } from './feature-012-review-detail.js';
 import { discoverNormalReviews } from './feature-012-review-discovery.js';
 import {
   appendReviewOutbox,
@@ -124,11 +124,9 @@ function mapWriteFailure(error: unknown): never {
 export function postgresReviewStore({
   protection,
   read,
-  detail,
 }: {
   protection: Feature012PayloadProtection;
   read: ReviewStore<TransactionSql>['read'];
-  detail: ReviewStore<TransactionSql>['detail'];
 }): ReviewStore<TransactionSql> {
   return {
     async retainSources(tx, { context }, _command, lockGeneration) {
@@ -225,7 +223,8 @@ export function postgresReviewStore({
 
     read,
     discover: (tx, request, query) => discoverNormalReviews(tx, protection, request, query),
-    detail,
+    detail: (tx, native, expected, binding) =>
+      readReviewDetail(tx, native, expected, binding, protection),
   };
 }
 
@@ -234,13 +233,11 @@ export function createPostgresReviewService({
   continuity,
   idempotencyKey,
   protection,
-  detail,
 }: {
   repository: PostgresIdentityRepository;
   continuity: PostgresIdentityContinuityService;
   idempotencyKey: Buffer;
   protection: Feature012PayloadProtection;
-  detail: ReviewStore<TransactionSql>['detail'];
 }) {
   const idempotency = new PostgresIdempotencyStore(repository, idempotencyKey);
   const prescriber = createPostgresFeature012Coordinator<ReviewSource>({
@@ -260,7 +257,6 @@ export function createPostgresReviewService({
   return createReviewService({
     store: postgresReviewStore({
       protection,
-      detail,
       read: postgresFeature012ReviewRead(repository, continuity),
     }),
     coordinator: {
