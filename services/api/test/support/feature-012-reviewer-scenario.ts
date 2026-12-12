@@ -379,7 +379,7 @@ async function runInstalledReviewerCurrentness() {
     const decisionNative = await makeNative(reviewerAuth.token, reviewer, {
       action: 'decideOverride',
     });
-    const asReviewer = (ctx: Native, selector = expected) =>
+    const asReviewer = (ctx: Native, selector = expected, committedDecisionId?: string) =>
       api.begin(async (tx) => {
         await tx`SELECT
         set_config('transaction_timeout','5000',true),set_config('lock_timeout','2000',true),
@@ -389,7 +389,7 @@ async function runInstalledReviewerCurrentness() {
         set_config('shifaa.facility_id',${ctx.facilityId},true),set_config('shifaa.case_id',${ctx.caseId},true),
         set_config('shifaa.action',${ctx.action},true)`;
         await retainSourceCapture(tx, subject);
-        return validateCapturedReview(tx, ctx, selector);
+        return validateCapturedReview(tx, ctx, selector, committedDecisionId);
       });
     async function check(
       name: string,
@@ -601,6 +601,48 @@ async function runInstalledReviewerCurrentness() {
       WHERE producer = ${content.producer}`,
     );
 
+    // Stage only the structural decision state, then prove the receipt guard
+    // consumes the same authoritative capture under the actual decide action.
+    const committedDecisionId = randomUUID();
+    const signatureId = randomUUID();
+    await fixtureWriter(async (tx) => {
+      await tx`INSERT INTO audit.signature_evidence
+        (id, resource_type, resource_id, resource_version, signer_person_id,
+         signer_role, decision, artifact_digest, audit_event_id, audit_event_occurred_at)
+        SELECT ${signatureId}::uuid, 'clinical.override_review_decisions', ${committedDecisionId}::uuid,
+          1, ${reviewer}::uuid, 'medical_reviewer', 'rejected',
+          decode(repeat('18',32),'hex'), event_id, event_occurred_at
+        FROM audit.append_event_v1(gen_random_uuid(), 't035-structural-readback', 'review.synthetic_fixture',
+          'clinical.override_review_decisions', 'success', NULL, ${reviewer}::uuid, NULL, NULL, NULL,
+          'audit_review', ${committedDecisionId}::uuid, 1)`;
+      await tx`INSERT INTO clinical.override_review_decisions
+        (id, request_id, lane_id, assignment_id, actor_user_id, actor_person_id,
+         decision, evidence_digest, reliance_digest, request_version_at_decision,
+         assignment_version_at_decision, designation_version, roster_revision, comment_contract_id,
+         comment_key_ref, comment_nonce, comment_ciphertext, comment_auth_tag, signature_evidence_id)
+        VALUES (${committedDecisionId}::uuid, ${request}::uuid, ${lane}::uuid, ${assignment}::uuid,
+          ${reviewerAuth.subject}::uuid, ${reviewer}::uuid, 'reject', decode(${evidenceRevision},'hex'),
+          decode(repeat('18',32),'hex'), 2, 2, 1, 3, 'F012_PAYLOAD_AES_256_GCM_V1',
+          'admitted-test', decode(repeat('a1',12),'hex'), decode('a2','hex'),
+          decode(repeat('a3',16),'hex'), ${signatureId}::uuid)`;
+      await tx`UPDATE clinical.override_review_lanes
+        SET decision_state = 'rejected', decision_id = ${committedDecisionId}::uuid, assignment_version = 3
+        WHERE id = ${lane}::uuid AND assignment_version = 2`;
+      await tx`UPDATE clinical.override_requests SET state = 'rejected', version = 3
+        WHERE id = ${request}::uuid AND version = 2`;
+    });
+    const terminal = { ...expected, requestVersion: 3, assignmentVersion: 3, rosterRevision: 3 };
+    await check(
+      'exact-terminal-decision-readback-uses-authoritative-capture',
+      'valid',
+      asReviewer(decisionNative, terminal, committedDecisionId),
+    );
+    await check(
+      'exact-terminal-detail-preserves-read-access',
+      'valid',
+      asReviewer(native, terminal),
+    );
+
     // An independent writer holds the real rank-zero fence; require an
     // observed lock wait and retry the read only from its fresh transaction.
     let ready!: (pid: number) => void;
@@ -626,7 +668,7 @@ async function runInstalledReviewerCurrentness() {
         throw new Error('Writer did not retain admission');
       }),
     ]);
-    const readerAfterWriter = asReviewer(native);
+    const readerAfterWriter = asReviewer(native, terminal);
     try {
       let blocked = false;
       for (let attempt = 0; attempt < 25; attempt += 1) {
@@ -649,6 +691,11 @@ async function runInstalledReviewerCurrentness() {
       'fresh-read-after-writer-commit-rejects-captured-generation',
       'invalid',
       readerAfterWriter,
+    );
+    await check(
+      'terminal-decision-readback-rejects-captured-generation-after-writer',
+      'invalid',
+      asReviewer(decisionNative, terminal, committedDecisionId),
     );
 
     return cases;

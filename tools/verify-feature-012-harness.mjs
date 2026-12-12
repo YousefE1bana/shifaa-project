@@ -6514,7 +6514,7 @@ function runReviewerCurrentness(db, probe, fixtures, result) {
   );
   assert.equal(
     result.reviewerCurrentness.cases.length,
-    22,
+    25,
     'Every installed T034 currentness observation',
   );
   assert.equal(

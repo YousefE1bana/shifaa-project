@@ -1,5 +1,6 @@
 import type {
   Feature012AcknowledgeRequest,
+  Feature012DecisionRequest,
   Feature012NormalOverrideRequest,
 } from '@shifaa/contracts/feature-012';
 import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifaa/core/feature-012';
@@ -138,12 +139,12 @@ export function sealWarningPayload(
   };
 }
 
-export function sealReviewDecisionComment(
+export function sealReviewDecisionPayload(
   protection: Feature012PayloadProtection,
   id: string,
-  comment: string,
+  { comment, signatureDigest }: Pick<Feature012DecisionRequest, 'comment' | 'signatureDigest'>,
 ) {
-  return seal(protection, id, 'review_decision_comment', comment);
+  return seal(protection, id, 'review_decision_comment', { comment, signatureDigest });
 }
 
 export function sealReviewEffectPayload(
@@ -156,7 +157,7 @@ export function sealReviewEffectPayload(
     case 'requestContraindicatedOverride':
       return sealNormalOverridePayload(protection, effect.ref, effect.body);
     case 'decideOverride':
-      return { comment: sealReviewDecisionComment(protection, effect.ref, effect.body.comment) };
+      return { comment: sealReviewDecisionPayload(protection, effect.ref, effect.body) };
     case 'transitionOverrideReviewAssignment':
       return null;
   }
