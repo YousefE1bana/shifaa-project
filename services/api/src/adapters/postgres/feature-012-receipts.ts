@@ -262,7 +262,10 @@ export function createPostgresFeature012Coordinator<
         if (error instanceof postgres.PostgresError && error.code === '42501') {
           throw new ApiPolicyError('access-denied', 403, 'Current authority is required.');
         }
-        if (transactionUnavailable(error)) {
+        if (
+          transactionUnavailable(error) ||
+          (error instanceof postgres.PostgresError && error.code === '55000')
+        ) {
           throw new ApiPolicyError(
             'vendor-unavailable',
             503,

@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   encodeFeature012Canonical,
   normalOverridePayloadDigest,
+  relianceDigest,
   type Feature012CanonicalValue,
 } from '@shifaa/core/feature-012';
 import postgres, { type TransactionSql } from 'postgres';
@@ -12,6 +13,7 @@ import postgres, { type TransactionSql } from 'postgres';
 import * as rosterProvisioner from '../../../../tools/provision-feature-012-roster.mjs';
 import {
   appendReviewOutbox,
+  applyNormalReviewDecision,
   applyNormalReviewRequest,
   applyReviewWarning,
   assertReviewAudit,
@@ -22,6 +24,12 @@ import { PostgresIdentityContinuityService } from '../../src/adapters/postgres/i
 import { PostgresIdentityRepository } from '../../src/adapters/postgres/identity-repository.js';
 import { createLocalFeature012PayloadProtection } from '../../src/modules/feature-012/protection.js';
 import type { ReviewEffect } from '../../src/modules/feature-012/reviews.js';
+import {
+  applyNormalReviewAssignment,
+  authorizeNormalReviewAssignmentReceipt,
+  readNormalReviewCase,
+  retainNormalReviewCase,
+} from '../../src/adapters/postgres/feature-012-review-assignment.js';
 import { validateReviewDetailSelector } from '../../src/adapters/postgres/feature-012-review-detail.js';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
@@ -581,6 +589,131 @@ async function runInstalledReviewerCurrentness() {
       },
       'workforce_sensitive',
     );
+    const reviewerProtection = createLocalFeature012PayloadProtection(
+      'synthetic-reviewer-effects',
+      randomBytes(32),
+    );
+    async function runReviewerEffect(
+      context: Native,
+      effect: Extract<
+        ReviewEffect,
+        { action: 'decideOverride' | 'transitionOverrideReviewAssignment' }
+      >,
+      ifMatch: string,
+    ) {
+      const repository = new PostgresIdentityRepository(url);
+      try {
+        const coordinator = createPostgresFeature012Coordinator({
+          repository,
+          continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+          idempotency: new PostgresIdempotencyStore(repository, randomBytes(32)),
+          protection: reviewerProtection,
+          role: 'PHA',
+        });
+        const requestId = randomUUID();
+        const assignmentEffect = effect.action === 'transitionOverrideReviewAssignment';
+        const route = assignmentEffect
+          ? '/v1/override-requests/{overrideId}/assignment-transitions'
+          : '/v1/override-requests/{overrideId}/decisions';
+        return await coordinator.execute({
+          context,
+          request: {
+            method: 'POST',
+            route,
+            resourceId: request,
+            key: randomUUID(),
+            action: effect.action,
+            body: effect.body,
+            ifMatch,
+          },
+          sources,
+          async retainF011() {},
+          async retainAggregates(tx) {
+            await retainNormalReviewCase(tx, context);
+          },
+          async retainAuthority() {},
+          async retainProjection() {},
+          async capture(_tx, generations) {
+            return captured.declarations.map((declaration) => {
+              const retained = generations.find(
+                ({ source }) =>
+                  source.producer === declaration.source.producer &&
+                  source.scope === declaration.source.scope,
+              );
+              assert.equal(retained?.generation, BigInt(declaration.generation));
+              return {
+                source: declaration.source,
+                complete: true,
+                memberCount: declaration.members.length,
+              };
+            });
+          },
+          async requireCurrent(tx, phase) {
+            assert.notEqual(phase, 'replay');
+            const state = await readNormalReviewCase(tx, context);
+            assert.equal(
+              state?.policy.evidence.status,
+              'current',
+              'Current reviewer evidence is required',
+            );
+            if (phase === 'receipt') {
+              if (assignmentEffect) {
+                assert.equal(
+                  await authorizeNormalReviewAssignmentReceipt(
+                    tx,
+                    context,
+                    effect,
+                    state.policy.binding.rosterRevision,
+                  ),
+                  true,
+                );
+              } else {
+                const expected = {
+                  ...state.policy.binding,
+                  overrideId: state.overrideId,
+                  lane: state.lane,
+                  assignmentId: assignment,
+                };
+                assert.deepEqual(await validateCapturedReview(tx, context, expected, effect.ref), {
+                  status: 'valid',
+                  binding: evidenceRevision,
+                });
+              }
+            }
+          },
+          async authorizeReplay() {
+            throw new Error('Original replay is outside this fixture');
+          },
+          async apply(tx) {
+            const applied = assignmentEffect
+              ? await applyNormalReviewAssignment(tx, context, requestId, effect)
+              : await applyNormalReviewDecision(tx, context, reviewerProtection, requestId, effect);
+            return {
+              targetId: effect.ref,
+              targetVersion: effect.resourceVersion,
+              status: 200,
+              requestId,
+              language: 'en-EG',
+              body: encodeFeature012Canonical({
+                committedAt: applied.actionAt,
+                reference: effect.ref,
+              }),
+              evidenceDigest: effect.evidenceRevision,
+              assignmentId: assignment,
+              rosterRevision: effect.body.rosterRevision,
+            };
+          },
+          async appendAudit(tx) {
+            await assertReviewAudit(tx, context, effect);
+          },
+          async appendOutbox(tx) {
+            await appendReviewOutbox(tx, context, effect);
+          },
+        });
+      } finally {
+        await repository.close();
+      }
+    }
     const requestProtection = createLocalFeature012PayloadProtection(
       'synthetic-normal-review',
       randomBytes(32),
@@ -721,20 +854,55 @@ async function runInstalledReviewerCurrentness() {
     } finally {
       await requestRepository.close();
     }
+    const claimNative = await verifyNativeAuthorityContext(
+      auth,
+      reviewerAuth.token,
+      {
+        deploymentId,
+        admissionEpoch,
+        instanceId,
+        personId: reviewer,
+        facilityId,
+        caseId: request,
+        action: 'transitionOverrideReviewAssignment',
+        purpose: 'care',
+      },
+      'workforce_sensitive',
+    );
+    const claimBinding = {
+      requestVersion: 1,
+      assignmentVersion: 1,
+      rosterRevision: 2,
+      evidenceRevision,
+    };
+    const claimRead = await api.begin(async (tx) => {
+      await tx`SELECT set_config('shifaa.person_id',${reviewer},true),set_config('shifaa.principal',${claimNative.subjectId},true),
+        set_config('shifaa.session_id',${claimNative.sessionId},true),set_config('shifaa.actor_role','PHA',true),
+        set_config('shifaa.aal','2',true),set_config('shifaa.purposes','care',true),
+        set_config('shifaa.facility_id',${facilityId},true),set_config('shifaa.case_id',${request},true),
+        set_config('shifaa.action',${claimNative.action},true)`;
+      await retainSourceWriter(tx, subject);
+      return readNormalReviewCase(tx, claimNative);
+    });
+    assert.ok(claimRead, 'Pre-claim case metadata is currently authorized');
+    assert.deepEqual(claimRead.policy.binding, claimBinding);
+    const claimEffect: Extract<ReviewEffect, { action: 'transitionOverrideReviewAssignment' }> = {
+      action: 'transitionOverrideReviewAssignment',
+      ref: assignment,
+      resourceVersion: 2,
+      assignmentVersion: 2,
+      evidenceRevision,
+      reviewCase: claimRead,
+      body: { action: 'claim', lane: 'pharmacist', ...claimBinding },
+    };
+    const claimReceipt = await runReviewerEffect(claimNative, claimEffect, '"1"');
+    assert.equal(claimReceipt.targetId === assignment, true);
+    cases.push('normal-actual-claim-commits-scoped-assignment-and-protected-receipt');
+
     // The currentness regression separately establishes missing-proof denial.
     await fixtureWriter(async (tx) => {
       await tx`DELETE FROM f012_s4_fixture.captured WHERE snapshot = ${stored.id}::uuid`;
     });
-    await fixtureWriter(async (tx) => {
-      await tx`UPDATE clinical.override_requests SET version = 2 WHERE id = ${request}::uuid`;
-      await tx`INSERT INTO clinical.override_review_assignments
-        (id, lane_id, assignee_person_id, assignee_user_id, designation_id, designation_version, roster_revision, claimed_at, expires_at)
-        VALUES (${assignment}::uuid, ${lane}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
-          ${designation}::uuid, 1, 2, statement_timestamp(), statement_timestamp()+interval '5 minutes')`;
-      await tx`UPDATE clinical.override_review_lanes SET current_assignment_id = ${assignment}::uuid, assignment_version = 2
-        WHERE id = ${lane}::uuid`;
-    });
-
     const expected: AssignedReview = {
       overrideId: request,
       lane: 'pharmacist',
@@ -1064,36 +1232,66 @@ async function runInstalledReviewerCurrentness() {
       WHERE producer = ${content.producer}`,
     );
 
-    // Stage only the structural decision state, then prove the receipt guard
-    // consumes the same authoritative capture under the actual decide action.
     const committedDecisionId = randomUUID();
     const signatureId = randomUUID();
-    await fixtureWriter(async (tx) => {
-      await tx`INSERT INTO audit.signature_evidence
-        (id, resource_type, resource_id, resource_version, signer_person_id,
-         signer_role, decision, artifact_digest, audit_event_id, audit_event_occurred_at)
-        SELECT ${signatureId}::uuid, 'clinical.override_review_decisions', ${committedDecisionId}::uuid,
-          1, ${reviewer}::uuid, 'medical_reviewer', 'rejected',
-          decode(repeat('18',32),'hex'), event_id, event_occurred_at
-        FROM audit.append_event_v1(gen_random_uuid(), 't035-structural-readback', 'review.synthetic_fixture',
-          'clinical.override_review_decisions', 'success', NULL, ${reviewer}::uuid, NULL, NULL, NULL,
-          'audit_review', ${committedDecisionId}::uuid, 1)`;
-      await tx`INSERT INTO clinical.override_review_decisions
-        (id, request_id, lane_id, assignment_id, actor_user_id, actor_person_id,
-         decision, evidence_digest, reliance_digest, request_version_at_decision,
-         assignment_version_at_decision, designation_version, roster_revision, comment_contract_id,
-         comment_key_ref, comment_nonce, comment_ciphertext, comment_auth_tag, signature_evidence_id)
-        VALUES (${committedDecisionId}::uuid, ${request}::uuid, ${lane}::uuid, ${assignment}::uuid,
-          ${reviewerAuth.subject}::uuid, ${reviewer}::uuid, 'reject', decode(${evidenceRevision},'hex'),
-          decode(repeat('18',32),'hex'), 2, 2, 1, 3, 'F012_PAYLOAD_AES_256_GCM_V1',
-          'admitted-test', decode(repeat('a1',12),'hex'), decode('a2','hex'),
-          decode(repeat('a3',16),'hex'), ${signatureId}::uuid)`;
-      await tx`UPDATE clinical.override_review_lanes
-        SET decision_state = 'rejected', decision_id = ${committedDecisionId}::uuid, assignment_version = 3
-        WHERE id = ${lane}::uuid AND assignment_version = 2`;
-      await tx`UPDATE clinical.override_requests SET state = 'rejected', version = 3
-        WHERE id = ${request}::uuid AND version = 2`;
+    const decisionState = await api.begin(async (tx) => {
+      await configureNative(tx, decisionNative, 'PHA');
+      await retainSourceWriter(tx, subject);
+      return readNormalReviewCase(tx, decisionNative);
     });
+    assert.ok(
+      decisionState?.currentAssignment,
+      'Current exact holder must resolve the decision basis',
+    );
+    const decisionEffect: Extract<ReviewEffect, { action: 'decideOverride' }> = {
+      action: 'decideOverride',
+      ref: committedDecisionId,
+      signatureRef: signatureId,
+      resourceVersion: 3,
+      assignmentVersion: 3,
+      evidenceRevision,
+      reviewCase: decisionState,
+      body: {
+        ...decisionState.policy.binding,
+        lane: 'pharmacist',
+        decision: 'reject',
+        comment: 'synthetic review decision',
+        simulationConfirmation: true,
+        signatureDigest: digest(['synthetic assertion']),
+      },
+      relianceDigest: relianceDigest({
+        clinicalEvidenceDigest: evidenceRevision,
+        requestId: request,
+        requestPayloadDigest: decisionState.requestPayloadDigest,
+        lane: 'pharmacist',
+        assignmentId: assignment,
+        assignmentVersion: 2,
+        designationId: designation,
+        designationVersion: 1,
+        rosterRevision: 2,
+      }),
+      laneState: 'rejected',
+      requestState: 'rejected',
+    };
+    const decisionReceipt = await runReviewerEffect(decisionNative, decisionEffect, '"2"');
+    assert.equal(decisionReceipt.targetId === committedDecisionId, true);
+    const [decisionStored] = await owner<{ intact: boolean }[]>`
+      SELECT decision.decision = 'reject' AND decision.roster_revision = 3
+        AND assigned.roster_revision = 2 AND assigned.designation_id = ${designation}::uuid
+        AND decision.reliance_digest = signature.artifact_digest
+        AND decision.reliance_digest = decode(${decisionEffect.relianceDigest}, 'hex')
+        AND signature.signer_role = 'pharmacist' AND signature.audit_event_id = obligation.audit_event_id
+        AND outbox.payload = '{}'::jsonb AND receipt.resource_id = decision.id AND receipt.state = 'completed' AS intact
+      FROM clinical.override_review_decisions decision
+      JOIN clinical.override_review_assignments assigned ON assigned.id = decision.assignment_id
+      JOIN audit.signature_evidence signature ON signature.id = decision.signature_evidence_id
+      JOIN clinical.f012_review_commit_obligations obligation ON obligation.target_id = decision.id
+      JOIN platform.outbox_events outbox ON outbox.id = obligation.outbox_event_id
+      JOIN platform.idempotency_records receipt ON receipt.id = obligation.receipt_record_id
+      WHERE decision.id = ${committedDecisionId}::uuid
+    `;
+    assert.equal(decisionStored?.intact, true);
+    cases.push('normal-actual-decision-commits-synthetic-signature-and-immutable-claim-binding');
     const terminal = { ...expected, requestVersion: 3, assignmentVersion: 3, rosterRevision: 3 };
     await check(
       'exact-terminal-decision-readback-uses-authoritative-capture',

@@ -105,6 +105,14 @@ const additions = new Map([
     `${directory}/20261112001224_f012_review_detail_selector.sql`,
     '875e14f68ed47e69ea37c7dce52d12a9f3b93bbcb4613e7272f6dfe1a042e76b',
   ],
+  [
+    `${directory}/20261112001225_f012_review_assignment_effects.sql`,
+    'bf82406946f05ffaa7bfaa7a641d575951471e0b912750d80c540ba1f4ac4144',
+  ],
+  [
+    `${directory}/20261112001226_f012_review_normal_decision.sql`,
+    '4ab139816ab671e7b9fa926efd4409dfa60934d3a7c4cd12795c91499e68a048',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
