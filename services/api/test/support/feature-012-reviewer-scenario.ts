@@ -5,10 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifaa/core/feature-012';
 import postgres, { type TransactionSql } from 'postgres';
 // @ts-expect-error The offline roster provisioner is an untyped JavaScript module.
-import {
-  digestFeature012Roster,
-  provisionFeature012Roster,
-} from '../../../../tools/provision-feature-012-roster.mjs';
+import * as rosterProvisioner from '../../../../tools/provision-feature-012-roster.mjs';
 import { validateCapturedReview } from '../../src/adapters/postgres/feature-012-review.js';
 import {
   retainSourceCapture,
@@ -447,7 +444,7 @@ async function runInstalledReviewerCurrentness() {
       mode: 'isolated-synthetic',
       sourceIdentity: 'synthetic-t034-roster-approval',
     };
-    const approvedDigest = digestFeature012Roster(rosterConfig, manifest);
+    const approvedDigest = rosterProvisioner.digestFeature012Roster(rosterConfig, manifest);
     const immutableHistory = () => owner`
       SELECT to_jsonb(a) AS assignment, to_jsonb(d) AS designation, to_jsonb(r) AS roster,
              l.current_assignment_id AS holder, l.assignment_version AS lane_version,
@@ -465,7 +462,7 @@ async function runInstalledReviewerCurrentness() {
     `;
     const originalHistory = await immutableHistory();
     assert.equal(originalHistory.length, 1);
-    const imported = await provisionFeature012Roster(
+    const imported = await rosterProvisioner.provisionFeature012Roster(
       rosterConfig,
       {
         approve: async () => ({

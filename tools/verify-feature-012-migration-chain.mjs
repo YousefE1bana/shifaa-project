@@ -75,7 +75,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001217_f012_reviewer_authorization.sql`,
-    '3e5a807fb2047e6fef3e01fe90982670113ad77e41c8afcdb5800524fadbf5d1',
+    '09a92891131d839d33dfe582f06972acabea1736a978f6b5f66e24ee4557232d',
   ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
