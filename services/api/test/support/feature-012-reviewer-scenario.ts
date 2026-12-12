@@ -1637,6 +1637,163 @@ async function runInstalledReviewerCurrentness() {
 
     assert.deepEqual(await checkDetail(native, staleDetail), { status: 'invalid' });
     cases.push('r1-old-selector-denied-after-capture-invalidation');
+    const prescriberToken = prescriberAuth.token;
+    async function captureCorrectedIssue(priorVersion: number) {
+      const rootId = prescription.prescriptionRef;
+      const [cutoff] = await owner<{ expiry: string }[]>`
+        SELECT (clock_timestamp() + interval '14 minutes' + ${priorVersion} * interval '1 second')::text AS expiry
+      `;
+      assert.ok(cutoff);
+      const input = { ...revision, expiresAt: new Date(cutoff.expiry).toISOString() };
+      const response = await app!.inject({
+        method: 'PATCH',
+        url: '/v1/prescriptions/' + rootId,
+        payload: { ...input, mechanismScenarioRef: scenario },
+        headers: {
+          authorization: 'Bearer ' + prescriberToken,
+          'x-purpose': 'care',
+          'idempotency-key': randomUUID(),
+          'If-Match': JSON.stringify(String(priorVersion)),
+        },
+      });
+      assert.equal(
+        response.statusCode,
+        200,
+        'The correction must produce a current immutable prescription capture',
+      );
+      const { safetyResult: safety } = response.json();
+      assert.equal(safety.mechanismOutcome, 'mechanism_complete');
+      const [row] = await owner<
+        {
+          snapshot: string;
+          revision: string;
+          capturedAt: string;
+          sourceDigest: string;
+          sourceRevision: string;
+        }[]
+      >`
+        SELECT snapshot.id AS snapshot, snapshot.prescription_revision_id AS revision, snapshot.captured_at::text AS "capturedAt",
+          encode(snapshot.source_set_digest, 'hex') AS "sourceDigest", snapshot.source_set_revision AS "sourceRevision"
+        FROM clinical.f012_evidence_snapshots snapshot
+        JOIN clinical.prescription_safety_checks safety ON safety.evidence_snapshot_id = snapshot.id
+        WHERE safety.id = ${safety.checkRef}::uuid AND safety.prescription_id = ${rootId}::uuid
+      `;
+      assert.ok(row);
+      const current = await capturePrescribingEvidence(
+        null,
+        {
+          async read(_tx, _subject, source) {
+            const declaration = declarations.get(source.producer);
+            return declaration ? { kind: 'authoritative', declaration } : { kind: 'unavailable' };
+          },
+        },
+        subject,
+        [...declarations.values()].map((d) => ({
+          source: d.source,
+          generation: BigInt(d.generation),
+        })),
+        input,
+        row.capturedAt,
+      );
+      assert.equal(current.sourceSetDigest === row.sourceDigest, true);
+      assert.equal(current.sourceSetRevision === row.sourceRevision, true);
+      const nextIssue = randomUUID();
+      await fixtureWriter(async (tx) => {
+        for (const facts of current.declarations) {
+          await tx`INSERT INTO f012_s4_fixture.captured VALUES (
+            ${row.snapshot}::uuid, ${facts.deploymentId}::uuid, ${facts.admissionEpoch}::uuid, decode(${row.sourceDigest},'hex'),
+            ${row.sourceRevision}, ${facts.source.producer}, ${facts.source.scope}, ${facts.contractVersion},
+            ${facts.generation}::bigint, ${facts.sourceRevision}, ${facts.eligibilityDigest})`;
+        }
+        await tx`INSERT INTO clinical.detected_issues
+          (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
+           source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+          VALUES (${nextIssue}::uuid, ${rootId}::uuid, ${row.revision}::uuid, ${stored!.item}::uuid,
+            ${safety.checkRef}::uuid, 'contraindicated', 'open', ${row.sourceRevision},
+            decode(${current.clinicalEvidenceDigest},'hex'), 'N', ${mechanism.approvalRef})`;
+      });
+      return { issueId: nextIssue, evidenceRevision: current.clinicalEvidenceDigest };
+    }
+
+    const successorRepository = new PostgresIdentityRepository(url);
+    try {
+      const service = createPostgresReviewService({
+        repository: successorRepository,
+        continuity: new PostgresIdentityContinuityService(
+          successorRepository,
+          randomBytes(32),
+          'ci',
+        ),
+        idempotencyKey: randomBytes(32),
+        protection: requestProtection,
+      });
+      async function requestSuccessor(
+        correction: { issueId: string; evidenceRevision: string },
+        predecessorRequestRef: string,
+        ttlSeconds: number,
+      ) {
+        const context = await makeNative(prescriberToken, prescriber, {
+          caseId: correction.issueId,
+          action: 'requestContraindicatedOverride',
+        });
+        const [time] = await owner<{ expiry: string }[]>`
+          SELECT (clock_timestamp() + ${ttlSeconds} * interval '1 second')::text AS expiry
+        `;
+        assert.ok(time);
+        return service.requestContraindicatedOverride(
+          {
+            context,
+            resourceId: correction.issueId,
+            requestId: randomUUID(),
+            key: randomUUID(),
+            language: 'en-EG',
+          },
+          {
+            context: 'N',
+            emergency: false,
+            evidenceRevision: correction.evidenceRevision,
+            rationale: 'synthetic corrected request',
+            alternativesConsidered: ['synthetic alternative'],
+            monitoringPlan: 'synthetic monitoring',
+            predecessorRequestRef,
+            expiresAt: new Date(time.expiry).toISOString(),
+          },
+        );
+      }
+      const firstCorrection = await captureCorrectedIssue(1);
+      const previous = await requestSuccessor(firstCorrection, request, 3);
+      assert.equal(previous.status, 201);
+      const secondCorrection = await captureCorrectedIssue(2);
+      assert.equal(firstCorrection.evidenceRevision !== secondCorrection.evidenceRevision, true);
+      const [wait] = await owner<{ until: number }[]>`
+        SELECT greatest(0, ceil(extract(epoch FROM (expires_at - clock_timestamp())) * 1000))::int AS until
+        FROM clinical.override_requests WHERE id = ${previous.targetId}::uuid
+      `;
+      assert.ok(wait && wait.until <= 3_000);
+      await delay(wait.until + 20);
+      const [prior] = await owner<{ original: Record<string, unknown>; stillLive: boolean }[]>`
+        SELECT to_jsonb(prior) - ARRAY['version','state','updated_at'] AS original,
+          prior.state = 'live' AND clock_timestamp() >= prior.expires_at AS "stillLive"
+        FROM clinical.override_requests prior WHERE prior.id = ${previous.targetId}::uuid
+      `;
+      assert.equal(prior?.stillLive, true);
+      const successor = await requestSuccessor(secondCorrection, previous.targetId, 60);
+      assert.equal(successor.status, 201);
+      const [storedLineage] = await owner<{ preserved: boolean; linked: boolean }[]>`
+        SELECT (to_jsonb(old) - ARRAY['version','state','updated_at'])
+          = ${owner.json(prior!.original as Parameters<typeof owner.json>[0])}::jsonb AS preserved,
+          old.state = 'expired' AND old.version = 2 AND next.version = 1 AND next.state = 'live'
+          AND next.predecessor_request_id = old.id AND next.evidence_digest <> old.evidence_digest AS linked
+        FROM clinical.override_requests old
+        JOIN clinical.override_requests next ON next.predecessor_request_id = old.id
+        WHERE (old.id, next.id) = (${previous.targetId}::uuid, ${successor.targetId}::uuid)
+      `;
+      assert.deepEqual(storedLineage, { preserved: true, linked: true });
+      cases.push('normal-clock-expired-predecessor-finalizes-with-linked-corrected-request');
+    } finally {
+      await successorRepository.close();
+    }
+
     return cases;
   } finally {
     await app?.close();

@@ -79,7 +79,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001218_f012_review_issue_authority.sql`,
-    'c62e7a966079978555a82361133de0031b7be9ba0563ea3ce7a340d9370de10d',
+    'ab023b49b92bbf6009e3b92db030b8639e6f0355f7af193f55147332f9688985',
   ],
   [
     `${directory}/20261112001219_f012_review_decision_readback.sql`,
@@ -99,7 +99,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001223_f012_review_normal_request.sql`,
-    'e4cde1d64d98e128580388899ed8588e18d49071f2c2f2aa84f71030e1cce586',
+    '130c2c6caa2978c9311967ae6cfd21c54e85e3749502d868355b7d3af8001371',
   ],
   [
     `${directory}/20261112001224_f012_review_detail_selector.sql`,

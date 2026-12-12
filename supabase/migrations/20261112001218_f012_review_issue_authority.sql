@@ -194,7 +194,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
   SET shifaa.f012_review_issue = '' SET shifaa.f012_review_issue_mode = ''
   SET shifaa.f012_prescribing_encounter = '' AS $fn$
 DECLARE
-  origin_id uuid;
+  retained_root record;
   currentness record;
   checked_at timestamptz;
 BEGIN
@@ -209,16 +209,23 @@ BEGIN
     p_action, p_facility, 'care', p_issue);
   PERFORM pg_catalog.set_config('shifaa.f012_review_issue', p_issue::text, true);
   PERFORM pg_catalog.set_config('shifaa.f012_review_issue_mode', 'mutation', true);
-  SELECT root.encounter_id INTO origin_id FROM clinical.detected_issues issue
+  SELECT root.id, root.current_revision_id, root.patient_id, root.encounter_id, root.facility_id
+    INTO retained_root FROM clinical.detected_issues issue
     JOIN clinical.prescriptions root ON (root.id, root.current_revision_id)
       = (issue.prescription_id, issue.prescription_revision_id)
     WHERE issue.id = p_issue FOR UPDATE OF root;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Current review issue authority required' USING ERRCODE = '42501';
   END IF;
-  PERFORM pg_catalog.set_config('shifaa.f012_prescribing_encounter', origin_id::text, true);
+  IF p_action = 'requestContraindicatedOverride' THEN
+    -- T035 normal lineage can retain one same-root request before the encounter rank.
+    PERFORM clinical.f012_retain_review_normal_predecessor_v1(p_issue, retained_root.id,
+      retained_root.current_revision_id, retained_root.patient_id, retained_root.encounter_id,
+      retained_root.facility_id);
+  END IF;
+  PERFORM pg_catalog.set_config('shifaa.f012_prescribing_encounter', retained_root.encounter_id::text, true);
   PERFORM origin.id FROM clinical.encounters origin
-    WHERE origin.id = origin_id AND origin.status = 'open' FOR SHARE;
+    WHERE origin.id = retained_root.encounter_id AND origin.status = 'open' FOR SHARE;
   IF NOT FOUND OR EXISTS (SELECT FROM identity.continuity_cases) THEN
     RAISE EXCEPTION 'Current review issue authority required' USING ERRCODE = '42501';
   END IF;
@@ -244,7 +251,7 @@ BEGIN
       = (issue.safety_check_id, root.id, revision.id)
     JOIN clinical.f012_evidence_snapshots capture ON (capture.id, capture.patient_id, capture.prescription_revision_id)
       = (safety.evidence_snapshot_id, root.patient_id, revision.id)
-    WHERE issue.id = p_issue AND origin.id = origin_id AND origin.status = 'open'
+    WHERE issue.id = p_issue AND origin.id = retained_root.encounter_id AND origin.status = 'open'
       AND patient.record_status = 'active'
       AND safety.check_outcome = 'mechanism_complete' AND capture.technical_level = 'T2'
       AND capture.overall_assessment = 'not_fully_checked' AND capture.captured_at <= pg_catalog.clock_timestamp()

@@ -4,17 +4,20 @@ BEGIN;
 
 CREATE FUNCTION clinical.f012_review_normal_scope_v1()
 RETURNS TABLE (patient_id uuid, encounter_id uuid, facility_id uuid, item_id uuid,
-  prescription_ids uuid[], completeness_target uuid)
+  prescription_ids uuid[], prescription_id uuid, evidence_digest bytea,
+  completeness_target uuid, expiry_target uuid)
 LANGUAGE sql STABLE SET search_path = '' AS $fn$
   SELECT scope.patient_id, scope.encounter_id, scope.facility_id, scope.item_id,
-    scope.prescription_ids, scope.completeness_target
+    scope.prescription_ids, scope.prescription_id, scope.evidence_digest,
+    scope.completeness_target, scope.expiry_target
   -- Issue-basis and routing routines use mutation/hint mode. They must never
   -- authorize a current root using the historical lineage policy.
   FROM pg_catalog.jsonb_to_record(CASE
     WHEN pg_catalog.current_setting('shifaa.f012_review_issue_mode', true) = ''
     THEN NULLIF(pg_catalog.current_setting('shifaa.f012_review_normal_scope', true), '')::jsonb
   END) AS scope(issue_id uuid, patient_id uuid, encounter_id uuid, facility_id uuid,
-    item_id uuid, prescription_ids uuid[], completeness_target uuid)
+    item_id uuid, prescription_ids uuid[], prescription_id uuid, evidence_digest bytea,
+    completeness_target uuid, expiry_target uuid)
   WHERE clinical.f012_review_issue_context_v1()
     AND platform.context_action() = 'requestContraindicatedOverride'
     AND scope.issue_id = platform.context_case_id()
@@ -52,6 +55,9 @@ GRANT INSERT (id, issue_id, patient_id, prescription_id, facility_id, requester_
   monitoring_contract_id, monitoring_key_ref, monitoring_nonce, monitoring_ciphertext, monitoring_auth_tag)
   ON clinical.override_requests TO shifaa_f012_prescribing_executor;
 GRANT INSERT (id, request_id, lane) ON clinical.override_review_lanes TO shifaa_f012_prescribing_executor;
+-- Only the predecessor expiry policy below lets this executor take a request
+-- row lock and change its guarded state metadata.
+GRANT UPDATE (state, version, updated_at) ON clinical.override_requests TO shifaa_f012_prescribing_executor;
 
 CREATE POLICY f012_normal_lineage_requests ON clinical.override_requests
   FOR SELECT TO shifaa_f012_prescribing_executor USING (
@@ -77,11 +83,29 @@ CREATE POLICY f012_normal_request_insert ON clinical.override_requests
           = (override_requests.issue_id, override_requests.prescription_id, override_requests.evidence_digest)
         AND issue.issue_status = 'open')
   );
+CREATE POLICY f012_normal_predecessor_expiry ON clinical.override_requests
+  FOR UPDATE TO shifaa_f012_prescribing_executor USING (
+    pathway = 'normal' AND state = 'live' AND issue_id <> platform.context_case_id()
+    AND EXISTS (SELECT FROM clinical.f012_review_normal_scope_v1() scope
+      WHERE (scope.expiry_target, scope.prescription_id, scope.patient_id, scope.facility_id)
+        = (override_requests.id, override_requests.prescription_id, override_requests.patient_id,
+           override_requests.facility_id)
+        AND scope.evidence_digest <> override_requests.evidence_digest)
+  ) WITH CHECK (state = 'expired' AND expires_at <= pg_catalog.clock_timestamp());
 CREATE POLICY f012_normal_request_exact_lanes ON clinical.override_review_lanes
   FOR SELECT TO shifaa_f012_prescribing_executor USING (
     request_id::text = pg_catalog.current_setting('shifaa.f012_review_normal_target', true)
     AND EXISTS (SELECT FROM clinical.override_requests origin WHERE origin.id = override_review_lanes.request_id
       AND origin.issue_id = platform.context_case_id())
+  );
+-- The invoker commit guard checks the exact transitioned request's existing
+-- lane before this scope is cleared. Its lane and lease are never updated.
+CREATE POLICY f012_normal_expiry_check_lane ON clinical.override_review_lanes
+  FOR SELECT TO shifaa_f012_prescribing_executor USING (
+    EXISTS (SELECT FROM clinical.f012_review_normal_scope_v1() scope
+      JOIN clinical.override_requests origin ON origin.id = scope.expiry_target
+      WHERE origin.id = override_review_lanes.request_id AND origin.state = 'expired'
+        AND scope.completeness_target = scope.expiry_target)
   );
 CREATE POLICY f012_normal_request_insert_lane ON clinical.override_review_lanes
   FOR INSERT TO shifaa_f012_prescribing_executor WITH CHECK (
@@ -104,19 +128,21 @@ CREATE FUNCTION clinical.f012_bind_review_normal_lineage_v1(
 ) RETURNS void LANGUAGE plpgsql SET search_path = '' AS $fn$
 DECLARE
   stable_item uuid;
+  current_evidence bytea;
   lineage_roots uuid[];
   lineage_scope jsonb;
 BEGIN
   PERFORM pg_catalog.set_config('shifaa.f012_review_issue', p_issue::text, true);
   PERFORM pg_catalog.set_config('shifaa.f012_review_issue_mode', 'mutation', true);
-  SELECT issue.item_id INTO STRICT stable_item
+  SELECT issue.item_id, issue.evidence_digest INTO STRICT stable_item, current_evidence
   FROM clinical.detected_issues issue
   WHERE (issue.id, issue.prescription_id, issue.prescription_revision_id) = (p_issue, p_prescription, p_revision)
     AND issue.category = 'contraindicated' AND issue.mechanism_context = 'N' AND issue.issue_status = 'open';
   PERFORM pg_catalog.set_config('shifaa.f012_review_issue_mode', '', true);
 
   lineage_scope := pg_catalog.jsonb_build_object('issue_id', p_issue, 'item_id', stable_item,
-    'patient_id', p_patient, 'encounter_id', p_encounter, 'facility_id', p_facility);
+    'patient_id', p_patient, 'encounter_id', p_encounter, 'facility_id', p_facility,
+    'prescription_id', p_prescription, 'evidence_digest', current_evidence);
   PERFORM pg_catalog.set_config('shifaa.f012_review_normal_scope', lineage_scope::text, true);
   -- Resolve candidate roots by the authorized encounter tuple before permitting
   -- any historical issue lookup. A matching item UUID outside it is irrelevant.
@@ -132,33 +158,72 @@ END;
 $fn$;
 
 CREATE FUNCTION clinical.f012_review_normal_history_v1(p_checked_at timestamptz)
-RETURNS TABLE (kind text, ref uuid, "evidenceRevision" text)
+RETURNS TABLE (kind text, ref uuid, "evidenceRevision" text, expiry_candidate uuid, expiry_version integer)
 LANGUAGE sql STABLE SET search_path = '' AS $fn$
   WITH request_history AS MATERIALIZED (
-    SELECT request.id, request.predecessor_request_id, request.state, request.expires_at, request.evidence_digest
+    SELECT request.id, request.predecessor_request_id, request.state, request.expires_at,
+      request.version, request.evidence_digest, request.prescription_id, request.issue_id
     FROM clinical.override_requests request
   ), latest AS (
-    SELECT prior.id, prior.state, prior.evidence_digest, count(*) OVER () AS tip_count
+    SELECT prior.*, count(*) OVER () AS tip_count
     FROM request_history prior
     WHERE NOT EXISTS (SELECT FROM request_history successor WHERE successor.predecessor_request_id = prior.id)
     LIMIT 1
   ), summarized AS (
     SELECT count(*) AS request_count, bool_or(state = 'live' AND expires_at > p_checked_at) AS has_live
     FROM request_history
+  ), candidate AS (
+    -- A cross-root clock expiry cannot be persisted on this single-root path.
+    SELECT latest.id
+    FROM latest CROSS JOIN clinical.f012_review_normal_scope_v1() scope
+    WHERE latest.tip_count = 1 AND latest.state = 'live'
+      AND latest.prescription_id = scope.prescription_id
+      AND latest.issue_id <> platform.context_case_id() AND latest.evidence_digest <> scope.evidence_digest
+      AND latest.version < 2147483647
   ), classified AS (
     SELECT CASE
       WHEN summarized.request_count = 0 THEN 'first_request'
       WHEN summarized.has_live THEN 'live_request'
-      -- T032 permits a successor only after a persisted terminal transition.
       WHEN latest.tip_count = 1 AND latest.state <> 'live' THEN 'terminal_request'
+      -- The policy sees effective expiry. T032 still requires persisting it
+      -- within the successor transaction before the successor can be inserted.
+      WHEN candidate.id IS NOT NULL AND latest.expires_at <= p_checked_at THEN 'terminal_request'
       ELSE 'unavailable'
-    END AS kind, latest.id, latest.evidence_digest
-    FROM summarized LEFT JOIN latest ON true
+    END AS kind, latest.id, latest.state, latest.version, latest.evidence_digest, candidate.id AS expiry_candidate
+    FROM summarized LEFT JOIN latest ON true LEFT JOIN candidate ON true
   )
   SELECT classified.kind,
     CASE WHEN classified.kind = 'terminal_request' THEN classified.id END,
-    CASE WHEN classified.kind = 'terminal_request' THEN pg_catalog.encode(classified.evidence_digest, 'hex') END
+    CASE WHEN classified.kind = 'terminal_request' THEN pg_catalog.encode(classified.evidence_digest, 'hex') END,
+    classified.expiry_candidate,
+    CASE WHEN classified.kind = 'terminal_request' AND classified.state = 'live' THEN classified.version END
   FROM classified;
+$fn$;
+
+CREATE FUNCTION clinical.f012_retain_review_normal_predecessor_v1(
+  p_issue uuid, p_prescription uuid, p_revision uuid, p_patient uuid, p_encounter uuid, p_facility uuid
+) RETURNS void LANGUAGE plpgsql SET search_path = ''
+  SET shifaa.f012_review_issue = '' SET shifaa.f012_review_issue_mode = ''
+  SET shifaa.f012_review_normal_scope = '' AS $fn$
+DECLARE
+  candidate uuid;
+BEGIN
+  PERFORM clinical.f012_bind_review_normal_lineage_v1(p_issue, p_prescription, p_revision,
+    p_patient, p_encounter, p_facility);
+  SELECT history.expiry_candidate INTO STRICT candidate
+    FROM clinical.f012_review_normal_history_v1(pg_catalog.clock_timestamp()) history;
+  IF candidate IS NULL THEN RETURN; END IF;
+
+  -- Retain the possible tip even before its deadline so a crossing cannot
+  -- introduce a lower-rank lock after the encounter has been retained.
+  PERFORM pg_catalog.set_config('shifaa.f012_review_normal_scope',
+    (pg_catalog.current_setting('shifaa.f012_review_normal_scope')::jsonb
+      || pg_catalog.jsonb_build_object('expiry_target', candidate))::text, true);
+  PERFORM prior.id FROM clinical.override_requests prior WHERE prior.id = candidate FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Review request changed' USING ERRCODE = '40001';
+  END IF;
+END;
 $fn$;
 
 CREATE FUNCTION clinical.f012_read_review_normal_history_v1(
@@ -190,7 +255,8 @@ BEGIN
     RETURN QUERY SELECT 'unavailable'::text, NULL::uuid, NULL::text;
     RETURN;
   END IF;
-  RETURN QUERY SELECT * FROM clinical.f012_review_normal_history_v1(checked_at);
+  RETURN QUERY SELECT history.kind, history.ref, history."evidenceRevision"
+    FROM clinical.f012_review_normal_history_v1(checked_at) history;
 END;
 $fn$;
 
@@ -208,6 +274,7 @@ DECLARE
   rationale record;
   alternatives record;
   monitoring record;
+  lineage_scope jsonb;
   action_at timestamptz;
   review_deadline timestamptz;
 BEGIN
@@ -239,7 +306,11 @@ BEGIN
 
   PERFORM clinical.f012_bind_review_normal_lineage_v1(p_issue, basis."prescriptionId",
     basis."prescriptionRevisionId", basis."patientId", basis."encounterId", basis."facilityId");
-  SELECT * INTO STRICT history FROM clinical.f012_review_normal_history_v1(pg_catalog.clock_timestamp());
+  PERFORM platform.f012_retain_native_authority_v1(p_deployment, p_epoch, p_instance, p_subject,
+    p_session, p_person, 2, p_jwt_exp, p_totp, 'workforce_sensitive', p_action, p_facility, 'care', p_issue);
+  review_deadline := basis."reviewExpiresAt"::timestamptz;
+  action_at := pg_catalog.clock_timestamp();
+  SELECT * INTO STRICT history FROM clinical.f012_review_normal_history_v1(action_at);
   IF history.kind = 'unavailable' THEN
     RAISE EXCEPTION 'Normal review lineage unavailable' USING ERRCODE = '55000';
   END IF;
@@ -247,11 +318,6 @@ BEGIN
     OR (history.kind = 'terminal_request' AND p_predecessor IS NOT DISTINCT FROM history.ref
       AND p_evidence <> history."evidenceRevision"))
   THEN RAISE EXCEPTION 'Current normal review lineage required' USING ERRCODE = '42501'; END IF;
-
-  PERFORM platform.f012_retain_native_authority_v1(p_deployment, p_epoch, p_instance, p_subject,
-    p_session, p_person, 2, p_jwt_exp, p_totp, 'workforce_sensitive', p_action, p_facility, 'care', p_issue);
-  review_deadline := basis."reviewExpiresAt"::timestamptz;
-  action_at := pg_catalog.clock_timestamp();
   IF (action_at < review_deadline) IS NOT TRUE THEN
     RAISE EXCEPTION 'Review evidence changed' USING ERRCODE = '40001';
   END IF;
@@ -259,8 +325,27 @@ BEGIN
     OR p_expires_at > pg_catalog.statement_timestamp() + interval '30 minutes'
   THEN RAISE EXCEPTION 'Invalid normal review expiry' USING ERRCODE = '22023'; END IF;
 
-  PERFORM pg_catalog.set_config('shifaa.f012_review_normal_target', p_override::text, true);
   SET CONSTRAINTS clinical.f012_review_commit DEFERRED;
+  IF history.expiry_version IS NOT NULL THEN
+    lineage_scope := pg_catalog.current_setting('shifaa.f012_review_normal_scope')::jsonb;
+    PERFORM pg_catalog.set_config('shifaa.f012_review_normal_scope',
+      (lineage_scope || pg_catalog.jsonb_build_object('expiry_target', p_predecessor,
+        'completeness_target', p_predecessor))::text, true);
+    UPDATE clinical.override_requests prior
+    SET state = 'expired', version = prior.version + 1, updated_at = action_at
+    WHERE prior.id = p_predecessor AND prior.version = history.expiry_version
+      AND prior.state = 'live' AND prior.expires_at <= action_at AND prior.updated_at <= action_at;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Review request changed' USING ERRCODE = '40001';
+    END IF;
+    -- Flush the predecessor check while the invoker can see its existing lane.
+    -- The successor insertion needs the full lineage scope restored below.
+    SET CONSTRAINTS clinical.f012_review_commit IMMEDIATE;
+    SET CONSTRAINTS clinical.f012_review_commit DEFERRED;
+    PERFORM pg_catalog.set_config('shifaa.f012_review_normal_scope', lineage_scope::text, true);
+  END IF;
+
+  PERFORM pg_catalog.set_config('shifaa.f012_review_normal_target', p_override::text, true);
   INSERT INTO clinical.override_requests(id, issue_id, patient_id, prescription_id, facility_id,
     requester_person_id, pathway, evidence_digest, expires_at, predecessor_request_id, request_payload_digest,
     rationale_contract_id, rationale_key_ref, rationale_nonce, rationale_ciphertext, rationale_auth_tag,
@@ -292,13 +377,16 @@ $fn$;
 REVOKE ALL ON FUNCTION clinical.f012_review_normal_scope_v1(),
   clinical.f012_bind_review_normal_lineage_v1(uuid, uuid, uuid, uuid, uuid, uuid),
   clinical.f012_review_normal_history_v1(timestamptz),
+  clinical.f012_retain_review_normal_predecessor_v1(uuid, uuid, uuid, uuid, uuid, uuid),
   clinical.f012_read_review_normal_history_v1(uuid, uuid, uuid, uuid, uuid, uuid, bigint, bigint, text, uuid, uuid),
   clinical.f012_apply_review_normal_request_v1(uuid, uuid, uuid, uuid, uuid, uuid, bigint, bigint, text, uuid, uuid,
     uuid, uuid, uuid, text, timestamptz, uuid, bytea, jsonb)
   FROM PUBLIC, authenticated, anon, service_role, shifaa_worker, shifaa_api;
 GRANT EXECUTE ON FUNCTION clinical.f012_review_normal_scope_v1(),
   clinical.f012_bind_review_normal_lineage_v1(uuid, uuid, uuid, uuid, uuid, uuid),
-  clinical.f012_review_normal_history_v1(timestamptz) TO shifaa_f012_prescribing_executor;
+  clinical.f012_review_normal_history_v1(timestamptz),
+  clinical.f012_retain_review_normal_predecessor_v1(uuid, uuid, uuid, uuid, uuid, uuid)
+  TO shifaa_f012_prescribing_executor;
 GRANT CREATE ON SCHEMA clinical TO shifaa_f012_prescribing_executor;
 ALTER FUNCTION clinical.f012_read_review_normal_history_v1(uuid, uuid, uuid, uuid, uuid, uuid, bigint, bigint,
   text, uuid, uuid) OWNER TO shifaa_f012_prescribing_executor;
