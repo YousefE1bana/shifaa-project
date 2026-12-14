@@ -220,7 +220,8 @@ async function runInstalledReviewerCurrentness() {
           ON CONFLICT (deployment, epoch, producer, scope, contract) DO UPDATE
           SET head = EXCLUDED.head, eligibility = EXCLUDED.eligibility,
             updated_at = EXCLUDED.updated_at, eligible_from = EXCLUDED.eligible_from,
-            eligible_until = EXCLUDED.eligible_until, member = EXCLUDED.member
+            eligible_until = EXCLUDED.eligible_until, member = EXCLUDED.member,
+            encounter = EXCLUDED.encounter
           WHERE ${routeCases}::boolean
           RETURNING producer`;
         assert.equal(saved.length, 1);
@@ -405,6 +406,7 @@ async function runInstalledReviewerCurrentness() {
       let currentEvidenceRevision = evidenceRevision;
       let evidenceInvalidated = false;
       let includeSecondAccount = false;
+      let encounterOffset = 0;
       const originalCommands = new Map<
         string,
         { body: Record<string, unknown>; ifMatch: string | undefined }
@@ -794,29 +796,58 @@ async function runInstalledReviewerCurrentness() {
                     routeForeignDesignation = nextForeignDesignation;
                   }
 
-                  const caseEncounter = randomUUID();
-                  await fixtureWriter(async (tx) => {
-                    const origin = await tx`
+                  const caseEncounter = context === 'N' ? randomUUID() : encounter;
+                  if (context === 'N')
+                    await fixtureWriter(async (tx) => {
+                      const caseAppointment = randomUUID();
+                      encounterOffset += 1;
+                      const appointment = await tx`
+                      INSERT INTO clinical.appointments
+                        (id, patient_person_id, facility_id, doctor_person_id, schedule_id,
+                         starts_at, ends_at, timezone_name, civil_date, local_start, fee_minor_units,
+                         currency_code, payment_method, status, created_by_person_id, updated_by_person_id)
+                      SELECT ${caseAppointment}::uuid, appointment.patient_person_id,
+                        appointment.facility_id, appointment.doctor_person_id, appointment.schedule_id,
+                        times.starts_at, times.starts_at + (appointment.ends_at - appointment.starts_at),
+                        appointment.timezone_name, appointment.civil_date + ${encounterOffset}::int,
+                        appointment.local_start, appointment.fee_minor_units, appointment.currency_code,
+                        appointment.payment_method, 'confirmed', appointment.created_by_person_id,
+                        appointment.updated_by_person_id
+                      FROM clinical.encounters source
+                      JOIN clinical.appointments appointment ON appointment.id = source.appointment_id
+                      CROSS JOIN LATERAL (
+                        SELECT ((appointment.civil_date + ${encounterOffset}::int) + appointment.local_start)
+                          AT TIME ZONE appointment.timezone_name AS starts_at
+                      ) times
+                      WHERE source.id = ${encounter}::uuid RETURNING id`;
+                      assert.equal(appointment.length, 1);
+                      await tx`UPDATE clinical.appointments SET status = 'checked_in'
+                      WHERE id = ${caseAppointment}::uuid`;
+                      await tx`SET LOCAL shifaa.clinic_internal_transition = 'f010_create_encounter'`;
+                      await tx`UPDATE clinical.appointments SET status = 'in_consultation'
+                      WHERE id = ${caseAppointment}::uuid`;
+                      const origin = await tx`
                       INSERT INTO clinical.encounters
-                        (id, patient_person_id, facility_id, responsible_clinician_id, encounter_type, status)
-                      SELECT ${caseEncounter}::uuid, patient_person_id, facility_id,
-                        responsible_clinician_id, encounter_type, status
+                        (id, patient_person_id, facility_id, appointment_id, responsible_clinician_id,
+                         encounter_type, status, started_at)
+                      SELECT ${caseEncounter}::uuid, patient_person_id, facility_id, ${caseAppointment}::uuid,
+                        responsible_clinician_id, encounter_type, status, started_at
                       FROM clinical.encounters
                       WHERE id = ${encounter}::uuid AND status = 'open' RETURNING id`;
-                    assert.equal(origin.length, 1);
-                    const participant = await tx`
+                      assert.equal(origin.length, 1);
+                      const participant = await tx`
                       INSERT INTO clinical.encounter_participants
                         (encounter_id, person_id, role_code, started_at)
                       VALUES (${caseEncounter}::uuid, ${prescriber}::uuid, 'responsible_clinician', clock_timestamp())
                       RETURNING encounter_id`;
-                    assert.equal(participant.length, 1);
-                    const heads = await tx`
+                      assert.equal(participant.length, 1);
+                      const heads = await tx`
                       UPDATE f012_s4_fixture.heads SET encounter = ${caseEncounter}::uuid
                       WHERE (deployment, epoch, prescriber) =
                         (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${prescriber}::uuid)
                       RETURNING producer`;
-                    assert.equal(heads.length, sources.length);
-                  });
+                      assert.equal(heads.length, sources.length);
+                    });
                   const created = await app!.inject({
                     method: 'POST',
                     url: '/v1/encounters/' + caseEncounter + '/prescriptions',
