@@ -28,6 +28,25 @@ Consequence: a binder that uses the fourth fixture user for `prescriberSecondAcc
 
 Smallest decision needed: either add an admitted fixture that binds a second auth account to the same synthetic person (if the identity model permits it), or replace this actor with an authorized distinct-person reviewer and author a separate genuine same-person test when the identity model supports it. This is fixture/contract authoring, not route wiring.
 
+## Blocker 3 — native factor age is server time, not fixture time
+
+Test lines 306–312 call `scenario.setNativeFactorAge(300_000)` then `301_000` and expect `200` then `403`. The admitted guard has no fixture-controlled input for this:
+
+- The guard derives its action clock from the server: `action_clock := pg_catalog.clock_timestamp()` (`supabase/migrations/20261112001201_f012_native_guard.sql:151`).
+- It then requires the claimed factor to sit inside a 300-second window of that server clock: `AND (p_totp_at > action_seconds OR p_totp_at < action_seconds - 300)` denies (`20261112001201_f012_native_guard.sql:155-156`).
+- `p_totp_at` travels from the verified token: `totpAt: latestQualifyingFactorAt(claims.amr) ?? null` (`services/api/src/modules/feature-012/native-authority.ts:49`). The test application builds its own `SupabaseAuthIssuer` inside `buildApp` with no injection point (`services/api/src/app.ts:167-177`), so the binder cannot re-sign `amr` timestamps, and the token comes from the native GoTrue fixture.
+
+The only honest implementations are a real ~301-second wait inside the disposable run, or a fixture-controlled time seam. Note this is the same underlying gap as Blocker 1: three of the 26 authored cases encode "advance the authoritative clock", and no admitted operation accepts a clock.
+
+## One decision covers Blockers 1 and 3
+
+`requestExpiry`, `assignmentExpiry`, and `nativeFactorAge` all assert the same missing capability: deterministic advancement of authoritative time inside the retained synthetic deployment. The smallest coherent decision is therefore one of:
+
+1. Add a synthetic-only action-clock seam to the admitted disposable deployment (for example a session setting consumed only while the retained synthetic admission is active), which lets all three cases run against the real guards without weakening them; or
+2. Amend the three cases to assert post-expiry / post-freshness denials with the deviation recorded, accepting that exact equality and the 300/301 boundary stay unproven.
+
+Option 1 keeps the authored assertions intact and is the only option that produces installed evidence at the exact boundaries. Both options are authority decisions because they change either an admitted guard's inputs or a contracted negative.
+
 ## Cases that are implementable
 
 For completeness, the other reviewed hooks are expressible with existing primitives:
@@ -35,9 +54,12 @@ For completeness, the other reviewed hooks are expressible with existing primiti
 - `invalidateEvidence()` can advance each producer generation through `retainSourceWriter(...).lockGeneration/advance` (`services/api/src/adapters/postgres/feature-012-source-fence.ts`), which is the contracted API-role path.
 - `revokeHolder()` can use the offline roster provisioner exactly as the T034/T035 fixture does (`tools/provision-feature-012-roster.mjs` with a `revoke` manifest), producing a new roster revision that `f012_current_roster_for_actor_v1` recognises as revoked.
 - Reviewer facility binding can use a single active `identity.facility_memberships` row; note the membership licence guard (`identity.facility_membership_license_guard`) requires a verified professional licence for non-`owner` roles, so the binder must use the `owner` role or seed a pharmacist licence. This is a fixture choice, not a contract change.
+- One shared fixture facility is sufficient for the remaining cases. Discovery is the only case that asserts cardinality (`data` has length 1, test lines 159–166), and it runs after cases that create no override request (the acknowledgement cases) or leave a decided request, because `clinical.f012_discover_review_cases_v1` only lists `request.state = 'live'` with `lane.decision_state = 'pending'` for the `eligible` scope (`supabase/migrations/20261112001227_f012_review_discovery.sql:454-456`). Everything else addresses its own case by explicit `overrideId`.
+- The decision `signatureDigest` is not exposed by the detail readback (`packages/contracts/src/feature-012.ts`, `Feature012DetailResultSchema`), so the binder must compute `relianceDigest(...)` from independent SQL readback of the assignment, designation and payload digest — exactly the readback the authored helper already requires.
 
 ## Status
 
 - T036 remains open in `tasks.md`.
 - No installed case has been executed; no result is claimed.
 - The route wiring is complete and verified at the type and unit level only ([t036-wiring.md](t036-wiring.md)).
+- The binder itself is not written. Writing it before the time-seam decision would fix the shape of `invoke`, `setActionClock` and `setNativeFactorAge` around the wrong clock source, so the decision below is requested first.
