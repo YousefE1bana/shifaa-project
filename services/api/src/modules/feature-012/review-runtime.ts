@@ -22,6 +22,21 @@ const prescriberActions = new Set<Feature012ReviewAction>([
 
 type ResolvedBasis = Readonly<{ personId: string; facilityId: string }>;
 
+type ReviewClaims = Readonly<{ subjectId: string; aal: number }>;
+
+// Every review operation is workforce-sensitive, so an expired session, an
+// unverified second factor or a token without claims fails closed before any
+// retained read, roster lookup or mutation.
+export function requireVerifiedClaims<Claims extends ReviewClaims>(
+  claims: Claims | null | undefined,
+): Claims {
+  if (!claims) throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
+  if (claims.aal !== 2) {
+    throw new ApiPolicyError('mfa-required', 403, 'Complete the required verification.');
+  }
+  return claims;
+}
+
 // The contracted reviewer binding is the actor's exactly-one active facility
 // membership. Zero or several memberships are ambiguous, so they fail closed
 // until an explicit selector is contracted.
@@ -62,11 +77,7 @@ export function postgresReviewRoutes(input: {
   return {
     service,
     async resolveNative(token, action, resourceId) {
-      const claims = await auth.verifyAccessToken(token);
-      if (!claims) throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
-      if (claims.aal !== 2) {
-        throw new ApiPolicyError('mfa-required', 403, 'Complete the required verification.');
-      }
+      const claims = requireVerifiedClaims(await auth.verifyAccessToken(token));
       const reviewer = !prescriberActions.has(action);
       // Discovery carries no case; every other branch binds the exact resource.
       const caseId = resourceId;
