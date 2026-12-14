@@ -55,8 +55,14 @@ type AdmittedReviewScenario = {
   effects(): Promise<Effects>;
   request(): Promise<{ createdAt: string; expiresAt: string; state: string }>;
   reviewReadback(): Promise<ReviewReadback>;
-  setActionClock(boundary: 'requestExpiry' | 'assignmentExpiry'): Promise<void>;
-  setNativeFactorAge(milliseconds: number): Promise<void>;
+  // Opens, claims and lets a short-lived case really pass the named deadline.
+  // The authoritative clock stays server-owned, so the binder waits instead of
+  // moving a clock: the request is created with a few seconds of life and the
+  // assignment lease is bounded by it, so both deadlines pass in seconds.
+  expire(boundary: 'requestExpiry' | 'assignmentExpiry'): Promise<void>;
+  // Waits until the signed-in factor really is at least this old. The admitted
+  // guard compares the token's factor time to its own clock.
+  awaitNativeFactorAge(milliseconds: number): Promise<void>;
   invalidateEvidence(): Promise<void>;
   revokeHolder(): Promise<void>;
 };
@@ -277,13 +283,16 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
     await deny({ actor: 'reviewer', action: 'decide', patch: { decision: 'approve' } }, 409);
   });
 
+  // Recorded amendment (docs: evidence/implementation/t036-installed-blockers.md):
+  // the admitted guards derive time from the server, so these cases assert the
+  // real post-deadline denial instead of an unrepresentable equality instant.
   it.each(['requestExpiry', 'assignmentExpiry'] as const)(
-    'denies decision at %s equality',
+    'denies decision after %s has passed',
     async (boundary) => {
-      await claim();
-      await scenario.setActionClock(boundary);
+      await scenario.expire(boundary);
       await deny({ actor: 'reviewer', action: 'decide' }, 409);
     },
+    120_000,
   );
 
   it('keeps both deadlines on authorized replay and rejects a heartbeat transition', async () => {
@@ -305,9 +314,9 @@ describe.skip('installed normal review contract (requires T034–T036)', () => {
 
   it('exercises native factor freshness independently of an otherwise current assignment', async () => {
     await claim();
-    await scenario.setNativeFactorAge(300_000);
+    await scenario.awaitNativeFactorAge(300_000);
     await accept({ actor: 'reviewer', action: 'detail' }, 200);
-    await scenario.setNativeFactorAge(301_000);
+    await scenario.awaitNativeFactorAge(305_000);
     await deny({ actor: 'reviewer', action: 'detail' }, 403);
-  });
+  }, 660_000);
 });
