@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   encodeFeature012Canonical,
@@ -57,6 +59,8 @@ import type {
   CapturedSetValidation,
 } from '../../src/modules/feature-012/reviewer-authorization.js';
 import { verifyApprovedScenario } from './feature-012-draft-scenario.js';
+import { verifyReviewRouteFacilityAuthority } from './feature-012-review-route-authority.js';
+import { reverifyReviewFixtureFactor } from './feature-012-review-native-fixture.js';
 
 function required(name: string) {
   const value = process.env[name];
@@ -75,7 +79,14 @@ const digest = (value: Feature012CanonicalValue) =>
   createHash('sha256').update(encodeFeature012Canonical(value)).digest('hex');
 
 type Declaration = Extract<PrescribingProducerRead, { kind: 'authoritative' }>['declaration'];
-type Fixture = { token: string; subject: string };
+type Fixture = {
+  token: string;
+  subject: string;
+  session: string;
+  factor?: string;
+  factorSecret?: string;
+  refreshToken?: string;
+};
 type Head = {
   head: string;
   eligibility: string;
@@ -85,11 +96,23 @@ type Head = {
   role: string;
 };
 type Native = Awaited<ReturnType<typeof verifyNativeAuthorityContext>>;
+type RouteCounts = {
+  requests: number;
+  assignments: number;
+  decisions: number;
+  acknowledgements: number;
+  reviewSignatures: number;
+  prescriptionSignatures: number;
+  audit: number;
+  outbox: number;
+  receipts: number;
+};
 
 async function runInstalledReviewerCurrentness() {
   assert.equal(required('F012_T034_INSTALLED'), '1');
   assert.equal(process.cwd(), '/tmp/f012-core-api');
-  const [system, instanceId, mechanismContext = 'N'] = process.argv.slice(2);
+  const [system, instanceId, mechanismContext = 'N', routeFlag] = process.argv.slice(2);
+  const routeCases = routeFlag === '--review-route-cases';
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
@@ -132,7 +155,9 @@ async function runInstalledReviewerCurrentness() {
   const mechanism = verifyApprovedScenario(mechanismContext);
   const roster = randomUUID();
   const designation = randomUUID();
+  let routeDesignation = designation;
   const priorDesignation = randomUUID();
+  let routeForeignDesignation = priorDesignation;
   const issueId = randomUUID();
   let request: string;
   let lane: string;
@@ -355,6 +380,672 @@ async function runInstalledReviewerCurrentness() {
       });
     }
 
+    const routeActors = {
+      prescriber: prescriberAuth!,
+      reviewer: reviewerAuth!,
+      foreign: foreignAuth!,
+    };
+    const routeCapture = stored!;
+    async function runT036RouteCases(routeAuthority: string[] = []) {
+      let currentIssueId = issueId;
+      let currentRequestId: string | null = null;
+      let currentRequestTtlMs = 8 * 60_000;
+      let currentPrescriptionId = prescription.prescriptionRef;
+      let currentCheckId = safetyResult.checkRef;
+      let currentSnapshotId = routeCapture.id;
+      let currentRevisionId = routeCapture.revision;
+      let currentItemId = routeCapture.item;
+      let currentEvidenceRevision = evidenceRevision;
+      let evidenceInvalidated = false;
+      const tokenFor = (actor: string) => {
+        if (actor === 'prescriberSecondAccount') {
+          throw new Error(
+            'T036 fixture conflict: no second native Auth subject is linked to the prescriber person',
+          );
+        }
+        return actor === 'prescriber'
+          ? routeActors.prescriber.token
+          : actor === 'reviewer'
+            ? routeActors.reviewer.token
+            : routeActors.foreign.token;
+      };
+      async function reverifyFactor(fixture: Fixture) {
+        const session = await reverifyReviewFixtureFactor(fixture);
+        const claims = await auth.verifyAccessToken(session.accessToken);
+        assert.ok(claims && claims.subjectId === fixture.subject);
+        assert.equal(claims.sessionId, fixture.session);
+        assert.equal(claims.aal, 2);
+        fixture.token = session.accessToken;
+        fixture.refreshToken = session.refreshToken;
+      }
+
+      async function ensureFreshFactor(fixture: Fixture) {
+        const claims = await auth.verifyAccessToken(fixture.token);
+        const factorAt = claims?.amr
+          .filter((entry) => entry.method === 'totp')
+          .map((entry) => entry.timestamp)
+          .sort((left, right) => right - left)[0];
+        const [clock] = await owner<{ now: number }[]>`
+          SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS now
+        `;
+        assert.ok(clock);
+        if (
+          !claims ||
+          claims.aal !== 2 ||
+          !Number.isInteger(factorAt) ||
+          clock.now - factorAt! > 240
+        ) {
+          await reverifyFactor(fixture);
+        }
+      }
+
+      async function latestRosterRevision() {
+        const [row] = await owner<{ revision: number | null }[]>`
+          SELECT max(revision)::int AS revision FROM clinical.f012_reviewer_roster_versions
+          WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
+        `;
+        assert.ok(row?.revision);
+        return row.revision;
+      }
+
+      async function inject(input: Record<string, unknown>) {
+        const actor = String(input['actor']);
+        const action = String(input['action']);
+        const patch = (input['patch'] ?? {}) as Record<string, unknown>;
+        const omit = Array.isArray(input['omit']) ? (input['omit'] as string[]) : [];
+        const headers: Record<string, string> = {
+          authorization: 'Bearer ' + tokenFor(actor),
+          'x-purpose': 'care',
+          'accept-language': 'en-EG',
+        };
+        let method = 'POST';
+        let url = '';
+        let body: Record<string, unknown> | undefined;
+        if (action === 'acknowledge') {
+          url = '/v1/detected-issues/' + currentIssueId + '/acknowledgements';
+          headers['idempotency-key'] = randomUUID();
+          body = {
+            context: mechanismContext,
+            evidenceRevision: currentEvidenceRevision,
+            structuredReason: 'synthetic reason',
+            justification: 'synthetic justification',
+            ...(mechanismContext === 'W-M' ? { monitoringPlan: 'synthetic monitoring' } : {}),
+          };
+        } else if (action === 'request') {
+          url = '/v1/detected-issues/' + currentIssueId + '/override-requests';
+          headers['idempotency-key'] = String(input['key'] ?? randomUUID());
+          const [expiry] = await owner<{ value: string }[]>`
+            SELECT (clock_timestamp() + ${currentRequestTtlMs}::bigint * interval '1 millisecond')::text AS value
+          `;
+          body = {
+            context: 'N',
+            emergency: false,
+            evidenceRevision: currentEvidenceRevision,
+            rationale: 'synthetic route request',
+            alternativesConsidered: ['synthetic alternative'],
+            monitoringPlan: 'synthetic monitoring',
+            expiresAt: new Date(expiry!.value).toISOString(),
+          };
+        } else if (action === 'discover' || action === 'detail') {
+          method = 'GET';
+          const state = action === 'detail' && currentRequestId ? await readBack() : null;
+          const query =
+            action === 'discover'
+              ? { view: 'discover', lane: 'pharmacist', scope: 'eligible' }
+              : {
+                  view: 'detail',
+                  overrideId: currentRequestId ?? randomUUID(),
+                  lane: 'pharmacist',
+                  requestVersion: state?.requestVersion ?? 1,
+                  assignmentVersion: state?.assignmentVersion ?? 1,
+                  evidenceRevision: currentEvidenceRevision,
+                };
+          Object.assign(query, patch);
+          url = '/v1/override-review-cases?' + new URLSearchParams(query as Record<string, string>);
+        } else {
+          const requestId = currentRequestId ?? randomUUID();
+          if (action === 'claim' || action === 'release_own' || action === 'takeover') {
+            url = '/v1/override-requests/' + requestId + '/assignment-transitions';
+            headers['idempotency-key'] = String(input['key'] ?? randomUUID());
+            const state = currentRequestId ? await readBack() : null;
+            const requestVersion = state?.requestVersion ?? 1;
+            const assignmentVersion = state?.assignmentVersion ?? 1;
+            const [rosterHead] = await owner<{ revision: number }[]>`
+              SELECT max(revision)::int AS revision FROM clinical.f012_reviewer_roster_versions
+              WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
+            `;
+            body = {
+              action: action === 'takeover' ? 'takeover_invalid' : action,
+              lane: 'pharmacist',
+              requestVersion,
+              assignmentVersion,
+              rosterRevision: rosterHead?.revision ?? 2,
+              evidenceRevision: currentEvidenceRevision,
+            };
+            headers['if-match'] = JSON.stringify(String(requestVersion));
+          } else if (action === 'decide') {
+            url = '/v1/override-requests/' + requestId + '/decisions';
+            headers['idempotency-key'] = String(input['key'] ?? randomUUID());
+            const state = await readBack();
+            body = {
+              lane: 'pharmacist',
+              decision: 'approve',
+              comment: 'synthetic decision',
+              signatureDigest: digest(['synthetic route signature']),
+              requestVersion: state.requestVersion,
+              assignmentVersion: state.assignmentVersion,
+              rosterRevision: await latestRosterRevision(),
+              evidenceRevision: currentEvidenceRevision,
+              simulationConfirmation: true,
+            };
+            headers['if-match'] = JSON.stringify(String(state.requestVersion));
+          }
+        }
+        if (body) {
+          Object.assign(body, patch);
+          for (const field of omit) delete body[field];
+        }
+        const response = await app!.inject({
+          method,
+          url,
+          ...(body && { payload: body }),
+          headers,
+        });
+        let responseBody: unknown;
+        try {
+          responseBody = response.json();
+        } catch {
+          responseBody = null;
+        }
+        if (action === 'request' && response.statusCode === 201) {
+          currentRequestId = (responseBody as { overrideRef?: string }).overrideRef ?? null;
+        }
+        return {
+          status: response.statusCode,
+          headers: Object.fromEntries(
+            Object.entries(response.headers).map(([name, value]) => [
+              name.toLowerCase(),
+              String(value),
+            ]),
+          ),
+          body: responseBody,
+        };
+      }
+
+      async function readBack() {
+        assert.ok(currentRequestId, 'A route request is required for reviewer readback');
+        const [row] = await owner<
+          {
+            requestVersion: number;
+            assignmentVersion: number;
+            laneState: 'pending' | 'approved' | 'rejected';
+            currentAssignmentRef: string | null;
+            assignmentRef: string | null;
+            claimedAt: string | null;
+            leaseExpiresAt: string | null;
+            releasedAt: string | null;
+            decisionRef: string | null;
+            evidenceRevision: string | null;
+            signatureEvidenceRef: string | null;
+            signatureDigest: string | null;
+          }[]
+        >`
+          SELECT request.version AS "requestVersion", lane.assignment_version AS "assignmentVersion",
+            lane.decision_state AS "laneState", lane.current_assignment_id AS "currentAssignmentRef",
+            assignment.id AS "assignmentRef", assignment.claimed_at::text AS "claimedAt",
+            assignment.expires_at::text AS "leaseExpiresAt", assignment.released_at::text AS "releasedAt",
+            decision.id AS "decisionRef", encode(decision.evidence_digest, 'hex') AS "evidenceRevision",
+            decision.signature_evidence_id AS "signatureEvidenceRef",
+            encode(signature.artifact_digest, 'hex') AS "signatureDigest"
+          FROM clinical.override_requests request
+          JOIN clinical.override_review_lanes lane ON lane.request_id = request.id
+          LEFT JOIN LATERAL (
+            SELECT * FROM clinical.override_review_assignments candidate
+            WHERE candidate.lane_id = lane.id ORDER BY candidate.claimed_at DESC LIMIT 1
+          ) assignment ON true
+          LEFT JOIN clinical.override_review_decisions decision ON decision.id = lane.decision_id
+          LEFT JOIN audit.signature_evidence signature ON signature.id = decision.signature_evidence_id
+          WHERE request.id = ${currentRequestId}::uuid AND lane.lane = 'pharmacist'
+        `;
+        assert.ok(row);
+        return {
+          requestVersion: row.requestVersion,
+          assignmentVersion: row.assignmentVersion,
+          laneState: row.laneState,
+          currentAssignmentRef: row.currentAssignmentRef,
+          assignment: {
+            ref: row.assignmentRef ?? '',
+            claimedAt: row.claimedAt ?? '',
+            leaseExpiresAt: row.leaseExpiresAt ?? '',
+            releasedAt: row.releasedAt,
+          },
+          decision:
+            row.decisionRef &&
+            row.evidenceRevision &&
+            row.signatureEvidenceRef &&
+            row.signatureDigest
+              ? {
+                  ref: row.decisionRef,
+                  evidenceRevision: row.evidenceRevision,
+                  signatureEvidenceRef: row.signatureEvidenceRef,
+                  signatureDigest: row.signatureDigest,
+                }
+              : null,
+        };
+      }
+
+      const server = createServer((socket) => {
+        let input = '';
+        socket.on('data', (chunk) => {
+          input += chunk.toString('utf8');
+          const newline = input.indexOf('\n');
+          if (newline < 0) return;
+          const message = JSON.parse(input.slice(0, newline)) as {
+            id: string;
+            method: string;
+            payload?: Record<string, unknown>;
+          };
+          void (async () => {
+            try {
+              let value: unknown;
+              switch (message.method) {
+                case 'prepare': {
+                  const context = String(message.payload?.['context'] ?? '');
+                  assert.equal(context, mechanismContext);
+                  currentRequestTtlMs = Number(message.payload?.['requestTtlMs'] ?? 8 * 60_000);
+                  assert.ok(Number.isSafeInteger(currentRequestTtlMs) && currentRequestTtlMs > 0);
+                  await Promise.all([
+                    ensureFreshFactor(routeActors.prescriber),
+                    ensureFreshFactor(routeActors.reviewer),
+                    ensureFreshFactor(routeActors.foreign),
+                  ]);
+                  if (evidenceInvalidated) {
+                    await fixtureWriter(async (tx) => {
+                      for (const declaration of declarations.values()) {
+                        await tx`UPDATE f012_s4_fixture.heads
+                          SET head = ${declaration.sourceRevision},
+                            eligibility = ${declaration.eligibilityDigest},
+                            updated_at = ${declaration.sourceUpdatedAt}::timestamptz
+                          WHERE deployment = ${deploymentId}::uuid AND epoch = ${admissionEpoch}::uuid
+                            AND producer = ${declaration.source.producer} AND scope = ${declaration.source.scope}`;
+                      }
+                    });
+                    evidenceInvalidated = false;
+                  }
+
+                  const [rosterHead] = await owner<{ value: string; revision: number }[]>`
+                    SELECT generation::text AS value,
+                      (SELECT coalesce(max(revision), 0) + 1 FROM clinical.f012_reviewer_roster_versions
+                        WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid)::int AS revision
+                    FROM clinical.safety_source_generations
+                    WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
+                      AND producer_key = 'f012_reviewer_roster' AND scope_key = 'deployment' AND contract_version = '1'
+                  `;
+                  assert.ok(rosterHead);
+                  const nextRoster = randomUUID();
+                  const nextDesignation = randomUUID();
+                  const nextForeignDesignation = randomUUID();
+                  await owner.begin(async (tx) => {
+                    await tx`UPDATE clinical.f012_reviewer_designations
+                      SET revoked_at = clock_timestamp(), revocation_ref = ${prescriber}::uuid,
+                        revocation_manifest_digest = repeat('d',64)
+                      WHERE id IN (${routeDesignation}::uuid, ${routeForeignDesignation}::uuid)
+                        AND revoked_at IS NULL`;
+                    const [advanced] = await tx<{ generation: string }[]>`
+                      SELECT platform.f012_roster_writer_v1(${deploymentId}::uuid,
+                        ${admissionEpoch}::uuid, ${rosterHead.value}::bigint)::text AS generation
+                    `;
+                    assert.ok(advanced);
+                    await tx`INSERT INTO clinical.f012_reviewer_roster_versions
+                      (id, deployment_id, admission_epoch, revision, manifest_digest, approved_by_ref)
+                      VALUES (${nextRoster}::uuid, ${deploymentId}::uuid, ${admissionEpoch}::uuid,
+                        ${rosterHead.revision}, repeat('b',64), ${prescriber}::uuid)`;
+                    await tx`INSERT INTO clinical.f012_reviewer_designations
+                      (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
+                      VALUES (${nextDesignation}::uuid, ${nextRoster}::uuid, ${reviewer}::uuid,
+                        ${routeActors.reviewer.subject}::uuid, ${facilityId}::uuid, 'pharmacist', 1,
+                        date_trunc('milliseconds', clock_timestamp()) - interval '1 second',
+                        date_trunc('milliseconds', clock_timestamp()) + interval '20 minutes'),
+                        (${nextForeignDesignation}::uuid, ${nextRoster}::uuid, ${foreign}::uuid,
+                        ${routeActors.foreign.subject}::uuid, ${facilityId}::uuid, 'pharmacist', 1,
+                        date_trunc('milliseconds', clock_timestamp()) - interval '1 second',
+                        date_trunc('milliseconds', clock_timestamp()) + interval '20 minutes')`;
+                    await tx`SELECT platform.f012_roster_writer_v1(${deploymentId}::uuid,
+                      ${admissionEpoch}::uuid, ${advanced.generation}::bigint)`;
+                  });
+                  routeDesignation = nextDesignation;
+                  routeForeignDesignation = nextForeignDesignation;
+
+                  const created = await app!.inject({
+                    method: 'POST',
+                    url: '/v1/encounters/' + encounter + '/prescriptions',
+                    payload: { ...revision, mechanismScenarioRef: scenario },
+                    headers: {
+                      authorization: 'Bearer ' + routeActors.prescriber.token,
+                      'x-purpose': 'care',
+                      'accept-language': 'en-EG',
+                      'idempotency-key': randomUUID(),
+                    },
+                  });
+                  assert.equal(
+                    created.statusCode,
+                    201,
+                    'Each route case needs a fresh root capture',
+                  );
+                  const createdBody = created.json() as {
+                    prescription: { prescriptionRef: string };
+                    safetyResult: { checkRef: string };
+                  };
+                  currentPrescriptionId = createdBody.prescription.prescriptionRef;
+                  currentCheckId = createdBody.safetyResult.checkRef;
+                  const [freshCapture] = await owner<
+                    {
+                      id: string;
+                      capturedAt: string;
+                      sourceDigest: string;
+                      sourceRevision: string;
+                      revisionId: string;
+                      itemId: string;
+                    }[]
+                  >`
+                    SELECT snapshot.id, snapshot.captured_at::text AS "capturedAt",
+                      encode(snapshot.source_set_digest,'hex') AS "sourceDigest",
+                      snapshot.source_set_revision AS "sourceRevision",
+                      snapshot.prescription_revision_id AS "revisionId", item.item_id AS "itemId"
+                    FROM clinical.prescription_safety_checks checked
+                    JOIN clinical.f012_evidence_snapshots snapshot ON snapshot.id=checked.evidence_snapshot_id
+                    JOIN clinical.prescription_items item ON item.prescription_revision_id=snapshot.prescription_revision_id
+                    WHERE checked.id=${currentCheckId}::uuid AND checked.prescription_id=${currentPrescriptionId}::uuid
+                  `;
+                  assert.ok(freshCapture);
+                  currentSnapshotId = freshCapture.id;
+                  currentRevisionId = freshCapture.revisionId;
+                  currentItemId = freshCapture.itemId;
+                  const freshEvidence = await capturePrescribingEvidence(
+                    null,
+                    {
+                      async read(_tx, _subject, source) {
+                        const declaration = declarations.get(source.producer);
+                        return declaration
+                          ? { kind: 'authoritative', declaration }
+                          : { kind: 'unavailable' };
+                      },
+                    },
+                    subject,
+                    [...declarations.values()].map((declaration) => ({
+                      source: declaration.source,
+                      generation: BigInt(declaration.generation),
+                    })),
+                    revision,
+                    freshCapture.capturedAt,
+                  );
+                  assert.equal(freshCapture.sourceDigest, freshEvidence.sourceSetDigest);
+                  assert.equal(freshCapture.sourceRevision, freshEvidence.sourceSetRevision);
+                  currentEvidenceRevision = freshEvidence.clinicalEvidenceDigest;
+                  await fixtureWriter(async (tx) => {
+                    for (const declaration of freshEvidence.declarations) {
+                      await tx`INSERT INTO f012_s4_fixture.captured VALUES (
+                        ${currentSnapshotId}::uuid, ${declaration.deploymentId}::uuid,
+                        ${declaration.admissionEpoch}::uuid, decode(${freshEvidence.sourceSetDigest},'hex'),
+                        ${freshEvidence.sourceSetRevision}, ${declaration.source.producer},
+                        ${declaration.source.scope}, ${declaration.contractVersion},
+                        ${declaration.generation}::bigint, ${declaration.sourceRevision},
+                        ${declaration.eligibilityDigest})`;
+                    }
+                  });
+                  currentIssueId = randomUUID();
+                  currentRequestId = null;
+                  await fixtureWriter(async (tx) => {
+                    await tx`INSERT INTO clinical.detected_issues
+                      (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category,
+                       issue_status, source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+                      VALUES (${currentIssueId}::uuid, ${currentPrescriptionId}::uuid, ${currentRevisionId}::uuid,
+                        ${currentItemId}::uuid, ${currentCheckId}::uuid,
+                        ${mechanismContext === 'N' ? 'contraindicated' : 'warning'}, 'open',
+                        ${freshEvidence.sourceSetRevision}, decode(${currentEvidenceRevision},'hex'), ${mechanismContext},
+                        ${mechanism.approvalRef})`;
+                  });
+                  value = true;
+                  break;
+                }
+                case 'invoke':
+                  value = await inject(message.payload ?? {});
+                  break;
+                case 'effects': {
+                  const [counts] = await owner<RouteCounts[]>`
+                    SELECT
+                      (SELECT count(*)::int FROM clinical.override_requests WHERE issue_id = ${currentIssueId}::uuid) AS requests,
+                      (SELECT count(*)::int FROM clinical.override_review_assignments assignment
+                        JOIN clinical.override_review_lanes lane ON lane.id = assignment.lane_id
+                        JOIN clinical.override_requests request ON request.id = lane.request_id
+                        WHERE request.issue_id = ${currentIssueId}::uuid) AS assignments,
+                      (SELECT count(*)::int FROM clinical.override_review_decisions decision
+                        JOIN clinical.override_requests request ON request.id = decision.request_id
+                        WHERE request.issue_id = ${currentIssueId}::uuid) AS decisions,
+                      (SELECT count(*)::int FROM clinical.warning_acknowledgements WHERE issue_id = ${currentIssueId}::uuid) AS acknowledgements,
+                      (SELECT count(*)::int FROM audit.signature_evidence signature
+                        WHERE signature.resource_type = 'clinical.override_review_decisions'
+                          AND signature.id IN (SELECT signature_evidence_id FROM clinical.override_review_decisions decision
+                          JOIN clinical.override_requests request ON request.id = decision.request_id
+                          WHERE request.issue_id = ${currentIssueId}::uuid)) AS "reviewSignatures",
+                      (SELECT count(*)::int FROM audit.signature_evidence
+                        WHERE resource_id IN (${currentPrescriptionId}::uuid, ${currentRevisionId}::uuid)
+                          AND resource_type IN ('clinical.prescription','clinical.prescription_revision')) AS "prescriptionSignatures",
+                      (SELECT count(*)::int FROM clinical.f012_review_commit_obligations obligation
+                        JOIN audit.events event ON (event.occurred_at,event.id)=(obligation.audit_at,obligation.audit_event_id)
+                        WHERE obligation.case_id IN (${currentIssueId}::uuid, ${currentRequestId ?? randomUUID()}::uuid)) AS audit,
+                      (SELECT count(*)::int FROM clinical.f012_review_commit_obligations obligation
+                        JOIN platform.outbox_events event ON event.id=obligation.outbox_event_id
+                        WHERE obligation.case_id IN (${currentIssueId}::uuid, ${currentRequestId ?? randomUUID()}::uuid)) AS outbox,
+                      (SELECT count(*)::int FROM platform.idempotency_records WHERE resource_id IN (${currentIssueId}::uuid, ${currentRequestId ?? randomUUID()}::uuid)) AS receipts
+                  `;
+                  value = counts;
+                  break;
+                }
+                case 'request': {
+                  assert.ok(currentRequestId);
+                  const [row] = await owner<
+                    { createdAt: string; expiresAt: string; state: string }[]
+                  >`
+                    SELECT created_at::text AS "createdAt", expires_at::text AS "expiresAt", state
+                    FROM clinical.override_requests WHERE id = ${currentRequestId}::uuid
+                  `;
+                  value = row;
+                  break;
+                }
+                case 'reviewReadback':
+                  value = await readBack();
+                  break;
+                case 'setActionClock': {
+                  assert.ok(currentRequestId);
+                  const deadline =
+                    message.payload?.['boundary'] === 'requestExpiry'
+                      ? (
+                          await owner<{ value: string }[]>`
+                          SELECT expires_at::text AS value FROM clinical.override_requests
+                          WHERE id = ${currentRequestId}::uuid
+                        `
+                        )[0]?.value
+                      : (
+                          await owner<{ value: string }[]>`
+                          SELECT assignment.expires_at::text AS value
+                          FROM clinical.override_review_assignments assignment
+                          JOIN clinical.override_review_lanes lane ON lane.id=assignment.lane_id
+                          WHERE lane.request_id=${currentRequestId}::uuid
+                            AND assignment.id=lane.current_assignment_id
+                        `
+                        )[0]?.value;
+                  assert.ok(deadline);
+                  while (true) {
+                    const [clock] = await owner<{ reached: boolean }[]>`
+                      SELECT clock_timestamp() >= ${deadline}::timestamptz AS reached
+                    `;
+                    if (clock?.reached) break;
+                    await delay(250);
+                  }
+                  if (message.payload?.['boundary'] === 'assignmentExpiry') {
+                    await reverifyFactor(routeActors.reviewer);
+                  }
+                  value = true;
+                  break;
+                }
+                case 'setNativeFactorAge': {
+                  const target = Number(message.payload?.['milliseconds']);
+                  assert.ok(
+                    routeActors.reviewer.refreshToken,
+                    'Real Auth refresh token is required',
+                  );
+                  const [fixture] = await owner<{ changed: string }[]>`
+                    UPDATE auth.mfa_amr_claims
+                    SET created_at = date_trunc('second', clock_timestamp())
+                      - ${Math.trunc(target / 1000)}::bigint * interval '1 second'
+                    WHERE session_id = ${routeActors.reviewer.session}::uuid
+                      AND authentication_method = 'totp'
+                    RETURNING created_at::text AS changed
+                  `;
+                  assert.ok(fixture, 'The admitted Auth AMR row must identify this session');
+                  const refreshed = await auth.refresh(routeActors.reviewer.refreshToken!);
+                  const claims = await auth.verifyAccessToken(refreshed.accessToken);
+                  assert.ok(claims && claims.sessionId === routeActors.reviewer.session);
+                  assert.equal(claims.aal, 2);
+                  const factorAt = claims.amr
+                    .filter((entry) => entry.method === 'totp')
+                    .map((entry) => entry.timestamp)
+                    .sort((left, right) => right - left)[0];
+                  assert.ok(
+                    Number.isInteger(factorAt),
+                    'Refreshed provider JWT must retain TOTP AMR',
+                  );
+                  const [clock] = await owner<{ ageSeconds: number }[]>`
+                    SELECT floor(extract(epoch FROM clock_timestamp()))::bigint - ${factorAt!}::bigint AS "ageSeconds"
+                  `;
+                  assert.ok(clock);
+                  const expectedAgeSeconds = Math.trunc(target / 1000);
+                  assert.ok(
+                    clock.ageSeconds >= expectedAgeSeconds &&
+                      clock.ageSeconds <= expectedAgeSeconds + 1,
+                    'Refreshed provider AMR must be bound to the admitted database clock boundary',
+                  );
+                  routeActors.reviewer.token = refreshed.accessToken;
+                  routeActors.reviewer.refreshToken = refreshed.refreshToken!;
+                  value = { observedAgeSeconds: clock.ageSeconds };
+                  break;
+                }
+                case 'invalidateEvidence':
+                  await fixtureWriter(async (tx) => {
+                    await tx`UPDATE f012_s4_fixture.heads SET head = repeat('f', 64)
+                      WHERE deployment = ${deploymentId}::uuid AND epoch = ${admissionEpoch}::uuid`;
+                  });
+                  evidenceInvalidated = true;
+                  value = true;
+                  break;
+                case 'revokeHolder': {
+                  const [generation] = await owner<{ value: string }[]>`
+                    SELECT generation::text AS value FROM clinical.safety_source_generations
+                    WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
+                      AND producer_key = 'f012_reviewer_roster' AND scope_key = 'deployment' AND contract_version = '1'
+                  `;
+                  assert.ok(generation);
+                  await owner.begin(async (tx) => {
+                    await tx`UPDATE clinical.f012_reviewer_designations
+                      SET revoked_at = clock_timestamp(), revocation_ref = ${prescriber}::uuid,
+                        revocation_manifest_digest = repeat('c',64)
+                      WHERE id = ${routeDesignation}::uuid AND revoked_at IS NULL`;
+                    await tx`SELECT platform.f012_roster_writer_v1(${deploymentId}::uuid,
+                      ${admissionEpoch}::uuid, ${generation.value}::bigint)`;
+                  });
+                  value = true;
+                  break;
+                }
+                default:
+                  throw new Error('Unknown admitted T036 scenario operation');
+              }
+              socket.end(JSON.stringify({ id: message.id, value }) + '\n');
+            } catch (error) {
+              socket.end(
+                JSON.stringify({
+                  id: message.id,
+                  error:
+                    error instanceof Error ? error.name + ': ' + error.message : 'Scenario failed',
+                }) + '\n',
+              );
+            }
+          })();
+        });
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const address = server.address();
+      assert.ok(address && typeof address === 'object');
+      const reportPath = '/tmp/f012-t036-route-cases-' + randomUUID() + '.json';
+      let stdout = '';
+      let stderr = '';
+      let childExit = 1;
+      let childSignal: NodeJS.Signals | null = null;
+      try {
+        const child = spawn(
+          process.execPath,
+          [
+            '/opt/deps/node_modules/vitest/vitest.mjs',
+            'run',
+            '--maxWorkers=1',
+            '--testTimeout=600000',
+            '--reporter=default',
+            '--reporter=json',
+            '--outputFile=' + reportPath,
+            'services/api/test/feature-012-normal-review.integration.test.ts',
+          ],
+          {
+            cwd: process.cwd(),
+            env: {
+              ...process.env,
+              F012_T036_ROUTE_CASES: '1',
+              F012_T036_CONTEXT: mechanismContext,
+              F012_T036_ROUTE_RPC_PORT: String(address.port),
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+        child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+        child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+        const timeout = setTimeout(() => child.kill('SIGTERM'), 660_000);
+        const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>(
+          (resolve) => {
+            child.once('close', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+          },
+        );
+        clearTimeout(timeout);
+        childExit = code ?? 1;
+        childSignal = signal;
+        const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+        const names = (report.testResults ?? []).flatMap(
+          (file: { assertionResults?: { fullName: string; status: string }[] }) =>
+            (file.assertionResults ?? []).map(({ fullName, status }) => ({
+              name: fullName,
+              status,
+            })),
+        );
+        const counts = {
+          passed: report.numPassedTests ?? 0,
+          failed: report.numFailedTests ?? 0,
+          skipped: (report.numPendingTests ?? 0) + (report.numTodoTests ?? 0),
+          names,
+          exit: childExit,
+          signal: childSignal,
+          stdoutTail: stdout.slice(-1200),
+          stderrTail: stderr.slice(-1200),
+        };
+        const expected = mechanismContext === 'N' ? 20 : 3;
+        assert.equal(names.length, expected, 'Every admitted T036 case was collected');
+        return { ...counts, routeAuthority };
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+
     if (mechanismContext !== 'N') {
       cases.push('approved-warning-producer-persisted-exact-capture');
       await fixtureWriter(async (tx) => {
@@ -365,6 +1056,11 @@ async function runInstalledReviewerCurrentness() {
             ${safetyResult.checkRef}::uuid, 'warning', 'open', ${captured.sourceSetRevision},
             decode(${evidenceRevision},'hex'), ${mechanismContext}, ${mechanism.approvalRef})`;
       });
+
+      if (routeCases) {
+        await admitCapturedFacts();
+        return { routeCases: await runT036RouteCases() };
+      }
 
       const native = await verifyNativeAuthorityContext(
         auth,
@@ -635,6 +1331,25 @@ async function runInstalledReviewerCurrentness() {
     // The saved issue is fixture setup. A real application transaction owns
     // the normal request, pharmacist lane, audit, outbox and protected receipt.
     await admitCapturedFacts();
+    if (routeCases) {
+      const context = await verifyNativeAuthorityContext(
+        auth,
+        routeActors.reviewer.token,
+        {
+          deploymentId,
+          admissionEpoch,
+          instanceId,
+          personId: reviewer,
+          facilityId,
+          caseId: null,
+          action: 'getOverrideReviewCases',
+          purpose: 'care',
+        },
+        'workforce_sensitive',
+      );
+      const routeAuthority = await verifyReviewRouteFacilityAuthority(api, owner, context);
+      return { routeCases: await runT036RouteCases(routeAuthority) };
+    }
     const requestNative = await verifyNativeAuthorityContext(
       auth,
       prescriberAuth.token,
@@ -2009,8 +2724,8 @@ async function runInstalledReviewerCurrentness() {
 }
 
 try {
-  const cases = await runInstalledReviewerCurrentness();
-  console.log(JSON.stringify({ cases }));
+  const outcome = await runInstalledReviewerCurrentness();
+  console.log(JSON.stringify(Array.isArray(outcome) ? { cases: outcome } : outcome));
 } catch (error) {
   // Keep runner output free of driver details, SQL parameters and tokens.
   console.log(

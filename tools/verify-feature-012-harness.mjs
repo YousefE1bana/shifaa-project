@@ -57,7 +57,7 @@ let networkId;
 let before;
 let stage = 'argument and tool admission';
 
-function docker(args, { input, display = args, expected = 0 } = {}) {
+function docker(args, { input, display = args, expected = 0, timeoutMs = 120_000 } = {}) {
   const outcome = spawnSync(
     hostExecutable('docker', settings.options.env),
     [...settings.prefix, ...args],
@@ -65,7 +65,7 @@ function docker(args, { input, display = args, expected = 0 } = {}) {
       ...settings.options,
       input,
       stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 120_000,
+      timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
     },
   );
@@ -6208,6 +6208,7 @@ async function runPrescribingRoutes(
   draftCases,
   gateway,
   reviewerCurrentness = false,
+  reviewerRouteCases = false,
 ) {
   applySealedF011(db, [auth, probe, gateway]);
   const result = (receipt.prescribingRoutes = { inputs: [], migrations: [] });
@@ -6236,6 +6237,10 @@ async function runPrescribingRoutes(
   );
   if (reviewerCurrentness) {
     runReviewerCurrentness(db, probe, fixtures, result, reviewerCurrentness);
+    return;
+  }
+  if (reviewerRouteCases) {
+    runReviewerCurrentness(db, probe, fixtures, result, 'N', true);
     return;
   }
   const entry = gateway
@@ -6461,7 +6466,7 @@ async function runPrescribingRoutes(
   });
 }
 
-function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
+function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, routeCases = false) {
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
   const installed = observedSql(db, bytes);
@@ -6488,6 +6493,16 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
   assert.equal(approvalHash, 'bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5');
   result.sourceSha256 = stageLinkedCoreApi(probe, [
     entry,
+    ...(routeCases
+      ? [
+          'services/api/test/feature-012-normal-review.integration.test.ts',
+          'services/api/test/support/feature-012-review-routes-scenario.ts',
+          'services/api/test/support/feature-012-review-route-authority.ts',
+          'services/api/test/support/feature-012-review-native-fixture.ts',
+          'services/api/test/support/feature-012-review-native-fixture.ts',
+          'tools/feature-012-harness-probe.cjs',
+        ]
+      : []),
     'tools/provision-feature-012-roster.mjs',
     'services/api/test/support/feature-012-draft-scenario.ts',
     'packages/test-kit/src/feature-012.ts',
@@ -6511,8 +6526,42 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext) {
     instance,
     mechanismContext,
   ];
-  const output = exec(probe, command).toString().trim().split(/\r?\n/).at(-1);
-  result.reviewerCurrentness = JSON.parse(output);
+  const contexts = routeCases ? ['W-M', 'W-NA', 'N'] : [mechanismContext];
+  result.reviewerCurrentness = [];
+  for (const context of contexts) {
+    const output = exec(
+      probe,
+      [...command.slice(0, -1), context, ...(routeCases ? ['--review-route-cases'] : [])],
+      routeCases ? { timeoutMs: 660_000 } : undefined,
+    )
+      .toString()
+      .trim()
+      .split(/\r?\n/)
+      .at(-1);
+    const observed = JSON.parse(output);
+    result.reviewerCurrentness.push(observed);
+  }
+  if (routeCases) {
+    result.routeCaseCounts = result.reviewerCurrentness.map(({ routeCases: cases }, index) => ({
+      context: contexts[index],
+      passed: cases?.passed ?? 0,
+      failed: cases?.failed ?? 0,
+      skipped: cases?.skipped ?? 0,
+      names: cases?.names ?? [],
+      routeAuthority: cases?.routeAuthority ?? [],
+    }));
+    assert.deepEqual(
+      result.routeCaseCounts.map(({ passed, failed, skipped }) => ({ passed, failed, skipped })),
+      [
+        { passed: 3, failed: 0, skipped: 0 },
+        { passed: 3, failed: 0, skipped: 0 },
+        { passed: 20, failed: 0, skipped: 0 },
+      ],
+      'All 26 installed review route cases must execute in their admitted context',
+    );
+    return;
+  }
+  result.reviewerCurrentness = result.reviewerCurrentness[0];
   assert.equal(
     result.reviewerCurrentness.failure,
     undefined,
@@ -6572,7 +6621,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
   const reviewSuccessors = additivePaths.filter((path) =>
-    /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection)\.sql$/.test(
+    /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection|route_scope)\.sql$/.test(
       path,
     ),
   );
@@ -6861,11 +6910,13 @@ async function admit() {
     ['--review-warning-monitoring', 'W-M'],
     ['--review-warning-no-monitoring', 'W-NA'],
   ]).get(onlyArgument);
+  const reviewerRouteCases = onlyArgument === '--review-route-cases';
   const clinicNative = onlyArgument === '--clinic-native-auth';
   const prescribingRoutes =
     clinicNative ||
     prescribingDraftCases ||
     reviewerCurrentness ||
+    reviewerRouteCases ||
     onlyArgument === '--prescribing-routes';
   const prescribingSchema =
     onlyArgument === '--prescribing-schema' || onlyArgument === '--prescribing-schema-upgrade';
@@ -7200,6 +7251,7 @@ async function admit() {
       prescribingRoutes,
       prescribingDraftCases,
       reviewerCurrentness,
+      reviewerRouteCases,
       reviewerAuthorityNative,
       clinicNative,
       predecessorNative,
@@ -7232,6 +7284,7 @@ async function admit() {
         ? 'PASS_T034_INSTALLED_REVIEWER_CURRENTNESS'
         : 'PASS_T035_INSTALLED_WARNING_EFFECTS';
   }
+  if (reviewerRouteCases) receipt.status = 'PASS_T036_INSTALLED_REVIEW_ROUTE_CASES';
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
@@ -7267,6 +7320,7 @@ async function runNativeAdmission({
   prescribingRoutes,
   prescribingDraftCases,
   reviewerCurrentness,
+  reviewerRouteCases,
   reviewerAuthorityNative,
   clinicNative,
   predecessorNative,
@@ -7283,6 +7337,7 @@ async function runNativeAdmission({
     applicationWriter ||
     reviewerAuthorityNative ||
     reviewerCurrentness ||
+    reviewerRouteCases ||
     coordinator
       ? null
       : startDatabase('restore', 'none');
@@ -7355,9 +7410,10 @@ async function runNativeAdmission({
             F012_WRITER_ADMISSION_EPOCH: writerFixtureEpoch,
           }
         : {}),
-      ...(reviewerCurrentness
+      ...(reviewerCurrentness || reviewerRouteCases
         ? { F012_T034_INSTALLED: '1', F012_US1_OWNER_PASSWORD: dbPassword }
         : {}),
+      ...(reviewerRouteCases ? { F012_T036_ROUTE_CASES: '1' } : {}),
       ...(prescribingDraftCases
         ? { F012_US1_DRAFT_CASES: '1', F012_US1_OWNER_PASSWORD: dbPassword }
         : {}),
@@ -7394,9 +7450,11 @@ async function runNativeAdmission({
       '-e',
       clinicNative
         ? 'setTimeout(() => {}, 720000)'
-        : publication === 'installed-clock' || prescribingDraftCases || reviewerCurrentness
-          ? 'setTimeout(() => {}, 300000)'
-          : 'setTimeout(() => {}, 180000)',
+        : reviewerRouteCases
+          ? 'setTimeout(() => {}, 660000)'
+          : publication === 'installed-clock' || prescribingDraftCases || reviewerCurrentness
+            ? 'setTimeout(() => {}, 300000)'
+            : 'setTimeout(() => {}, 180000)',
     ],
   });
   if (mail) {
@@ -7437,6 +7495,7 @@ async function runNativeAdmission({
       prescribingDraftCases,
       gateway,
       reviewerCurrentness,
+      reviewerRouteCases,
     );
     return;
   }

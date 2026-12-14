@@ -180,7 +180,9 @@ it('exposes only the three draft and five review method/path tuples', async () =
   const app = Fastify();
   try {
     const registered: string[] = [];
-    app.addHook('onRoute', ({ method, url }) => registered.push(`${method} ${url}`));
+    app.addHook('onRoute', ({ method, url }) => {
+      registered.push(`${method} ${url}`);
+    });
     const outsideScope = (): never => {
       throw new Error('The route inventory check must not process a request');
     };
