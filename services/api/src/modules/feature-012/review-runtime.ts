@@ -22,6 +22,14 @@ const prescriberActions = new Set<Feature012ReviewAction>([
 
 type ResolvedBasis = Readonly<{ personId: string; facilityId: string }>;
 
+// The contracted reviewer binding is the actor's exactly-one active facility
+// membership. Zero or several memberships are ambiguous, so they fail closed
+// until an explicit selector is contracted.
+export function singleActiveFacility(facilities: readonly string[]): string {
+  if (facilities.length !== 1) deny();
+  return facilities[0]!;
+}
+
 export function postgresReviewRoutes(input: {
   config: ApiConfig;
   auth: Pick<ContinuityAuthPort, 'verifyAccessToken'>;
@@ -91,8 +99,10 @@ export function postgresReviewRoutes(input: {
               AND valid_from <= clock_timestamp()
               AND (valid_until IS NULL OR valid_until > clock_timestamp())
           `;
-          if (facilities.length !== 1) deny();
-          return { personId: actor.personId, facilityId: facilities[0]!.facilityId };
+          return {
+            personId: actor.personId,
+            facilityId: singleActiveFacility(facilities.map(({ facilityId }) => facilityId)),
+          };
         }),
       );
       // Use the claims already verified for this exact token. The coordinator
