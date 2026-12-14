@@ -3,7 +3,8 @@
 BEGIN;
 
 CREATE FUNCTION clinical.f012_resolve_review_route_facility_v1(
-  p_deployment uuid, p_epoch uuid
+  p_deployment uuid, p_epoch uuid, p_instance uuid, p_session uuid,
+  p_jwt_exp bigint, p_totp bigint
 ) RETURNS TABLE (status text, facility_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
   SET shifaa.facility_id = ''
@@ -57,16 +58,31 @@ BEGIN
     END IF;
   END LOOP;
 
-  RETURN QUERY SELECT CASE WHEN selected IS NULL THEN 'invalid' ELSE 'valid' END, selected;
+  IF selected IS NULL THEN
+    RETURN QUERY SELECT 'invalid'::text, NULL::uuid;
+    RETURN;
+  END IF;
+  PERFORM pg_catalog.set_config('shifaa.facility_id', selected::text, true);
+  PERFORM platform.f012_retain_native_authority_v1(
+    p_deployment, p_epoch, p_instance, subject, p_session, actor, 2, p_jwt_exp, p_totp,
+    'workforce_sensitive', platform.context_action(), selected, 'care', platform.context_case_id()
+  );
+  RETURN QUERY SELECT 'valid'::text, selected;
+EXCEPTION WHEN insufficient_privilege THEN
+  RETURN QUERY SELECT 'invalid'::text, NULL::uuid;
 END;
 $fn$;
 
-REVOKE ALL ON FUNCTION clinical.f012_resolve_review_route_facility_v1(uuid,uuid)
+REVOKE ALL ON FUNCTION clinical.f012_resolve_review_route_facility_v1(uuid,uuid,uuid,uuid,bigint,bigint)
   FROM PUBLIC, anon, authenticated, service_role, shifaa_worker, shifaa_api;
+GRANT EXECUTE ON FUNCTION
+  platform.f012_retain_native_authority_v1(uuid,uuid,uuid,uuid,uuid,uuid,integer,bigint,bigint,text,text,uuid,text,uuid)
+  TO shifaa_f012_fence_executor;
 GRANT CREATE ON SCHEMA clinical TO shifaa_f012_fence_executor;
-ALTER FUNCTION clinical.f012_resolve_review_route_facility_v1(uuid,uuid)
+ALTER FUNCTION clinical.f012_resolve_review_route_facility_v1(uuid,uuid,uuid,uuid,bigint,bigint)
   OWNER TO shifaa_f012_fence_executor;
 REVOKE CREATE ON SCHEMA clinical FROM shifaa_f012_fence_executor;
-GRANT EXECUTE ON FUNCTION clinical.f012_resolve_review_route_facility_v1(uuid,uuid) TO shifaa_api;
+GRANT EXECUTE ON FUNCTION clinical.f012_resolve_review_route_facility_v1(uuid,uuid,uuid,uuid,bigint,bigint)
+  TO shifaa_api;
 
 COMMIT;

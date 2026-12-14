@@ -1,4 +1,4 @@
-import type { ContinuityAuthPort } from '@shifaa/auth';
+import { latestQualifyingFactorAt, type ContinuityAuthPort } from '@shifaa/auth';
 import { createPostgresReviewService } from '../../adapters/postgres/feature-012-review-store.js';
 import { resolveReviewIssueScope } from '../../adapters/postgres/feature-012-review-issue.js';
 import { retainSourceCapture } from '../../adapters/postgres/feature-012-source-fence.js';
@@ -62,6 +62,7 @@ export function postgresReviewRoutes({
           if (!actor?.personId) deny();
           await tx`SELECT set_config('shifaa.person_id', ${actor.personId}, true),
             set_config('shifaa.principal', ${claims.subjectId}, true),
+            set_config('shifaa.session_id', ${claims.sessionId}, true),
             set_config('shifaa.actor_role', ${prescriber ? 'CLN' : 'PHA'}, true),
             set_config('shifaa.aal', '2', true), set_config('shifaa.purposes', 'care', true),
             set_config('shifaa.case_id', ${caseId ?? ''}, true),
@@ -75,7 +76,9 @@ export function postgresReviewRoutes({
 
           const [scope] = await tx<{ status: string; facility_id: string | null }[]>`
             SELECT * FROM clinical.f012_resolve_review_route_facility_v1(
-              ${admission.deploymentId}::uuid, ${admission.admissionEpoch}::uuid
+              ${admission.deploymentId}::uuid, ${admission.admissionEpoch}::uuid,
+              ${profile.instanceId}::uuid, ${claims.sessionId}::uuid, ${claims.expiresAt}::bigint,
+              ${latestQualifyingFactorAt(claims.amr) ?? null}::bigint
             )
           `;
           if (scope?.status === 'unavailable') {
