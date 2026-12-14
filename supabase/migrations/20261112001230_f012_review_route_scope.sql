@@ -10,7 +10,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
   SET shifaa.facility_id = ''
 AS $fn$
 DECLARE
-  actor uuid := platform.context_person_id();
+  actor uuid := NULLIF(pg_catalog.current_setting('shifaa.person_id', true), '')::uuid;
   subject uuid := NULLIF(pg_catalog.current_setting('shifaa.principal', true), '')::uuid;
   roster_id uuid;
   candidate uuid;
