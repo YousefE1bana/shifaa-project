@@ -794,9 +794,32 @@ async function runInstalledReviewerCurrentness() {
                     routeForeignDesignation = nextForeignDesignation;
                   }
 
+                  const caseEncounter = randomUUID();
+                  await fixtureWriter(async (tx) => {
+                    const origin = await tx`
+                      INSERT INTO clinical.encounters
+                        (id, patient_person_id, facility_id, responsible_clinician_id, encounter_type, status)
+                      SELECT ${caseEncounter}::uuid, patient_person_id, facility_id,
+                        responsible_clinician_id, encounter_type, status
+                      FROM clinical.encounters
+                      WHERE id = ${encounter}::uuid AND status = 'open' RETURNING id`;
+                    assert.equal(origin.length, 1);
+                    const participant = await tx`
+                      INSERT INTO clinical.encounter_participants
+                        (encounter_id, person_id, role_code, started_at)
+                      VALUES (${caseEncounter}::uuid, ${prescriber}::uuid, 'responsible_clinician', clock_timestamp())
+                      RETURNING encounter_id`;
+                    assert.equal(participant.length, 1);
+                    const heads = await tx`
+                      UPDATE f012_s4_fixture.heads SET encounter = ${caseEncounter}::uuid
+                      WHERE (deployment, epoch, prescriber) =
+                        (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${prescriber}::uuid)
+                      RETURNING producer`;
+                    assert.equal(heads.length, sources.length);
+                  });
                   const created = await app!.inject({
                     method: 'POST',
-                    url: '/v1/encounters/' + encounter + '/prescriptions',
+                    url: '/v1/encounters/' + caseEncounter + '/prescriptions',
                     payload: { ...revision, mechanismScenarioRef: scenario },
                     headers: {
                       authorization: 'Bearer ' + routeActors.prescriber.token,
