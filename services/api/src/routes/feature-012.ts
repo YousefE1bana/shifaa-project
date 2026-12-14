@@ -74,6 +74,18 @@ const problemText = {
   ],
 } as const satisfies Partial<Record<ProblemCode, readonly [string, string]>>;
 
+const reviewProblemText = {
+  forbidden: ['Current review authority is required.', 'يلزم توفر صلاحية المراجعة الحالية.'],
+  'state-transition-invalid': [
+    'This review action is unavailable.',
+    'إجراء المراجعة هذا غير متاح.',
+  ],
+  'version-conflict': [
+    'Refresh the current review before continuing.',
+    'حدّث المراجعة الحالية قبل المتابعة.',
+  ],
+} as const;
+
 function requireBody<S extends TSchema>(schema: S, value: unknown): Static<S> {
   if (!checkFeature012WireSchema(schema, value)) {
     throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
@@ -110,11 +122,14 @@ function problemFor(error: unknown): {
   return { code: 'vendor-unavailable', status: 503 };
 }
 
-function registerProblemHandler(scope: FastifyInstance): void {
+function registerProblemHandler(
+  scope: FastifyInstance,
+  textByCode: Record<keyof typeof problemText, readonly [string, string]> = problemText,
+): void {
   scope.setErrorHandler((error, request, reply) => {
     const { code, status } = problemFor(error);
     const language = request.headers['accept-language'] === 'en-EG' ? 'en-EG' : 'ar-EG';
-    const text = problemText[code][language === 'en-EG' ? 0 : 1];
+    const text = textByCode[code][language === 'en-EG' ? 0 : 1];
     const detail =
       error instanceof Feature012CommitUncertain
         ? language === 'en-EG'
@@ -278,7 +293,7 @@ export async function registerFeature012ReviewRoutes(
   { service, resolveContext }: Feature012ReviewRoutes,
 ): Promise<void> {
   await app.register(async (scope) => {
-    registerProblemHandler(scope);
+    registerProblemHandler(scope, { ...problemText, ...reviewProblemText });
     for (const action of registeredFeature012ReviewOperationIds) {
       const operation = feature012Operations.find(({ operationId }) => operationId === action);
       if (!operation) throw new Error('Missing approved review operation');
