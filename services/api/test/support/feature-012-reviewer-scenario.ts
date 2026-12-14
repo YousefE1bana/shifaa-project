@@ -2817,6 +2817,14 @@ try {
       failure: {
         name: error instanceof Error ? error.name : 'UnknownError',
         code: (error as { code?: string })?.code,
+        ...(error instanceof Error && {
+          privilege: error.message.match(
+            /^(permission denied for (?:table|schema|function|relation) [a-z_][a-z_0-9]*|F012 source admission was not retained in the required mode)$/,
+          )?.[1],
+          routine: (error as { where?: string }).where?.match(
+            /PL\/pgSQL function ([a-z_][a-z_0-9.]+)\(/,
+          )?.[1],
+        }),
         location:
           error instanceof Error
             ? error.stack
