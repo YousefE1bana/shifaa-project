@@ -300,6 +300,7 @@ export async function registerFeature012ReviewRoutes(
       const parameter = operation.pathParameters[0]?.name;
       scope.route<{ Params: Record<string, string>; Querystring: Record<string, unknown> }>({
         method: operation.method,
+        exposeHeadRoute: false,
         url:
           '/v1' +
           (parameter ? operation.path.replace(`{${parameter}}`, `:${parameter}`) : operation.path),
