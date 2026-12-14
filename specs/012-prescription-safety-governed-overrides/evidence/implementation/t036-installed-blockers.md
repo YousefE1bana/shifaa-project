@@ -62,4 +62,4 @@ For completeness, the other reviewed hooks are expressible with existing primiti
 - T036 remains open in `tasks.md`.
 - No installed case has been executed; no result is claimed.
 - The route wiring is complete and verified at the type and unit level only ([t036-wiring.md](t036-wiring.md)).
-- The binder itself is not written. Writing it before the time-seam decision would fix the shape of `invoke`, `setActionClock` and `setNativeFactorAge` around the wrong clock source, so the decision below is requested first.
+- The binder itself is not written. Its request/readback body is independent of the decision above, but `setActionClock` and `setNativeFactorAge` are the two hooks whose implementation depends on it, so the decision is requested before those are fixed.
