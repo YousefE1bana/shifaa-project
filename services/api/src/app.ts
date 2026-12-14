@@ -29,7 +29,11 @@ import {
   postgresPrescribingRoutes,
   type PrescribingFixtureEvidence,
 } from './modules/feature-012/prescribing-runtime.js';
-import { registerFeature012PrescribingRoutes } from './routes/feature-012.js';
+import { postgresReviewRoutes } from './modules/feature-012/review-runtime.js';
+import {
+  registerFeature012PrescribingRoutes,
+  registerFeature012ReviewRoutes,
+} from './routes/feature-012.js';
 import {
   registerFeature011ContentRoutes,
   type Feature011ContentRoutes,
@@ -368,6 +372,15 @@ export async function buildApp(
         ...(options.feature012FixtureEvidence && {
           fixtureEvidence: options.feature012FixtureEvidence,
         }),
+      }),
+    );
+    await registerFeature012ReviewRoutes(
+      app,
+      postgresReviewRoutes({
+        config,
+        auth: continuityRuntime.auth,
+        repository,
+        continuity: continuityRuntime.repository,
       }),
     );
   }

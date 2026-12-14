@@ -1,5 +1,10 @@
 import {
   checkFeature012WireSchema,
+  Feature012AcknowledgeRequestSchema,
+  Feature012AssignmentRequestSchema,
+  Feature012DecisionRequestSchema,
+  Feature012OverrideRequestSchema,
+  Feature012ReviewQuerySchema,
   Feature012SafetyCheckRequestSchema,
   Feature012UpdatePrescriptionDraftSchema,
   Feature012CreatePrescriptionSchema,
@@ -15,6 +20,8 @@ import type {
   PrescribingRequest,
   PrescribingScope,
 } from '../modules/feature-012/prescriptions.js';
+import type { ServerVerifiedNativeContext } from '../modules/feature-012/native-authority.js';
+import type { createReviewService } from '../modules/feature-012/reviews.js';
 import { ApiPolicyError } from '../modules/identity-onboarding/errors.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -103,41 +110,45 @@ function problemFor(error: unknown): {
   return { code: 'vendor-unavailable', status: 503 };
 }
 
+function registerProblemHandler(scope: FastifyInstance): void {
+  scope.setErrorHandler((error, request, reply) => {
+    const { code, status } = problemFor(error);
+    const language = request.headers['accept-language'] === 'en-EG' ? 'en-EG' : 'ar-EG';
+    const text = problemText[code][language === 'en-EG' ? 0 : 1];
+    const detail =
+      error instanceof Feature012CommitUncertain
+        ? language === 'en-EG'
+          ? 'Reconcile the original request using its original Idempotency-Key.'
+          : 'تحقّق من نتيجة الطلب الأصلي باستخدام مفتاح الطلب نفسه.'
+        : text;
+    const problem: Feature012Problem = {
+      type: `https://shifaa.test/problems/${code}`,
+      title: text,
+      status,
+      detail,
+      code,
+      request_id: request.id,
+      instance: request.routeOptions.url ?? '/',
+      errors: [],
+    };
+    return reply
+      .status(status)
+      .headers({
+        'cache-control': 'private, no-store',
+        'content-language': language,
+        'x-request-id': request.id,
+      })
+      .type('application/problem+json')
+      .send(problem);
+  });
+}
+
 export async function registerFeature012PrescribingRoutes(
   app: FastifyInstance,
   { resolveScope, service }: Feature012PrescribingRoutes,
 ): Promise<void> {
   await app.register(async (scope) => {
-    scope.setErrorHandler((error, request, reply) => {
-      const { code, status } = problemFor(error);
-      const language = request.headers['accept-language'] === 'en-EG' ? 'en-EG' : 'ar-EG';
-      const text = problemText[code][language === 'en-EG' ? 0 : 1];
-      const detail =
-        error instanceof Feature012CommitUncertain
-          ? language === 'en-EG'
-            ? 'Reconcile the original request using its original Idempotency-Key.'
-            : 'تحقّق من نتيجة الطلب الأصلي باستخدام مفتاح الطلب نفسه.'
-          : text;
-      const problem: Feature012Problem = {
-        type: `https://shifaa.test/problems/${code}`,
-        title: text,
-        status,
-        detail,
-        code,
-        request_id: request.id,
-        instance: request.routeOptions.url ?? '/',
-        errors: [],
-      };
-      return reply
-        .status(status)
-        .headers({
-          'cache-control': 'private, no-store',
-          'content-language': language,
-          'x-request-id': request.id,
-        })
-        .type('application/problem+json')
-        .send(problem);
-    });
+    registerProblemHandler(scope);
 
     for (const action of registeredFeature012OperationIds) {
       const operation = feature012Operations.find(({ operationId }) => operationId === action);
@@ -208,6 +219,168 @@ export async function registerFeature012PrescribingRoutes(
                     ifMatch!,
                   );
 
+          return reply
+            .status(receipt.status)
+            .headers({
+              'cache-control': 'private, no-store',
+              'content-language': receipt.language,
+              'x-request-id': receipt.requestId,
+              ...(receipt.etag && { etag: receipt.etag }),
+            })
+            .type('application/json')
+            .send(Buffer.from(receipt.body));
+        },
+      });
+    }
+  });
+}
+
+export const registeredFeature012ReviewOperationIds = [
+  'acknowledgeWarning',
+  'requestContraindicatedOverride',
+  'decideOverride',
+  'getOverrideReviewCases',
+  'transitionOverrideReviewAssignment',
+] as const;
+
+export type Feature012ReviewAction = (typeof registeredFeature012ReviewOperationIds)[number];
+
+export interface Feature012ReviewRoutes {
+  service: ReturnType<typeof createReviewService>;
+  resolveContext(
+    token: string,
+    action: Feature012ReviewAction,
+    caseId: string | null,
+  ): Promise<ServerVerifiedNativeContext>;
+}
+
+function reviewQuery(query: Record<string, unknown>) {
+  const numericKeys = new Set(['limit', 'requestVersion', 'assignmentVersion']);
+  const converted: Record<string, unknown> = Object.create(null);
+  for (const [key, entry] of Object.entries(query)) {
+    if (typeof entry !== 'string') {
+      throw new ApiPolicyError('validation-failed', 400, 'Invalid review query.');
+    }
+    if (numericKeys.has(key)) {
+      if (!/^[1-9][0-9]*$/.test(entry)) {
+        throw new ApiPolicyError('validation-failed', 400, 'Invalid review query.');
+      }
+      converted[key] = Number(entry);
+    } else {
+      converted[key] = entry;
+    }
+  }
+  return requireBody(Feature012ReviewQuerySchema, converted);
+}
+
+export async function registerFeature012ReviewRoutes(
+  app: FastifyInstance,
+  { service, resolveContext }: Feature012ReviewRoutes,
+): Promise<void> {
+  await app.register(async (scope) => {
+    registerProblemHandler(scope);
+    for (const action of registeredFeature012ReviewOperationIds) {
+      const operation = feature012Operations.find(({ operationId }) => operationId === action);
+      if (!operation) throw new Error('Missing approved review operation');
+      const parameter = operation.pathParameters[0]?.name;
+      scope.route<{ Params: Record<string, string>; Querystring: Record<string, unknown> }>({
+        method: operation.method,
+        url:
+          '/v1' +
+          (parameter ? operation.path.replace(`{${parameter}}`, `:${parameter}`) : operation.path),
+        async handler(request, reply) {
+          const authorization = request.headers.authorization;
+          const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
+          if (!token)
+            throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
+          if (request.headers['x-purpose'] !== 'care') {
+            throw new ApiPolicyError(
+              'purpose-required',
+              403,
+              'A current care purpose is required.',
+            );
+          }
+          const language = request.headers['accept-language'] ?? 'ar-EG';
+          const suppliedRequestId = request.headers['x-request-id'];
+          const resourceId = parameter ? request.params[parameter] : null;
+          if (
+            (parameter && (!resourceId || !uuid.test(resourceId))) ||
+            (language !== 'en-EG' && language !== 'ar-EG') ||
+            (suppliedRequestId !== undefined &&
+              (typeof suppliedRequestId !== 'string' || !uuid.test(suppliedRequestId)))
+          )
+            throw new ApiPolicyError('validation-failed', 400, 'Invalid review request.');
+
+          if (action === 'getOverrideReviewCases') {
+            const query = reviewQuery(request.query ?? {});
+            const context = await resolveContext(
+              token,
+              action,
+              query.view === 'detail' ? query.overrideId : null,
+            );
+            const response = await service.getOverrideReviewCases(
+              { context, requestId: request.id },
+              query,
+            );
+            return reply
+              .status(operation.successStatus)
+              .headers({
+                'cache-control': 'private, no-store',
+                'content-language': language,
+                'x-request-id': request.id,
+              })
+              .type('application/json')
+              .send(response);
+          }
+
+          const key = request.headers['idempotency-key'];
+          const ifMatch = request.headers['if-match'];
+          const requiresMatch =
+            action === 'decideOverride' || action === 'transitionOverrideReviewAssignment';
+          if (
+            !resourceId ||
+            typeof key !== 'string' ||
+            key.length < 16 ||
+            key.length > 128 ||
+            Object.keys(request.query ?? {}).length !== 0 ||
+            (requiresMatch
+              ? typeof ifMatch !== 'string' ||
+                !/^"[1-9][0-9]*"$/.test(ifMatch) ||
+                Number(ifMatch.slice(1, -1)) > 2_147_483_647
+              : ifMatch !== undefined)
+          )
+            throw new ApiPolicyError('validation-failed', 400, 'Invalid review request.');
+          const context = await resolveContext(token, action, resourceId);
+          const input = { context, resourceId, key, language, requestId: request.id } as const;
+          let receipt;
+          switch (action) {
+            case 'acknowledgeWarning':
+              receipt = await service.acknowledgeWarning(
+                input,
+                requireBody(Feature012AcknowledgeRequestSchema, request.body),
+              );
+              break;
+            case 'requestContraindicatedOverride': {
+              const body = requireBody(Feature012OverrideRequestSchema, request.body);
+              if (body.context === 'E') throw new ApiPolicyError('forbidden', 403, 'Unavailable.');
+              receipt = await service.requestContraindicatedOverride(input, body);
+              break;
+            }
+            case 'decideOverride':
+              receipt = await service.decideOverride(
+                input,
+                requireBody(Feature012DecisionRequestSchema, request.body),
+                ifMatch!,
+              );
+              break;
+            case 'transitionOverrideReviewAssignment':
+              receipt = await service.transitionOverrideReviewAssignment(
+                input,
+                requireBody(Feature012AssignmentRequestSchema, request.body),
+                ifMatch!,
+              );
+              break;
+          }
           return reply
             .status(receipt.status)
             .headers({
