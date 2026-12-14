@@ -83,6 +83,8 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
   async function accept(input: ScenarioInput, status: 200 | 201) {
     const response = await scenario.invoke(input);
     expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('content-language')).toBe('en-EG');
     return response;
   }
 
@@ -91,6 +93,8 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
     const response = await scenario.invoke(input);
     expect(response.status).toBe(status);
     expect(response.headers.get('content-type')).toContain('application/problem+json');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('content-language')).toBe('en-EG');
     expect(response.headers.get('x-request-id')).toBeTruthy();
     expect(await scenario.effects()).toEqual(before);
     return response;
@@ -308,11 +312,17 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
     });
 
     it.each(['requestExpiry', 'assignmentExpiry'] as const)(
-      'denies decision at %s equality',
+      'denies decision when the database clock reaches %s',
       async (boundary) => {
         await claim(boundary === 'requestExpiry' ? 30_000 : undefined);
+        await accept({ actor: 'reviewer', action: 'detail' }, 200);
+        const before = await scenario.reviewReadback();
         await scenario.setActionClock(boundary);
-        await deny({ actor: 'reviewer', action: 'decide' }, 409);
+        const denied = await deny({ actor: 'reviewer', action: 'decide' }, 403);
+        const problem = await denied.json();
+        expect(problem).toMatchObject({ code: 'forbidden', status: 403 });
+        expect(problem).not.toHaveProperty('case');
+        expect(await scenario.reviewReadback()).toEqual(before);
       },
     );
 

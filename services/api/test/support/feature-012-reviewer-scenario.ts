@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
+import { feature012Operations } from '@shifaa/contracts/feature-012';
 import {
   encodeFeature012Canonical,
   normalOverridePayloadDigest,
@@ -58,9 +59,13 @@ import type {
   AssignedReview,
   CapturedSetValidation,
 } from '../../src/modules/feature-012/reviewer-authorization.js';
+import { registeredFeature012ReviewOperationIds } from '../../src/routes/feature-012.js';
 import { verifyApprovedScenario } from './feature-012-draft-scenario.js';
 import { verifyReviewRouteFacilityAuthority } from './feature-012-review-route-authority.js';
-import { reverifyReviewFixtureFactor } from './feature-012-review-native-fixture.js';
+import {
+  refreshReviewFixtureSession,
+  reverifyReviewFixtureFactor,
+} from './feature-012-review-native-fixture.js';
 
 function required(name: string) {
   const value = process.env[name];
@@ -407,6 +412,11 @@ async function runInstalledReviewerCurrentness() {
       let evidenceInvalidated = false;
       let includeSecondAccount = false;
       let encounterOffset = 0;
+      const reviewRoutes = feature012Operations.flatMap(({ method, operationId, path }) =>
+        method === 'POST' && registeredFeature012ReviewOperationIds.some((id) => id === operationId)
+          ? ['/v1' + path]
+          : [],
+      );
       const originalCommands = new Map<
         string,
         { body: Record<string, unknown>; ifMatch: string | undefined }
@@ -969,7 +979,8 @@ async function runInstalledReviewerCurrentness() {
                       (SELECT count(*)::int FROM clinical.f012_review_commit_obligations obligation
                         JOIN platform.outbox_events event ON event.id=obligation.outbox_event_id
                         WHERE obligation.case_id IN (${currentIssueId}::uuid, ${currentRequestId ?? randomUUID()}::uuid)) AS outbox,
-                      (SELECT count(*)::int FROM platform.idempotency_records WHERE resource_id IN (${currentIssueId}::uuid, ${currentRequestId ?? randomUUID()}::uuid)) AS receipts
+                      (SELECT count(*)::int FROM platform.idempotency_records
+                        WHERE route = ANY(${reviewRoutes}::text[])) AS receipts
                   `;
                   value = counts;
                   break;
@@ -1027,6 +1038,12 @@ async function runInstalledReviewerCurrentness() {
                     routeActors.reviewer.refreshToken,
                     'Real Auth refresh token is required',
                   );
+                  const [tick] = await owner<{ milliseconds: number }[]>`
+                    SELECT (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint % 1000)::int
+                      AS milliseconds
+                  `;
+                  assert.ok(tick);
+                  if (tick.milliseconds > 100) await delay(1010 - tick.milliseconds);
                   const [fixture] = await owner<{ changed: string }[]>`
                     UPDATE auth.mfa_amr_claims
                     SET created_at = date_trunc('second', clock_timestamp())
@@ -1036,7 +1053,9 @@ async function runInstalledReviewerCurrentness() {
                     RETURNING created_at::text AS changed
                   `;
                   assert.ok(fixture, 'The admitted Auth AMR row must identify this session');
-                  const refreshed = await auth.refresh(routeActors.reviewer.refreshToken!);
+                  const refreshed = await refreshReviewFixtureSession(
+                    routeActors.reviewer.refreshToken!,
+                  );
                   const claims = await auth.verifyAccessToken(refreshed.accessToken);
                   assert.ok(claims && claims.sessionId === routeActors.reviewer.session);
                   assert.equal(claims.aal, 2);
@@ -1053,9 +1072,9 @@ async function runInstalledReviewerCurrentness() {
                   `;
                   assert.ok(clock);
                   const expectedAgeSeconds = Math.trunc(target / 1000);
-                  assert.ok(
-                    clock.ageSeconds >= expectedAgeSeconds &&
-                      clock.ageSeconds <= expectedAgeSeconds + 1,
+                  assert.equal(
+                    Number(clock.ageSeconds),
+                    expectedAgeSeconds,
                     'Refreshed provider AMR must be bound to the admitted database clock boundary',
                   );
                   routeActors.reviewer.token = refreshed.accessToken;
