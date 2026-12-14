@@ -116,7 +116,7 @@ async function runInstalledReviewerCurrentness() {
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
-  const [prescriberAuth, reviewerAuth, foreignAuth] = JSON.parse(
+  const [prescriberAuth, reviewerAuth, foreignAuth, alternateAuth] = JSON.parse(
     readFileSync('/tmp/f012-admission-fixtures.json', 'utf8'),
   ) as Fixture[];
   assert.ok(prescriberAuth && reviewerAuth && foreignAuth);
@@ -210,13 +210,20 @@ async function runInstalledReviewerCurrentness() {
     await fixtureWriter(async (tx) => {
       for (const source of sources) {
         const member = source.producer === content.producer ? randomUUID() : null;
-        await tx`INSERT INTO f012_s4_fixture.heads
+        const saved = await tx`INSERT INTO f012_s4_fixture.heads
           (deployment, epoch, producer, scope, contract, head, eligibility, updated_at,
            eligible_from, eligible_until, member, encounter, prescriber)
           VALUES (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${source.producer}, ${source.scope}, '1',
             ${digest([source.producer, approved.caseId, mechanism.manifestDigest])},
             ${digest([source.producer, mechanism.inputDigests[0]!, 'current'])},
-            clock_timestamp(), clock_timestamp(), 'infinity', ${member}::uuid, ${encounter}::uuid, ${prescriber}::uuid)`;
+            clock_timestamp(), clock_timestamp(), 'infinity', ${member}::uuid, ${encounter}::uuid, ${prescriber}::uuid)
+          ON CONFLICT (deployment, epoch, producer, scope, contract) DO UPDATE
+          SET head = EXCLUDED.head, eligibility = EXCLUDED.eligibility,
+            updated_at = EXCLUDED.updated_at, eligible_from = EXCLUDED.eligible_from,
+            eligible_until = EXCLUDED.eligible_until, member = EXCLUDED.member
+          WHERE ${routeCases}::boolean
+          RETURNING producer`;
+        assert.equal(saved.length, 1);
       }
     });
 
@@ -397,11 +404,15 @@ async function runInstalledReviewerCurrentness() {
       let currentItemId = routeCapture.item;
       let currentEvidenceRevision = evidenceRevision;
       let evidenceInvalidated = false;
+      let includeSecondAccount = false;
+      const originalCommands = new Map<
+        string,
+        { body: Record<string, unknown>; ifMatch: string | undefined }
+      >();
       const tokenFor = (actor: string) => {
         if (actor === 'prescriberSecondAccount') {
-          throw new Error(
-            'T036 fixture conflict: no second native Auth subject is linked to the prescriber person',
-          );
+          assert.ok(includeSecondAccount && alternateAuth);
+          return alternateAuth.token;
         }
         return actor === 'prescriber'
           ? routeActors.prescriber.token
@@ -439,8 +450,8 @@ async function runInstalledReviewerCurrentness() {
         }
       }
 
-      async function latestRosterRevision() {
-        const [row] = await owner<{ revision: number | null }[]>`
+      async function latestRosterRevision(sql: TransactionSql | typeof owner = owner) {
+        const [row] = await sql<{ revision: number | null }[]>`
           SELECT max(revision)::int AS revision FROM clinical.f012_reviewer_roster_versions
           WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
         `;
@@ -448,7 +459,65 @@ async function runInstalledReviewerCurrentness() {
         return row.revision;
       }
 
+      async function withSecondAccount<T>(invoke: () => Promise<T>): Promise<T> {
+        assert.ok(includeSecondAccount && alternateAuth && instanceId);
+        await ensureFreshFactor(alternateAuth);
+        const displaced = randomUUID();
+        // The admitted identity model allows one current subject per person.
+        // Bind the real alternate session sequentially in this run-owned fixture.
+        const alternatePerson = await owner.begin(async (tx) => {
+          await rosterWriter(tx);
+          const [person] = await tx<{ id: string }[]>`
+            UPDATE identity.people SET user_id = ${displaced}::uuid
+            WHERE user_id = ${alternateAuth.subject}::uuid AND id <> ${prescriber}::uuid
+            RETURNING id`;
+          assert.ok(person);
+          const bound = await tx`
+            UPDATE identity.people SET user_id = ${alternateAuth.subject}::uuid
+            WHERE id = ${prescriber}::uuid AND user_id = ${prescriberAuth!.subject}::uuid
+            RETURNING id`;
+          assert.equal(bound.length, 1);
+          return person.id;
+        });
+        try {
+          const native = await verifyNativeAuthorityContext(
+            auth,
+            alternateAuth.token,
+            {
+              deploymentId,
+              admissionEpoch,
+              instanceId,
+              personId: prescriber,
+              facilityId,
+              caseId: null,
+              action: 'getOverrideReviewCases',
+              purpose: 'care',
+            },
+            'workforce_sensitive',
+          );
+          await verifyReviewRouteFacilityAuthority(api, owner, native);
+          return await invoke();
+        } finally {
+          await fixtureWriter(async (tx) => {
+            const restoredPrescriber = await tx`
+              UPDATE identity.people SET user_id = ${prescriberAuth!.subject}::uuid
+              WHERE id = ${prescriber}::uuid AND user_id = ${alternateAuth.subject}::uuid RETURNING id`;
+            const restoredAlternate = await tx`
+              UPDATE identity.people SET user_id = ${alternateAuth.subject}::uuid
+              WHERE id = ${alternatePerson}::uuid AND user_id = ${displaced}::uuid RETURNING id`;
+            assert.equal(restoredPrescriber.length, 1);
+            assert.equal(restoredAlternate.length, 1);
+          });
+        }
+      }
+
       async function inject(input: Record<string, unknown>) {
+        return input['actor'] === 'prescriberSecondAccount'
+          ? withSecondAccount(() => injectAsActor(input))
+          : injectAsActor(input);
+      }
+
+      async function injectAsActor(input: Record<string, unknown>) {
         const actor = String(input['actor']);
         const action = String(input['action']);
         const patch = (input['patch'] ?? {}) as Record<string, unknown>;
@@ -542,6 +611,16 @@ async function runInstalledReviewerCurrentness() {
           }
         }
         if (body) {
+          if (typeof input['key'] === 'string') {
+            const key = JSON.stringify([actor, action, url, input['key']]);
+            const original = originalCommands.get(key);
+            if (original) {
+              body = { ...original.body };
+              if (original.ifMatch) headers['if-match'] = original.ifMatch;
+            } else {
+              originalCommands.set(key, { body: { ...body }, ifMatch: headers['if-match'] });
+            }
+          }
           Object.assign(body, patch);
           for (const field of omit) delete body[field];
         }
@@ -652,6 +731,8 @@ async function runInstalledReviewerCurrentness() {
                 case 'prepare': {
                   const context = String(message.payload?.['context'] ?? '');
                   assert.equal(context, mechanismContext);
+                  includeSecondAccount = message.payload?.['includeSecondAccount'] === true;
+                  originalCommands.clear();
                   currentRequestTtlMs = Number(message.payload?.['requestTtlMs'] ?? 8 * 60_000);
                   assert.ok(Number.isSafeInteger(currentRequestTtlMs) && currentRequestTtlMs > 0);
                   await Promise.all([
@@ -673,48 +754,45 @@ async function runInstalledReviewerCurrentness() {
                     evidenceInvalidated = false;
                   }
 
-                  const [rosterHead] = await owner<{ value: string; revision: number }[]>`
-                    SELECT generation::text AS value,
-                      (SELECT coalesce(max(revision), 0) + 1 FROM clinical.f012_reviewer_roster_versions
-                        WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid)::int AS revision
-                    FROM clinical.safety_source_generations
-                    WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
-                      AND producer_key = 'f012_reviewer_roster' AND scope_key = 'deployment' AND contract_version = '1'
-                  `;
-                  assert.ok(rosterHead);
-                  const nextRoster = randomUUID();
-                  const nextDesignation = randomUUID();
-                  const nextForeignDesignation = randomUUID();
-                  await owner.begin(async (tx) => {
-                    await tx`UPDATE clinical.f012_reviewer_designations
+                  if (context === 'N') {
+                    const nextRoster = randomUUID();
+                    const nextDesignation = randomUUID();
+                    const nextForeignDesignation = randomUUID();
+                    await owner.begin(async (tx) => {
+                      const generation = await rosterWriter(tx);
+                      const rosterRevision = (await latestRosterRevision(tx)) + 1;
+                      await tx`UPDATE clinical.f012_reviewer_designations
                       SET revoked_at = clock_timestamp(), revocation_ref = ${prescriber}::uuid,
                         revocation_manifest_digest = repeat('d',64)
                       WHERE id IN (${routeDesignation}::uuid, ${routeForeignDesignation}::uuid)
                         AND revoked_at IS NULL`;
-                    const [advanced] = await tx<{ generation: string }[]>`
-                      SELECT platform.f012_roster_writer_v1(${deploymentId}::uuid,
-                        ${admissionEpoch}::uuid, ${rosterHead.value}::bigint)::text AS generation
-                    `;
-                    assert.ok(advanced);
-                    await tx`INSERT INTO clinical.f012_reviewer_roster_versions
+                      await tx`INSERT INTO clinical.f012_reviewer_roster_versions
                       (id, deployment_id, admission_epoch, revision, manifest_digest, approved_by_ref)
                       VALUES (${nextRoster}::uuid, ${deploymentId}::uuid, ${admissionEpoch}::uuid,
-                        ${rosterHead.revision}, repeat('b',64), ${prescriber}::uuid)`;
-                    await tx`INSERT INTO clinical.f012_reviewer_designations
+                        ${rosterRevision}, ${digest([nextRoster, rosterRevision])}, ${prescriber}::uuid)`;
+                      await tx`INSERT INTO clinical.f012_reviewer_designations
                       (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
                       VALUES (${nextDesignation}::uuid, ${nextRoster}::uuid, ${reviewer}::uuid,
-                        ${routeActors.reviewer.subject}::uuid, ${facilityId}::uuid, 'pharmacist', 1,
+                        ${routeActors.reviewer.subject}::uuid, ${facilityId}::uuid, 'pharmacist', ${rosterRevision},
                         date_trunc('milliseconds', clock_timestamp()) - interval '1 second',
                         date_trunc('milliseconds', clock_timestamp()) + interval '20 minutes'),
                         (${nextForeignDesignation}::uuid, ${nextRoster}::uuid, ${foreign}::uuid,
-                        ${routeActors.foreign.subject}::uuid, ${facilityId}::uuid, 'pharmacist', 1,
+                        ${routeActors.foreign.subject}::uuid, ${facilityId}::uuid, 'pharmacist', ${rosterRevision},
                         date_trunc('milliseconds', clock_timestamp()) - interval '1 second',
                         date_trunc('milliseconds', clock_timestamp()) + interval '20 minutes')`;
-                    await tx`SELECT platform.f012_roster_writer_v1(${deploymentId}::uuid,
-                      ${admissionEpoch}::uuid, ${advanced.generation}::bigint)`;
-                  });
-                  routeDesignation = nextDesignation;
-                  routeForeignDesignation = nextForeignDesignation;
+                      if (includeSecondAccount) {
+                        assert.ok(alternateAuth);
+                        await tx`INSERT INTO clinical.f012_reviewer_designations
+                        (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
+                        VALUES (${randomUUID()}::uuid, ${nextRoster}::uuid, ${prescriber}::uuid,
+                          ${alternateAuth.subject}::uuid, ${facilityId}::uuid, 'pharmacist', ${rosterRevision},
+                          clock_timestamp() - interval '1 second', clock_timestamp() + interval '20 minutes')`;
+                      }
+                      await rosterWriter(tx, generation);
+                    });
+                    routeDesignation = nextDesignation;
+                    routeForeignDesignation = nextForeignDesignation;
+                  }
 
                   const created = await app!.inject({
                     method: 'POST',
@@ -940,19 +1018,13 @@ async function runInstalledReviewerCurrentness() {
                   value = true;
                   break;
                 case 'revokeHolder': {
-                  const [generation] = await owner<{ value: string }[]>`
-                    SELECT generation::text AS value FROM clinical.safety_source_generations
-                    WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
-                      AND producer_key = 'f012_reviewer_roster' AND scope_key = 'deployment' AND contract_version = '1'
-                  `;
-                  assert.ok(generation);
                   await owner.begin(async (tx) => {
+                    const generation = await rosterWriter(tx);
                     await tx`UPDATE clinical.f012_reviewer_designations
                       SET revoked_at = clock_timestamp(), revocation_ref = ${prescriber}::uuid,
                         revocation_manifest_digest = repeat('c',64)
                       WHERE id = ${routeDesignation}::uuid AND revoked_at IS NULL`;
-                    await tx`SELECT platform.f012_roster_writer_v1(${deploymentId}::uuid,
-                      ${admissionEpoch}::uuid, ${generation.value}::bigint)`;
+                    await rosterWriter(tx, generation);
                   });
                   value = true;
                   break;
@@ -1022,11 +1094,23 @@ async function runInstalledReviewerCurrentness() {
         childSignal = signal;
         const report = JSON.parse(readFileSync(reportPath, 'utf8'));
         const names = (report.testResults ?? []).flatMap(
-          (file: { assertionResults?: { fullName: string; status: string }[] }) =>
-            (file.assertionResults ?? []).map(({ fullName, status }) => ({
-              name: fullName,
-              status,
-            })),
+          (file: {
+            assertionResults?: { fullName: string; status: string; failureMessages?: string[] }[];
+          }) =>
+            (file.assertionResults ?? []).map(({ fullName, status, failureMessages = [] }) => {
+              const failure = failureMessages.join('\n');
+              const statusMismatch = failure.match(/expected (\d{3}) to be (\d{3})\b/);
+              const line = failure.match(/feature-012-normal-review\.integration\.test\.ts:(\d+)/);
+              return {
+                name: fullName,
+                status,
+                ...(statusMismatch && {
+                  actualStatus: Number(statusMismatch[1]),
+                  expectedStatus: Number(statusMismatch[2]),
+                }),
+                ...(status === 'failed' && line && { testLine: Number(line[1]) }),
+              };
+            }),
         );
         const counts = {
           passed: report.numPassedTests ?? 0,

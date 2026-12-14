@@ -56,7 +56,10 @@ type ScenarioResponse = {
 
 // T034–T036 supply the admitted identities, installed API driver, and independent SQL readback.
 type AdmittedReviewScenario = {
-  prepare(context: 'W-M' | 'W-NA' | 'N', options?: { requestTtlMs?: number }): Promise<void>;
+  prepare(
+    context: 'W-M' | 'W-NA' | 'N',
+    options?: { requestTtlMs?: number; includeSecondAccount?: boolean },
+  ): Promise<void>;
   invoke(input: ScenarioInput): Promise<ScenarioResponse>;
   effects(): Promise<Effects>;
   request(): Promise<{ createdAt: string; expiresAt: string; state: string }>;
@@ -202,7 +205,8 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
     });
 
     it('denies the requester acting through a second account', async () => {
-      await openRequest();
+      await scenario.prepare('N', { includeSecondAccount: true });
+      await accept({ actor: 'prescriber', action: 'request' }, 201);
       await deny({ actor: 'prescriberSecondAccount', action: 'claim' }, 403);
       await accept({ actor: 'reviewer', action: 'claim' }, 200);
       await deny({ actor: 'prescriberSecondAccount', action: 'decide' }, 403);

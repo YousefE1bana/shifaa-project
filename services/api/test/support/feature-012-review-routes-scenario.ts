@@ -81,7 +81,10 @@ function invoke<T>(method: string, payload?: unknown): Promise<T> {
 export function createAdmittedReviewScenario() {
   const admittedContext = process.env['F012_T036_CONTEXT'];
   return {
-    async prepare(context: Context, options?: { requestTtlMs?: number }) {
+    async prepare(
+      context: Context,
+      options?: { requestTtlMs?: number; includeSecondAccount?: boolean },
+    ) {
       if (context !== admittedContext) {
         throw new Error('T036 scenario context does not match the admitted fixture');
       }
