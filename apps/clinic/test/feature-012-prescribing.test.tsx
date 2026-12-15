@@ -2,9 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Feature012ApiError, Feature012Client } from '@shifaa/api-client/feature-012';
 import {
+  checkFeature012WireSchema,
+  feature012Schemas,
+  type Feature012PrescriptionCareRead,
+} from '@shifaa/contracts/feature-012';
+import {
   classifyFailure,
   sendOriginal,
   sessionSubject,
+  signingEvidence,
 } from '../src/app/prescriptions/prescribing-session';
 
 test('required dependency outage and uncertain outcome remain distinct in both languages', () => {
@@ -109,4 +115,50 @@ test('reauthentication can compare subjects without confusing a malformed token 
   assert.equal(sessionSubject(token('account-a')), 'account-a');
   assert.notEqual(sessionSubject(token('account-a')), sessionSubject(token('account-b')));
   assert.equal(sessionSubject('test.@@@.signature'), undefined);
+});
+
+test('only the care GET contract admits the minimized prescriber action', () => {
+  const action = {
+    issueRef: '00000000-0000-4000-8000-000000000009',
+    evidenceRevision: 'a'.repeat(64),
+    context: 'N',
+    state: 'approval_recorded',
+  } as const;
+  assert.equal(checkFeature012WireSchema(feature012Schemas.PrescriberSafetyAction, action), true);
+  assert.equal(
+    checkFeature012WireSchema(feature012Schemas.PrescriberSafetyAction, {
+      ...action,
+      reviewerPersonId: action.issueRef,
+    }),
+    false,
+  );
+  for (const schema of [feature012Schemas.PrescriptionC, feature012Schemas.PrescriptionP]) {
+    assert.equal(Object.hasOwn(schema.properties ?? {}, 'prescriberActions'), false);
+  }
+  assert.equal('prescriberActions' in feature012Schemas.PrescriptionCareRead.properties, true);
+});
+
+test('signature controls require all current issue bindings and a live recorded review', () => {
+  const issueRef = '00000000-0000-4000-8000-000000000009';
+  const evidenceRevision = 'a'.repeat(64);
+  const action = {
+    issueRef,
+    evidenceRevision,
+    context: 'N',
+    state: 'approval_recorded',
+    requestExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+  } as const;
+  const current = {
+    issues: [{ issueRef, evidenceRevision, status: 'open', category: 'contraindicated' }],
+    prescriberActions: [action],
+  } as Feature012PrescriptionCareRead;
+  assert.equal(signingEvidence(current), evidenceRevision);
+  for (const denial of [
+    { ...action, requestExpiresAt: '2020-01-01T00:00:00.000Z' },
+    { ...action, evidenceRevision: 'b'.repeat(64) },
+    { ...action, state: 'review_pending' as const },
+    { ...action, state: 'unavailable' as const },
+  ]) {
+    assert.equal(signingEvidence({ ...current, prescriberActions: [denial] }), undefined);
+  }
 });

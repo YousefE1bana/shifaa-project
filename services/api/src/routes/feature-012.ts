@@ -5,7 +5,7 @@ import {
   Feature012CancelRequestSchema,
   Feature012DecisionRequestSchema,
   Feature012OverrideRequestSchema,
-  Feature012PrescriptionCSchema,
+  Feature012PrescriptionCareReadSchema,
   Feature012ReviewQuerySchema,
   Feature012SafetyCheckRequestSchema,
   Feature012SignRequestSchema,
@@ -13,7 +13,7 @@ import {
   Feature012CreatePrescriptionSchema,
   feature012Operations,
   type Feature012CancelRequest,
-  type Feature012PrescriptionC,
+  type Feature012PrescriptionCareRead,
   type Feature012Problem,
   type Feature012SignRequest,
 } from '@shifaa/contracts/feature-012';
@@ -274,7 +274,7 @@ export interface Feature012LifecycleRoutes {
     resourceId: string,
   ): Promise<PrescribingScope>;
   resolveReadContext(token: string, resourceId: string): Promise<ServerVerifiedNativeContext>;
-  getPrescription(context: ServerVerifiedNativeContext): Promise<Feature012PrescriptionC>;
+  getPrescription(context: ServerVerifiedNativeContext): Promise<Feature012PrescriptionCareRead>;
   signPrescription(
     request: PrescribingRequest,
     body: Feature012SignRequest,
@@ -341,7 +341,7 @@ export async function registerFeature012LifecycleRoutes(
               throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
             const context = await runtime.resolveReadContext(token, resourceId);
             const prescription = await runtime.getPrescription(context);
-            if (!checkFeature012WireSchema(Feature012PrescriptionCSchema, prescription)) {
+            if (!checkFeature012WireSchema(Feature012PrescriptionCareReadSchema, prescription)) {
               throw new ApiPolicyError('vendor-unavailable', 503, 'Prescription unavailable.');
             }
             return reply

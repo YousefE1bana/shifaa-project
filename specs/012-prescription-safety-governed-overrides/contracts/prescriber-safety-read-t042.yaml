@@ -1,0 +1,33 @@
+PrescriberSafetyAction:
+  description: >-
+    An original prescriber's evidence-bound workflow status. A recorded approval is
+    historical decision evidence. A signing request independently establishes current reliance.
+  type: object
+  additionalProperties: false
+  required: [issueRef, evidenceRevision, context, state]
+  properties:
+    issueRef:
+      type: string
+      format: uuid
+    evidenceRevision:
+      type: string
+      pattern: ^[a-f0-9]{64}$
+    context:
+      enum: [W-M, W-NA, N]
+    state:
+      enum:
+        - warning_required
+        - acknowledged
+        - review_required
+        - review_pending
+        - approval_recorded
+        - rejected
+        - expired
+        - invalidated
+        - unavailable
+    requestExpiresAt:
+      type: string
+      format: date-time
+    replacementRequestRef:
+      type: string
+      format: uuid

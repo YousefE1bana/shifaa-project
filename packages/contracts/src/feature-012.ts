@@ -1456,10 +1456,97 @@ export const Feature012PrescriptionCSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const Feature012PrescriberSafetyActionSchema = Type.Object(
+  {
+    issueRef: Type.String({ format: 'uuid' }),
+    evidenceRevision: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+    context: Type.Union([Type.Literal('W-M'), Type.Literal('W-NA'), Type.Literal('N')]),
+    state: Type.Union([
+      Type.Literal('warning_required'),
+      Type.Literal('acknowledged'),
+      Type.Literal('review_required'),
+      Type.Literal('review_pending'),
+      Type.Literal('approval_recorded'),
+      Type.Literal('rejected'),
+      Type.Literal('expired'),
+      Type.Literal('invalidated'),
+      Type.Literal('unavailable'),
+    ]),
+    requestExpiresAt: Type.Optional(Type.String({ format: 'date-time' })),
+    replacementRequestRef: Type.Optional(Type.String({ format: 'uuid' })),
+  },
+  { additionalProperties: false },
+);
+
+export const Feature012PrescriptionCareReadSchema = Type.Object(
+  {
+    prescriptionRef: Type.String({ format: 'uuid' }),
+    status: Type.Union([
+      Type.Literal('draft'),
+      Type.Literal('safety_review'),
+      Type.Literal('signature_pending'),
+      Type.Literal('signed'),
+      Type.Literal('cancelled'),
+      Type.Literal('expired'),
+      Type.Literal('superseded'),
+    ]),
+    version: Type.Integer({ minimum: 1, maximum: 2147483647 }),
+    items: Type.Array(Feature012ItemPSchema, { minItems: 1 }),
+    source: Feature012SourceSchema,
+    signedAt: Type.Optional(Type.String({ format: 'date-time' })),
+    expiresAt: Type.Optional(Type.String({ format: 'date-time' })),
+    sourceUpdatedAt: Type.Optional(Type.String({ format: 'date-time' })),
+    issues: Type.Array(Feature012CareIssueSchema, {}),
+    itemIndications: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { itemRef: Type.String({ format: 'uuid' }), indication: Feature012CodingSchema },
+          { additionalProperties: false },
+        ),
+        {},
+      ),
+    ),
+    itemStates: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            itemRef: Type.String({ format: 'uuid' }),
+            itemStatus: Type.String({ minLength: 1, maxLength: 80 }),
+          },
+          { additionalProperties: false },
+        ),
+        {},
+      ),
+    ),
+    syntheticClassifications: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            itemRef: Type.String({ format: 'uuid' }),
+            controlled: Type.Boolean({}),
+            nti: Type.Boolean({}),
+            fixtureVersion: Type.String({ minLength: 1, maxLength: 80 }),
+          },
+          { additionalProperties: false },
+        ),
+        {},
+      ),
+    ),
+    ownBindings: Type.Optional(Type.Array(Feature012OwnCareBindingSchema, {})),
+    predecessorRef: Type.Optional(Type.String({ format: 'uuid' })),
+    successorRef: Type.Optional(Type.String({ format: 'uuid' })),
+    projectionControl: Type.Optional(Feature012ProjectionControlReadSchema),
+    prescriberActions: Type.Optional(Type.Array(Feature012PrescriberSafetyActionSchema, {})),
+  },
+  { additionalProperties: false },
+);
+
 export const Feature012PrescriptionReadSchema = Type.Intersect([
-  Type.Union([Feature012PrescriptionPSchema, Feature012PrescriptionCSchema]),
+  Type.Union([Feature012PrescriptionPSchema, Feature012PrescriptionCareReadSchema]),
   Type.Not(
-    Type.Union([Type.Intersect([Feature012PrescriptionPSchema, Feature012PrescriptionCSchema])]),
+    Type.Union([
+      Type.Intersect([Feature012PrescriptionPSchema, Feature012PrescriptionCareReadSchema]),
+    ]),
   ),
 ]);
 
@@ -2528,6 +2615,8 @@ export const feature012Schemas = {
   UpdatePrescriptionResult: Feature012UpdatePrescriptionResultSchema,
   ProjectionControlRead: Feature012ProjectionControlReadSchema,
   ProjectionTargetControl: Feature012ProjectionTargetControlSchema,
+  PrescriberSafetyAction: Feature012PrescriberSafetyActionSchema,
+  PrescriptionCareRead: Feature012PrescriptionCareReadSchema,
   ListPatientMedicationsQuery: Feature012ListPatientMedicationsQuerySchema,
   GetOverrideReviewCasesQuery: Feature012GetOverrideReviewCasesQuerySchema,
 } as const;
@@ -2627,6 +2716,10 @@ export type Feature012ProjectionTargetControl = Static<
 >;
 export type Feature012ProjectionControlRead = Static<typeof Feature012ProjectionControlReadSchema>;
 export type Feature012PrescriptionC = Static<typeof Feature012PrescriptionCSchema>;
+export type Feature012PrescriberSafetyAction = Static<
+  typeof Feature012PrescriberSafetyActionSchema
+>;
+export type Feature012PrescriptionCareRead = Static<typeof Feature012PrescriptionCareReadSchema>;
 export type Feature012PrescriptionRead = Static<typeof Feature012PrescriptionReadSchema>;
 export type Feature012Medication = Static<typeof Feature012MedicationSchema>;
 export type Feature012MedicationList = Static<typeof Feature012MedicationListSchema>;

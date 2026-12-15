@@ -848,6 +848,34 @@ async function runInstalledReviewerCurrentness() {
         await repository.close();
       }
     }
+    async function assertPrescriberSafetyAction(state: string) {
+      const response = await app!.inject({
+        method: 'GET',
+        url: '/v1/prescriptions/' + prescription.prescriptionRef,
+        headers: {
+          authorization: 'Bearer ' + prescriberAuth!.token,
+          'x-purpose': 'care',
+          'accept-language': 'ar-EG',
+        },
+      });
+      assert.equal(response.statusCode, 200, 'Prescriber safety status read must succeed');
+      assert.equal(response.headers['cache-control'], 'private, no-store');
+      assert.equal(response.headers['content-language'], 'ar-EG');
+      const status = response.json().prescriberActions;
+      assert.ok(Array.isArray(status), 'Expected evidence-bound prescriber status');
+      const action = status.find((entry) => entry.issueRef === issueId);
+      assert.ok(action, 'Expected exact current issue');
+      assert.equal(action.state, state);
+      assert.equal(action.context, mechanismContext);
+      assert.equal(action.evidenceRevision, evidenceRevision);
+      assert.ok(
+        Object.keys(action).every((key) =>
+          ['issueRef', 'state', 'context', 'evidenceRevision', 'requestExpiresAt'].includes(key),
+        ),
+        'Prescriber status contains only approved fields',
+      );
+    }
+
     async function runT040PrescriptionLifecycleRoutes(normalRequestId: string) {
       assert.ok(app);
       const route = async (
@@ -875,6 +903,17 @@ async function runInstalledReviewerCurrentness() {
       };
       const signKey = randomUUID();
       const originalId = prescription.prescriptionRef as string;
+      await assertPrescriberSafetyAction('approval_recorded');
+      const foreignDraft = await route(
+        'GET',
+        `/v1/prescriptions/${originalId}`,
+        foreignAuth!.token,
+      );
+      assert.ok([403, 404].includes(foreignDraft.statusCode));
+      assert.equal(Object.hasOwn(foreignDraft.json(), 'prescriberActions'), false);
+      await assert.rejects(api`SELECT decision_state FROM clinical.override_review_lanes LIMIT 1`, {
+        code: '42501',
+      });
       const signedResponse = await route(
         'POST',
         `/v1/prescriptions/${originalId}/sign`,
@@ -919,6 +958,7 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(signedRead.statusCode, 200);
       assert.equal(signedRead.json().prescriptionRef, originalId);
       assert.equal(signedRead.json().status, 'signed');
+      assert.equal(Object.hasOwn(signedRead.json(), 'prescriberActions'), false);
       assert.ok(signingPredecessor);
       const predecessorPath = `/v1/prescriptions/${signingPredecessor.root}`;
       assert.equal(signedRead.json().predecessorRef, signingPredecessor.root);
@@ -1156,6 +1196,8 @@ async function runInstalledReviewerCurrentness() {
       assert.equal((await signedHistory()).cancellations, 1);
 
       return [
+        'prescriber-read-minimizes-recorded-approval-and-withholds-it-from-foreign-actor',
+        'signed-read-omits-prescriber-safety-actions',
         'direct-sign-route-commits-and-idempotently-replays-approved-prescription',
         'authorized-prescription-read-and-wrong-subject-denial',
         'direct-cancel-route-preserves-immutable-audit-outbox-and-receipt-history',
@@ -2209,7 +2251,11 @@ async function runInstalledReviewerCurrentness() {
         await assert.rejects(attempt(), /Current producer facts required/);
         assert.deepEqual(await counts(), empty);
         cases.push('warning-missing-source-proof-no-effect');
+        await assertPrescriberSafetyAction('unavailable');
+        cases.push('prescriber-warning-unavailable-without-current-source-proof');
         await admitCapturedFacts();
+        await assertPrescriberSafetyAction('warning_required');
+        cases.push('prescriber-warning-shows-authoritative-monitoring-context');
         // The Core API role cannot insert this event outside the effect guard.
         await assert.rejects(
           api`INSERT INTO platform.outbox_events(aggregate_type, aggregate_id,
@@ -2274,6 +2320,8 @@ async function runInstalledReviewerCurrentness() {
             : { ...fields, context: 'W-NA' as const };
         const original = await service.acknowledgeWarning(request, body);
         assert.equal(original.status, 201);
+        await assertPrescriberSafetyAction('acknowledged');
+        cases.push('prescriber-warning-reflects-exact-acknowledgement');
         cases.push('warning-review-service-commits-with-native-postgres-store');
         const replay = await service.acknowledgeWarning(
           { ...request, requestId: randomUUID() },

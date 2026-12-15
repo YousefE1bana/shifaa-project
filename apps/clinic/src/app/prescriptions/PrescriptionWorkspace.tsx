@@ -4,19 +4,22 @@ import { IdentityOnboardingClient } from '@shifaa/api-client';
 
 import { createFeature012Client } from '@shifaa/api-client/feature-012';
 import { IdentityContinuityClient } from '@shifaa/api-client/identity-continuity';
-import { checkFeature012WireSchema, feature012Schemas } from '@shifaa/contracts/feature-012';
+import type { Feature012PrescriptionCareRead } from '@shifaa/contracts/feature-012';
 import { useSecurityConnection } from '@shifaa/design-system/security/reconciliation';
 import { color } from '@shifaa/design-system/tokens';
 import { feature012Copy } from '@shifaa/i18n';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { useFeature010DocumentLocale } from '../../components/feature-010/useFeature010DocumentLocale';
+import { PrescriberSafetyControls } from './PrescriberSafetyControls';
 import { prescribingCopy, type Locale } from './prescribing-copy';
 import {
   classifyFailure,
   requiresCurrentEvidence,
+  readCurrentCare,
   sameDraft,
   sessionSubject,
   sendOriginal,
+  signingEvidence,
   type Block,
   type DraftInput,
   type Request,
@@ -187,7 +190,6 @@ function SafetyPanel({
               ))}
             </ul>
           )}
-          {result.issues.length > 0 && <p>{c.reviewUnavailable}</p>}
         </>
       ) : (
         <p>{c.noSafety}</p>
@@ -343,6 +345,9 @@ function DraftWorkspace({
   const [accessToken, setAccessToken] = useState(token);
   const [accessBlocked, setAccessBlocked] = useState<'denied' | 'step_up' | null>(null);
   const [safety, setSafety] = useState<Safety | null>(null);
+  const [currentCare, setCurrentCare] = useState<Feature012PrescriptionCareRead | null>(null);
+  const [reviewUpdated, setReviewUpdated] = useState(false);
+  const [signatureReceipt, setSignatureReceipt] = useState<string | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancelledReceipt, setCancelledReceipt] = useState<{
     cancellationRef: string;
@@ -376,7 +381,9 @@ function DraftWorkspace({
     : (accessBlocked ?? block ?? (reconciliationRequired ? 'refresh' : null));
   const failure = displayBlock && displayBlock !== 'refresh' ? copy.errors[displayBlock] : null;
   const lifecycleClosed = saved?.draft.status === 'cancelled';
-  const editLocked = busy || Boolean(displayBlock) || lifecycleClosed;
+  const draftClosed = lifecycleClosed || saved?.draft.status === 'signed';
+  const lifecycleLocked = busy || Boolean(displayBlock) || lifecycleClosed;
+  const editLocked = lifecycleLocked || draftClosed;
   const timestamp = Date.parse(expiry);
   const input: DraftInput = {
     items: items.filter((item) => selected.includes(item.caseId)),
@@ -386,51 +393,121 @@ function DraftWorkspace({
   const changed = !saved || !sameDraft(saved.input, input);
   const canSave = changed && input.items.length > 0 && timestamp > Date.now();
 
+  const clientForSession = () =>
+    createFeature012Client({
+      baseUrl,
+      accessToken: () => accessToken,
+      purpose: 'care',
+      acceptLanguage: locale,
+    });
+
+  async function refreshReview() {
+    if (!saved || changed || editLocked || running.current || !navigator.onLine) return;
+    running.current = true;
+    setBusy(true);
+    setReviewUpdated(false);
+    setCurrentCare(null);
+    try {
+      const current = await readCurrentCare(clientForSession(), saved.draft.prescriptionRef);
+      if (
+        current.version !== saved.draft.version ||
+        !['draft', 'safety_review', 'signature_pending'].includes(current.status)
+      ) {
+        setBlock('conflict');
+        return;
+      }
+      setCurrentCare(current);
+    } catch (error) {
+      const failure = classifyFailure(error);
+      setBlock(failure === 'denied' || failure === 'step_up' ? failure : 'refresh');
+      if (failure === 'denied' || failure === 'step_up') {
+        setSaved(null);
+        setSafety(null);
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+      setOutcomeFocus((value) => value + 1);
+    }
+  }
+
   async function run(request: Request, recovering = false) {
     if (running.current || accessBlocked || !navigator.onLine || !online) return;
     running.current = true;
     setBusy(true);
+    setCurrentCare(null);
+    setReviewUpdated(false);
     let sent = recovering;
     try {
-      const client = createFeature012Client({
-        baseUrl,
-        accessToken: () => accessToken,
-        purpose: 'care',
-        acceptLanguage: locale,
-      });
-      if (request.kind === 'cancel' && !recovering) {
-        const current = await client.getPrescription(request.resource);
+      const client = clientForSession();
+      const isReview = request.kind === 'acknowledge' || request.kind === 'override';
+      if (!recovering && (isReview || request.kind === 'sign' || request.kind === 'cancel')) {
+        if (!saved) return;
+        const current = await readCurrentCare(client, saved.draft.prescriptionRef);
         if (
-          !checkFeature012WireSchema(feature012Schemas.PrescriptionC, current) ||
-          current.prescriptionRef !== request.resource
-        )
-          throw new Error('Unexpected care prescription response');
-        if (
-          current.version !== request.version ||
+          current.version !== saved.draft.version ||
           !['draft', 'safety_review', 'signature_pending', 'signed'].includes(current.status) ||
+          (current.status === 'signed' && request.kind !== 'cancel') ||
           (current.expiresAt !== undefined && Date.parse(current.expiresAt) <= Date.now())
         ) {
           setBlock('conflict');
           return;
         }
+        if (isReview) {
+          const action = current.prescriberActions?.find(
+            (entry) => entry.issueRef === request.resource,
+          );
+          if (
+            !action ||
+            action.context !== request.body.context ||
+            action.evidenceRevision !== request.body.evidenceRevision ||
+            (request.kind === 'acknowledge'
+              ? action.state !== 'warning_required'
+              : action.state !== 'review_required' ||
+                action.replacementRequestRef !== request.body.predecessorRequestRef)
+          ) {
+            setBlock('refresh');
+            return;
+          }
+        }
+        if (request.kind === 'sign' && signingEvidence(current) !== request.body.evidenceRevision) {
+          setBlock('refresh');
+          return;
+        }
       }
       sent = true;
       const response = await sendOriginal(client, request);
-      if (request.kind === 'cancel') {
-        if (!('cancellationRef' in response) || !saved)
-          throw new Error('Unexpected cancellation response');
+      if (request.kind === 'cancel' || request.kind === 'sign') {
+        if (!('prescription' in response) || 'safetyResult' in response || !saved)
+          throw new Error('Unexpected prescription lifecycle response');
         setSaved({ ...saved, draft: response.prescription });
-        setCancelledReceipt({
-          cancellationRef: response.cancellationRef,
-          committedAt: response.receipt.committedAt,
-        });
-        setCancellationReason('');
+        if ('cancellationRef' in response) {
+          setCancelledReceipt({
+            cancellationRef: response.cancellationRef,
+            committedAt: response.receipt.committedAt,
+          });
+          setCancellationReason('');
+        } else {
+          setSignatureReceipt(response.signatureReceiptRef);
+        }
         setOriginal(null);
         setBlock(null);
         markReconciled();
         return;
       }
-      if ('cancellationRef' in response) throw new Error('Unexpected draft response');
+      if (isReview) {
+        setReviewUpdated(true);
+        setOriginal(null);
+        setBlock(null);
+        markReconciled();
+        return;
+      }
+      if (
+        'receipt' in response &&
+        !('safetyResult' in response) &&
+        !('prescriptionVersion' in response)
+      )
+        throw new Error('Unexpected draft response');
       if (request.kind === 'check') {
         if ('prescription' in response || response.prescriptionVersion !== request.version)
           throw new Error('Unexpected check response');
@@ -448,7 +525,7 @@ function DraftWorkspace({
         setSaved({ draft: response.prescription, input: request.body });
         setSafety(response.safetyResult);
       }
-      const result = 'prescription' in response ? response.safetyResult : response;
+      const result = 'safetyResult' in response ? response.safetyResult : response;
       setOriginal(null);
       setBlock(recovering || requiresCurrentEvidence(result) ? 'refresh' : null);
       markReconciled();
@@ -463,9 +540,10 @@ function DraftWorkspace({
         setExpiry('');
         setSubstitution(false);
         setCancellationReason('');
+        setSignatureReceipt(null);
         setOriginal(null);
         setBlock(failure);
-      } else if (!sent && request.kind === 'cancel') {
+      } else if (!sent) {
         setBlock('refresh');
       } else if (recovering || failure === 'uncertain') {
         setOriginal(request);
@@ -484,7 +562,7 @@ function DraftWorkspace({
   const [validationError, setValidationError] = useState(false);
   const bodyStable = !displayBlock || displayBlock === 'refresh';
   const check = () => {
-    if (!saved || !bodyStable || lifecycleClosed) return;
+    if (!saved || !bodyStable || draftClosed) return;
     setValidationError(false);
     void run({
       kind: 'check',
@@ -514,7 +592,7 @@ function DraftWorkspace({
   const actionEnabled = online && !busy;
   function cancel(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!saved || editLocked || changed || !cancellationReason.trim()) return;
+    if (!saved || lifecycleLocked || changed || !cancellationReason.trim()) return;
     setValidationError(false);
     void run({
       kind: 'cancel',
@@ -596,7 +674,7 @@ function DraftWorkspace({
             </button>
           )}
           {displayBlock === 'refresh' &&
-            !lifecycleClosed &&
+            !draftClosed &&
             (saved ? (
               <button
                 type="button"
@@ -634,10 +712,10 @@ function DraftWorkspace({
             <section
               className={styles.card}
               aria-labelledby="rx-draft"
-              ref={cancelledReceipt ? undefined : outcome}
+              ref={cancelledReceipt || signatureReceipt ? undefined : outcome}
               tabIndex={-1}
             >
-              <h2 id="rx-draft">{c.draft}</h2>
+              <h2 id="rx-draft">{saved?.draft.status === 'signed' ? c.signed : c.draft}</h2>
               {saved ? (
                 <>
                   <p>
@@ -718,9 +796,32 @@ function DraftWorkspace({
             <SafetyPanel
               locale={locale}
               result={safety}
-              historical={Boolean(displayBlock) || changed || lifecycleClosed}
-              blocked={Boolean(displayBlock) || lifecycleClosed}
+              historical={Boolean(displayBlock) || changed || draftClosed}
+              blocked={Boolean(displayBlock) || draftClosed}
             />
+            {saved && !draftClosed && (
+              <PrescriberSafetyControls
+                current={displayBlock || changed ? null : currentCare}
+                locale={locale}
+                disabled={editLocked || changed}
+                updated={reviewUpdated}
+                refresh={() => void refreshReview()}
+                run={(request) => void run(request)}
+              />
+            )}
+            {signatureReceipt && !cancelledReceipt && (
+              <section
+                className={styles.card}
+                aria-labelledby="rx-signed"
+                tabIndex={-1}
+                ref={outcome}
+              >
+                <h2 id="rx-signed">{c.signed}</h2>
+                <p>
+                  {c.receipt} <bdi dir="ltr">{signatureReceipt}</bdi>
+                </p>
+              </section>
+            )}
             {saved && !lifecycleClosed && (
               <section className={styles.card} aria-labelledby="rx-cancel">
                 <h2 id="rx-cancel">{c.cancelTitle}</h2>
@@ -732,14 +833,14 @@ function DraftWorkspace({
                       required
                       maxLength={4000}
                       value={cancellationReason}
-                      disabled={editLocked || changed}
+                      disabled={lifecycleLocked || changed}
                       onChange={(event) => setCancellationReason(event.target.value)}
                     />
                   </label>
                   <button
                     type="submit"
                     className={styles.control}
-                    disabled={editLocked || changed || !cancellationReason.trim()}
+                    disabled={lifecycleLocked || changed || !cancellationReason.trim()}
                   >
                     {c.cancelConfirm}
                   </button>

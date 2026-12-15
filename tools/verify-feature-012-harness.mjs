@@ -6601,8 +6601,8 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
     assert.ok(Array.isArray(cases), 'Missing installed T040 observations');
     assert.equal(
       cases.length,
-      process.argv[2] === lifecycleRaceMode ? 1 : 10,
-      'Expected every installed T040 observation',
+      process.argv[2] === lifecycleRaceMode ? 1 : 12,
+      'Expected every installed prescription lifecycle observation',
     );
     assert.equal(new Set(cases).size, cases.length, 'Duplicate installed T040 observations');
     result.lifecycleCases = cases;
@@ -6610,7 +6610,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
   }
   assert.equal(
     result.reviewerCurrentness.cases.length,
-    mechanismContext === 'N' ? 55 : 10,
+    mechanismContext === 'N' ? 55 : 13,
     'Every installed reviewer or warning-effect observation',
   );
   assert.equal(
@@ -6669,7 +6669,11 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
     /_f012_(?:cancel_effects|prescription_care_read)\.sql$/.test(path),
   );
   assert.equal(lifecyclePaths.length, 2, 'Both T040 migrations must be in the candidate inventory');
-  const signingAndLifecyclePaths = [signing, signingEffects, ...lifecyclePaths];
+  const prescriberRead = additivePaths.find((path) =>
+    path.endsWith('_f012_prescriber_safety_read.sql'),
+  );
+  assert.ok(prescriberRead, 'T042 migration is outside the candidate inventory');
+  const signingAndLifecyclePaths = [signing, signingEffects, ...lifecyclePaths, prescriberRead];
   const predecessorPaths = additivePaths.filter((path) => !signingAndLifecyclePaths.includes(path));
   const reviewSuccessors = additivePaths.filter((path) =>
     /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection|route_scope)\.sql$/.test(
