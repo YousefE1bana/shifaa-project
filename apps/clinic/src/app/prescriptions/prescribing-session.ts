@@ -196,6 +196,7 @@ export function signingEvidence(current: Feature012PrescriptionCareRead) {
     actions.every(
       (action) =>
         action.evidenceRevision === evidence &&
+        current.items.some((item) => item.itemRef === action.itemRef) &&
         expected?.some(
           (issue) => issue.issueRef === action.issueRef && issue.evidenceRevision === evidence,
         ) &&

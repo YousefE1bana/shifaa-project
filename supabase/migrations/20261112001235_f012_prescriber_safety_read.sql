@@ -80,7 +80,7 @@ CREATE FUNCTION clinical.f012_read_prescriber_safety_v1(
   p_deployment uuid, p_epoch uuid, p_instance uuid, p_subject uuid, p_session uuid,
   p_person uuid, p_jwt_exp bigint, p_totp bigint, p_facility uuid, p_root uuid
 )
-RETURNS TABLE ("issueRef" uuid, "evidenceRevision" text, context text, state text,
+RETURNS TABLE ("issueRef" uuid, "itemRef" uuid, "evidenceRevision" text, context text, state text,
   "requestExpiresAt" timestamptz, "replacementRequestRef" uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' SET shifaa.test_now = ''
   SET shifaa.f012_prescriber_safety_root = '' SET shifaa.f012_prescriber_safety_patient = ''
@@ -142,7 +142,7 @@ BEGIN
   IF read_at >= root.expires_at THEN RETURN; END IF;
 
   RETURN QUERY
-  SELECT issue.id, pg_catalog.encode(issue.evidence_digest, 'hex'), issue.mechanism_context,
+  SELECT issue.id, issue.item_id, pg_catalog.encode(issue.evidence_digest, 'hex'), issue.mechanism_context,
     CASE
       WHEN NOT current_capture THEN 'unavailable'
       WHEN issue.category = 'warning' AND EXISTS (

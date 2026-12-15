@@ -13,6 +13,7 @@ on:
       - 'supabase/migrations/*_f012_signing_effects.sql'
       - 'supabase/migrations/*_f012_cancel_effects.sql'
       - 'supabase/migrations/*_f012_prescription_care_read.sql'
+      - 'supabase/migrations/*_f012_prescriber_safety_read.sql'
       - 'services/api/src/adapters/postgres/feature-012-cancellation.ts'
       - 'services/api/src/adapters/postgres/feature-012-prescription-read.ts'
       - 'services/api/src/modules/feature-012/prescribing-runtime.ts'
@@ -51,6 +52,7 @@ on:
       - 'tools/provision-feature-012-roster.mjs'
       - 'tools/verify-feature-012-harness.mjs'
       - 'tools/feature-012-clinic-native-*.mjs'
+      - 'tools/feature-012-clinic-safety-browser.mjs'
       - 'services/api/src/adapters/supabase-auth.ts'
       - 'apps/clinic/src/app/prescriptions/**'
       - 'tools/verify-feature-012-migration-chain.mjs'
@@ -205,7 +207,7 @@ jobs:
             exit 0
           fi
           modes=(reviewer-authority-native reviewer-currentness)
-          if ! git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_review_*.sql' 'services/api/src/adapters/postgres/feature-012-review-*.ts' services/api/src/modules/feature-012/reviews.ts; then
+          if ! git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_review_*.sql' 'supabase/migrations/*_f012_prescriber_safety_read.sql' 'services/api/src/adapters/postgres/feature-012-review-*.ts' services/api/src/modules/feature-012/reviews.ts; then
             modes+=(review-warning-monitoring review-warning-no-monitoring)
           fi
           if ! git diff --quiet "$BASE_SHA" HEAD -- "${review_routes[@]}"; then
@@ -297,7 +299,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- services/api/src/adapters/supabase-auth.ts services/api/src/config.ts services/api/src/app.ts apps/clinic/src/app/prescriptions tools/feature-012-clinic-native-browser.mjs tools/feature-012-clinic-native-probe.mjs; then
+          if git diff --quiet "$BASE_SHA" HEAD -- services/api/src/adapters/supabase-auth.ts services/api/src/config.ts services/api/src/app.ts apps/clinic/src/app/prescriptions tools/feature-012-clinic-native-browser.mjs tools/feature-012-clinic-safety-browser.mjs tools/feature-012-clinic-native-probe.mjs; then
             exit 0
           fi
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -317,6 +319,7 @@ jobs:
             migrations: proof?.migrations.map(({ path, sha256, exit }) => ({ path, sha256, exit })),
             progress: proof?.browserProgress,
             cases: proof?.browser?.cases,
+            renderedSafetyCases: proof?.browser?.renderedSafetyCases,
             responses: proof?.browser?.calls.map(({ name, status, proof }) => ({ name, status, proof })),
             databaseEffects: proof?.effects,
             apiExit: proof?.browser?.apiExit,

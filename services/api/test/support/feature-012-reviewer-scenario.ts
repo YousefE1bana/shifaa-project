@@ -4,7 +4,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { feature012Operations } from '@shifaa/contracts/feature-012';
+import {
+  feature012Operations,
+  type Feature012PrescriptionCareRead,
+} from '@shifaa/contracts/feature-012';
 import {
   encodeFeature012Canonical,
   normalOverridePayloadDigest,
@@ -865,18 +868,24 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(response.statusCode, 200, 'Prescriber safety status read must succeed');
       assert.equal(response.headers['cache-control'], 'private, no-store');
       assert.equal(response.headers['content-language'], 'ar-EG');
-      const status = response.json().prescriberActions;
+      const care: Feature012PrescriptionCareRead = response.json();
+      const status = care.prescriberActions;
       assert.ok(Array.isArray(status), 'Expected evidence-bound prescriber status');
       const action = status.find((entry) => entry.issueRef === expected.issueId);
       assert.ok(action, 'Expected exact current issue');
       assert.equal(action.state, state);
       assert.equal(action.context, mechanismContext);
       assert.equal(action.evidenceRevision, expected.evidenceRevision);
+      assert.ok(
+        care.items.some((item) => item.itemRef === action.itemRef),
+        'Issue must refer to an item in the current care read',
+      );
       assert.equal(action.replacementRequestRef === replacementRequestRef, true);
       assert.ok(
         Object.keys(action).every((key) =>
           [
             'issueRef',
+            'itemRef',
             'state',
             'context',
             'evidenceRevision',
@@ -2364,6 +2373,28 @@ async function runInstalledReviewerCurrentness() {
         return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRace() };
       }
       if (signingCases) return { signingCases: await runT039SigningService() };
+      const signatureHeaders = {
+        ...headers(),
+        'if-match': JSON.stringify(String(prescription.version)),
+      };
+      const submitSignature = () =>
+        app!.inject({
+          method: 'POST',
+          url: '/v1/prescriptions/' + prescription.prescriptionRef + '/sign',
+          headers: signatureHeaders,
+          payload: { evidenceRevision, signatureConfirmation: true, simulationConfirmation: true },
+        });
+      const signed = await submitSignature();
+      assert.equal(
+        signed.statusCode,
+        200,
+        'Warning acknowledgement must enable the exact guarded sign',
+      );
+      assert.equal(signed.json().prescription.status, 'signed');
+      const replay = await submitSignature();
+      assert.equal(replay.statusCode, 200);
+      assert.equal(replay.payload === signed.payload, true);
+      cases.push('warning-native-sign-route-commits-and-replays-original-receipt');
       return cases;
     }
     cases.push('approved-n-native-prescriber-capture-persisted-and-digests-reconciled');

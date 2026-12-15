@@ -49,6 +49,7 @@ const palette = {
   '--rx-light-brand': color.brand,
   '--rx-light-inverse': color.inverse,
   '--rx-light-warning': color.warning,
+  '--rx-light-danger': color.danger,
   '--rx-light-focus': color.focus,
 } as CSSProperties;
 
@@ -346,7 +347,10 @@ function DraftWorkspace({
   const [accessBlocked, setAccessBlocked] = useState<'denied' | 'step_up' | null>(null);
   const [safety, setSafety] = useState<Safety | null>(null);
   const [currentCare, setCurrentCare] = useState<Feature012PrescriptionCareRead | null>(null);
-  const [reviewUpdated, setReviewUpdated] = useState(false);
+  const [reviewReceipt, setReviewReceipt] = useState<{
+    receiptId: string;
+    committedAt: string;
+  } | null>(null);
   const [signatureReceipt, setSignatureReceipt] = useState<string | null>(null);
   const [cancellationReason, setCancellationReason] = useState('');
   const [cancelledReceipt, setCancelledReceipt] = useState<{
@@ -405,7 +409,6 @@ function DraftWorkspace({
     if (!saved || changed || editLocked || running.current || !navigator.onLine) return;
     running.current = true;
     setBusy(true);
-    setReviewUpdated(false);
     setCurrentCare(null);
     try {
       const current = await readCurrentCare(clientForSession(), saved.draft.prescriptionRef);
@@ -436,7 +439,7 @@ function DraftWorkspace({
     running.current = true;
     setBusy(true);
     setCurrentCare(null);
-    setReviewUpdated(false);
+    setReviewReceipt(null);
     let sent = recovering;
     try {
       const client = clientForSession();
@@ -496,7 +499,9 @@ function DraftWorkspace({
         return;
       }
       if (isReview) {
-        setReviewUpdated(true);
+        if (!('acknowledgementRef' in response) && !('overrideRef' in response))
+          throw new Error('Unexpected review response');
+        setReviewReceipt(response.receipt);
         setOriginal(null);
         setBlock(null);
         markReconciled();
@@ -804,7 +809,7 @@ function DraftWorkspace({
                 current={displayBlock || changed ? null : currentCare}
                 locale={locale}
                 disabled={editLocked || changed}
-                updated={reviewUpdated}
+                receipt={displayBlock || changed ? null : reviewReceipt}
                 refresh={() => void refreshReview()}
                 run={(request) => void run(request)}
               />

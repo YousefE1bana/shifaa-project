@@ -106,8 +106,13 @@ export async function readCarePrescription(
     )
   `;
   const issueEvidence = new Map(issues.map((issue) => [issue.issueRef, issue.evidenceRevision]));
+  const items = projectPrescriptionItems(revision.content.items);
+  const itemRefs = new Set(items.map((item) => item.itemRef));
   const prescriberActions = actionRows
-    .filter((row) => issueEvidence.get(row.issueRef) === row.evidenceRevision)
+    .filter(
+      (row) =>
+        issueEvidence.get(row.issueRef) === row.evidenceRevision && itemRefs.has(row.itemRef),
+    )
     .map(({ requestExpiresAt, replacementRequestRef, ...row }) => ({
       ...row,
       ...(requestExpiresAt && { requestExpiresAt: requestExpiresAt.toISOString() }),
@@ -118,7 +123,7 @@ export async function readCarePrescription(
     prescriptionRef: snapshot.id,
     version: snapshot.version,
     status: snapshot.status,
-    items: projectPrescriptionItems(revision.content.items),
+    items,
     expiresAt: new Date(snapshot.expiresAt).toISOString(),
     sourceUpdatedAt: new Date(snapshot.sourceUpdatedAt).toISOString(),
     source: {

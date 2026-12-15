@@ -133,14 +133,14 @@ export function PrescriberSafetyControls({
   current,
   locale,
   disabled,
-  updated,
+  receipt,
   refresh,
   run,
 }: {
   current: Feature012PrescriptionCareRead | null;
   locale: Locale;
   disabled: boolean;
-  updated: boolean;
+  receipt: { receiptId: string; committedAt: string } | null;
   refresh: () => void;
   run: (request: Request) => void;
 }) {
@@ -172,30 +172,85 @@ export function PrescriberSafetyControls({
         <button type="button" className={styles.control} disabled={disabled} onClick={refresh}>
           {c.refreshReview}
         </button>
-        {updated && <p role="status">{c.reviewUpdated}</p>}
-        {actions.length === 0 && <p>{c.reviewUnavailable}</p>}
-        {actions.map((action) => (
-          <div key={action.issueRef + action.evidenceRevision + action.state}>
-            <p>{c.reviewState[action.state]}</p>
+        {receipt && (
+          <div role="status">
+            <p>{c.reviewUpdated}</p>
             <p>
-              {c.evidence} <bdi dir="ltr">{action.evidenceRevision}</bdi>
+              {c.receipt} <bdi dir="ltr">{receipt.receiptId}</bdi>
             </p>
-            {action.requestExpiresAt && (
-              <p>
-                {c.reviewExpires}{' '}
-                <time dateTime={action.requestExpiresAt}>
-                  {new Date(action.requestExpiresAt).toLocaleString(locale)}
-                </time>
-              </p>
-            )}
-            <IssueForm action={action} c={c} locale={locale} disabled={disabled} run={run} />
+            <p>
+              {c.committed}{' '}
+              <time dateTime={receipt.committedAt}>
+                {new Date(receipt.committedAt).toLocaleString(locale)}
+              </time>
+            </p>
           </div>
-        ))}
+        )}
+        {actions.length === 0 && <p>{c.reviewUnavailable}</p>}
+        {actions.map((action) => {
+          const item = current?.items.find((entry) => entry.itemRef === action.itemRef);
+          const issue = current?.issues.find((entry) => entry.issueRef === action.issueRef);
+          if (!item || !issue || action.evidenceRevision !== issue.evidenceRevision) return null;
+          return (
+            <article
+              key={action.issueRef + action.evidenceRevision + action.state}
+              className={action.context === 'N' ? styles.hardStop : styles.safetyAlert}
+              aria-labelledby={'rx-issue-' + action.issueRef}
+            >
+              <h3 id={'rx-issue-' + action.issueRef}>{c[issue.category]}</h3>
+              <dl className={styles.evidenceFields}>
+                <div>
+                  <dt>{c.affectedItem}</dt>
+                  <dd>
+                    <bdi>{item.productCoding.display ?? item.productCoding.code}</bdi>
+                  </dd>
+                </div>
+                <div>
+                  <dt>{c.conflictDetails}</dt>
+                  <dd>{c.syntheticFactsUnavailable}</dd>
+                </div>
+                <div>
+                  <dt>{c.consequenceDetails}</dt>
+                  <dd>{c.syntheticFactsUnavailable}</dd>
+                </div>
+                <div>
+                  <dt>{c.sourceVersion}</dt>
+                  <dd>
+                    <bdi dir="ltr">{issue.sourceVersion}</bdi>
+                  </dd>
+                </div>
+                <div>
+                  <dt>{c.evidence}</dt>
+                  <dd>
+                    <bdi dir="ltr">{action.evidenceRevision}</bdi>
+                  </dd>
+                </div>
+              </dl>
+              <p>
+                <strong>{c.workflowConsequence}</strong>{' '}
+                {action.context === 'N' ? c.normalConsequence : c.warningConsequence}
+              </p>
+              <p>{c.reviewState[action.state]}</p>
+              {action.requestExpiresAt && (
+                <p>
+                  {c.reviewExpires}{' '}
+                  <time dateTime={action.requestExpiresAt}>
+                    {new Date(action.requestExpiresAt).toLocaleString(locale)}
+                  </time>
+                </p>
+              )}
+              <IssueForm action={action} c={c} locale={locale} disabled={disabled} run={run} />
+            </article>
+          );
+        })}
       </section>
       {evidence && (
         <section className={styles.card} aria-labelledby="rx-sign">
           <h2 id="rx-sign">{c.signTitle}</h2>
           <form key={evidence} onSubmit={sign}>
+            <p>
+              {c.version} <bdi dir="ltr">{current?.version}</bdi>
+            </p>
             <fieldset className={styles.editor} disabled={disabled}>
               <legend>{c.signTitle}</legend>
               <label className={styles.choice}>

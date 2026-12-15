@@ -147,7 +147,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001235_f012_prescriber_safety_read.sql`,
-    '9dca74a5fc0940d351cf581974a999a24c1ecf8ad4476cf502b3995127777a4e',
+    'ddb7f534b3a602495e9af7819b4bf4d7d8dfdd0c12425a482a1a0c3ba1163446',
   ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);

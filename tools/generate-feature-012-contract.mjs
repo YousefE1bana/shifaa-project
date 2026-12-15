@@ -11,7 +11,7 @@ const source = `${feature}/contracts/openapi.yaml`;
 const prescriberSource = `${feature}/contracts/prescriber-safety-read-t042.yaml`;
 const fixtureSource = `${feature}/readiness/engineering-fixtures.schema.json`;
 const sourceDigest = 'c135c26a4e897a86d6d37ea756e46904a83c5fcc55387003ceeb71c97635fb9d';
-const prescriberDigest = 'bb5dc8b7cfddbda9654dc29ef124c7dc902edbbf52e06eb10d250bea2fd6e69b';
+const prescriberDigest = 'a15bd697e72443a8c972e9da735e39a5ee41f29722b7932fbc8ca4f857ddc415';
 const fixtureDigest = '3a4fb8a9ad99221592ff9f368785d662c6f8bdd0565feeaf28a8e042be4d7a65';
 const schemaPrefix = '#/components/schemas/';
 

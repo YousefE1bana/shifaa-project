@@ -1459,6 +1459,7 @@ export const Feature012PrescriptionCSchema = Type.Object(
 export const Feature012PrescriberSafetyActionSchema = Type.Object(
   {
     issueRef: Type.String({ format: 'uuid' }),
+    itemRef: Type.String({ format: 'uuid' }),
     evidenceRevision: Type.String({ pattern: '^[a-f0-9]{64}$' }),
     context: Type.Union([Type.Literal('W-M'), Type.Literal('W-NA'), Type.Literal('N')]),
     state: Type.Union([

@@ -4,9 +4,13 @@ PrescriberSafetyAction:
     historical decision evidence. A signing request independently establishes current reliance.
   type: object
   additionalProperties: false
-  required: [issueRef, evidenceRevision, context, state]
+  required: [issueRef, itemRef, evidenceRevision, context, state]
   properties:
     issueRef:
+      type: string
+      format: uuid
+    itemRef:
+      description: The implicated item in this exact saved prescription revision.
       type: string
       format: uuid
     evidenceRevision:

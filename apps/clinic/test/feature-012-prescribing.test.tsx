@@ -131,6 +131,7 @@ test('reauthentication can compare subjects without confusing a malformed token 
 test('only the care GET contract admits the minimized prescriber action', () => {
   const action = {
     issueRef: '00000000-0000-4000-8000-000000000009',
+    itemRef: '00000000-0000-4000-8000-000000000010',
     evidenceRevision: 'a'.repeat(64),
     context: 'N',
     state: 'approval_recorded',
@@ -154,16 +155,19 @@ test('signature controls require all current issue bindings and a live recorded 
   const evidenceRevision = 'a'.repeat(64);
   const action = {
     issueRef,
+    itemRef: '00000000-0000-4000-8000-000000000010',
     evidenceRevision,
     context: 'N',
     state: 'approval_recorded',
     requestExpiresAt: new Date(Date.now() + 60_000).toISOString(),
   } as const;
   const current = {
+    items: [{ itemRef: action.itemRef }],
     issues: [{ issueRef, evidenceRevision, status: 'open', category: 'contraindicated' }],
     prescriberActions: [action],
   } as Feature012PrescriptionCareRead;
   assert.equal(signingEvidence(current), evidenceRevision);
+  assert.equal(signingEvidence({ ...current, items: [] }), undefined);
   for (const denial of [
     { ...action, requestExpiresAt: '2020-01-01T00:00:00.000Z' },
     { ...action, evidenceRevision: 'b'.repeat(64) },

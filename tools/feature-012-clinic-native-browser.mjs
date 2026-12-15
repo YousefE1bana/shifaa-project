@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { prescribingCopy } from '../apps/clinic/src/app/prescriptions/prescribing-copy.ts';
 import { feature012Copy } from '../packages/i18n/src/feature-012.ts';
+import { exerciseClinicSafetyControls } from './feature-012-clinic-safety-browser.mjs';
 
 export const clinicNativeOrigin = 'http://127.0.0.1:18129';
 const nextOrigin = 'http://127.0.0.1:18130';
@@ -320,7 +321,8 @@ async function browserSteps(
       review.getByRole('button', { name: c.refreshReview }).click(),
     ]);
     assert.equal(careRead.status(), 200);
-    assert.equal(Object.hasOwn(await careRead.json(), 'prescriberActions'), false);
+    const care = await careRead.json();
+    assert.equal(Object.hasOwn(care, 'prescriberActions'), false);
     await expect(review.getByText(c.reviewUnavailable)).toBeVisible();
     await expect(page.getByRole('button', { name: c.sign, exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'العربية', exact: true }).click();
@@ -333,6 +335,12 @@ async function browserSteps(
     await page.getByRole('button', { name: 'English', exact: true }).click();
     await expect(page.locator('main[lang="en-EG"]')).toHaveAttribute('dir', 'ltr');
     cases.push(trial);
+
+    const renderedSafetyCases = [];
+    await exerciseClinicSafetyControls(page, care, clinicNativeOrigin, (name) => {
+      trial = name;
+      renderedSafetyCases.push(name);
+    });
 
     trial = 'aal1-denial';
     await rpc({ op: 'aal1' });
@@ -383,7 +391,7 @@ async function browserSteps(
     assert.equal(outageResponse.status(), 503);
     await denied();
     cases.push('native-auth-outage-denied');
-    return { cases, calls: await rpc({ op: 'observations' }) };
+    return { cases, renderedSafetyCases, calls: await rpc({ op: 'observations' }) };
   } catch {
     // Playwright errors may include the values supplied to form controls.
     evidence.trial = trial;
