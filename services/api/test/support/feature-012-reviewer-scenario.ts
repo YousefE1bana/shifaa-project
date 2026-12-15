@@ -495,6 +495,40 @@ async function runInstalledReviewerCurrentness() {
           );
         }
 
+        // Inspect the real non-owner SQL guard under native admission before
+        // injecting a write fault. Failure output keeps only routine and line.
+        try {
+          await api.begin(async (tx) => {
+            await retainSourceWriter(tx, subject);
+            await tx`SELECT set_config('shifaa.person_id', ${native.personId}, true),
+              set_config('shifaa.principal', ${native.subjectId}, true),
+              set_config('shifaa.session_id', ${native.sessionId}, true),
+              set_config('shifaa.actor_role', 'CLN', true),
+              set_config('shifaa.aal', '2', true),
+              set_config('shifaa.purposes', 'care', true),
+              set_config('shifaa.facility_id', ${facilityId}, true),
+              set_config('shifaa.case_id', ${root}, true),
+              set_config('shifaa.action', 'signPrescription', true)`;
+            assert.ok(native.totpAt);
+            await tx`SELECT clinical.f012_inspect_signing_v1(
+              ${deploymentId}::uuid, ${admissionEpoch}::uuid, ${instanceId!}::uuid,
+              ${native.subjectId}::uuid, ${native.sessionId}::uuid, ${prescriber}::uuid,
+              ${native.expiresAt}::bigint, ${native.totpAt}::bigint, ${facilityId}::uuid, ${root}::uuid,
+              ${prescription.version}::integer, ${evidenceRevision}::text, 'effect')`;
+          });
+        } catch (error) {
+          if (error instanceof postgres.PostgresError) {
+            const at = error.where?.match(
+              /PL\/pgSQL function ([a-z_][a-z_0-9.]+)\([^\n]+ line (\d+)/,
+            );
+            throw new assert.AssertionError({
+              message:
+                'Signing SQL preflight ' + error.code + (at ? ' at ' + at[1] + ':' + at[2] : ''),
+            });
+          }
+          throw error;
+        }
+
         await owner`CREATE FUNCTION f012_s4_fixture.fail_projection_control() RETURNS trigger
           LANGUAGE plpgsql SET search_path = '' AS $fn$
           BEGIN RAISE EXCEPTION 'Synthetic projection root fault'; END;
