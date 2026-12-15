@@ -139,7 +139,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001233_f012_cancel_effects.sql`,
-    '90c3965cd2f3e3eedf4f5b68ce4a60db39e7b6def254aa625d2974be56c56d2e',
+    '4beb000ab8bf0e601dc32ada30595ec51ca281592b3e45ce6d40f7e9dc57a7dd',
   ],
   [
     `${directory}/20261112001234_f012_prescription_care_read.sql`,

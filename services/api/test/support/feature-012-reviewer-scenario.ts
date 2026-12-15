@@ -944,6 +944,38 @@ async function runInstalledReviewerCurrentness() {
       assert.ok([403, 404].includes(foreignRead.statusCode));
       assert.equal(Object.hasOwn(foreignRead.json(), 'prescription'), false);
 
+      assert.ok(alternateAuth);
+      const [patientBinding] = await owner<{ user_id: string }[]>`
+        SELECT person.user_id FROM identity.patients patient JOIN identity.people person ON person.id = patient.person_id
+        WHERE patient.id = ${managedPatientId}::uuid AND person.id = ${patientId}::uuid
+      `;
+      assert.ok(patientBinding);
+      const displaced = randomUUID();
+      await fixtureWriter(async (tx) => {
+        const alternate = await tx`UPDATE identity.people SET user_id = ${displaced}::uuid
+          WHERE user_id = ${alternateAuth.subject}::uuid AND id <> ${patientId}::uuid RETURNING id`;
+        assert.equal(alternate.length, 1);
+        const patient = await tx`UPDATE identity.people SET user_id = ${alternateAuth.subject}::uuid
+          WHERE id = ${patientId}::uuid RETURNING id`;
+        assert.equal(patient.length, 1);
+      });
+      try {
+        const patientRead = await route(
+          'GET',
+          `/v1/prescriptions/${originalId}`,
+          alternateAuth.token,
+        );
+        assert.ok([403, 404].includes(patientRead.statusCode));
+        assert.equal(Object.hasOwn(patientRead.json(), 'prescriptionRef'), false);
+      } finally {
+        await fixtureWriter(async (tx) => {
+          await tx`UPDATE identity.people SET user_id = ${patientBinding.user_id}::uuid
+            WHERE id = ${patientId}::uuid AND user_id = ${alternateAuth.subject}::uuid`;
+          await tx`UPDATE identity.people SET user_id = ${alternateAuth.subject}::uuid
+            WHERE user_id = ${displaced}::uuid`;
+        });
+      }
+
       const freshDraft = await createReviewDraft(false);
       const cancelId = freshDraft.prescription.prescriptionRef as string;
       const cancelKey = randomUUID();
@@ -1133,6 +1165,7 @@ async function runInstalledReviewerCurrentness() {
         'cancellation-receipt-fault-rolls-back-and-the-original-key-can-retry',
         'cancellation-receipt-disclosure-denied-after-native-authority-loss',
         'lineage-in-both-directions-requires-independent-care-on-the-related-root',
+        'native-patient-without-release-cannot-read-signed-prescription',
       ];
     }
 

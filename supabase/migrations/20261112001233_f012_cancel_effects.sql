@@ -115,8 +115,10 @@ CREATE POLICY f012_cancel_exact_signature_time ON clinical.f012_prescription_sig
     AND signer_person_id = platform.context_person_id()
   );
 
-GRANT SELECT (id, prescription_id, patient_id, facility_id, pathway, state, version),
-  UPDATE (state, version, updated_at) ON clinical.override_requests TO shifaa_f012_cancel_executor;
+-- The existing T032 invoker trigger reads the request row type. Its SELECT
+-- stays confined to this private role and the exact prescription under RLS.
+GRANT SELECT, UPDATE (state, version, updated_at)
+  ON clinical.override_requests TO shifaa_f012_cancel_executor;
 CREATE POLICY f012_cancel_exact_review_cases ON clinical.override_requests
   FOR SELECT TO shifaa_f012_cancel_executor USING (
     clinical.f012_cancel_context_v1() AND prescription_id = platform.context_case_id()
@@ -135,6 +137,20 @@ CREATE POLICY f012_cancel_exact_review_update ON clinical.override_requests
     AND facility_id::text = pg_catalog.current_setting('shifaa.facility_id', true)
     AND pathway = 'normal' AND state = 'cancelled'
     AND pg_catalog.current_setting('shifaa.f012_cancel_effect', true) = 'true'
+  );
+
+GRANT SELECT (request_id, lane, decision_state) ON clinical.override_review_lanes
+  TO shifaa_f012_cancel_executor;
+CREATE POLICY f012_cancel_review_structure ON clinical.override_review_lanes
+  FOR SELECT TO shifaa_f012_cancel_executor USING (
+    clinical.f012_cancel_context_v1()
+    AND pg_catalog.current_setting('shifaa.f012_cancel_effect', true) = 'true'
+    AND EXISTS (
+      SELECT FROM clinical.override_requests request
+      WHERE request.id = clinical.override_review_lanes.request_id
+        AND request.prescription_id = platform.context_case_id()
+        AND request.pathway = 'normal' AND request.state = 'cancelled'
+    )
   );
 
 GRANT INSERT (id, aggregate_type, aggregate_id, aggregate_version, event_type, payload)
@@ -536,6 +552,11 @@ BEGIN
     VALUES (pg_catalog.gen_random_uuid(), 'clinical.override_requests', review_case.id, review_case.version,
       'clinical.prescription_review.changed.v1', '{}'::jsonb);
   END LOOP;
+
+  -- The T032 invoker sees the terminal request and its existing lane only
+  -- inside this effect. The cancellation receipt obligation stays deferred.
+  SET CONSTRAINTS clinical.f012_review_commit IMMEDIATE;
+  SET CONSTRAINTS clinical.f012_review_commit DEFERRED;
 
   INSERT INTO platform.outbox_events(id, aggregate_type, aggregate_id, aggregate_version, event_type, payload)
   VALUES (outbox_id, 'clinical.prescription', p_root, next_version, 'clinical.prescription.changed.v1', '{}'::jsonb);
