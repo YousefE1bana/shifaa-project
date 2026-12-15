@@ -48,6 +48,17 @@ another per-PR Product Owner approval or manual GitHub action. Routine work
 includes documentation, Tasks baselines, ordinary tests, tooling maintenance,
 bug fixes, refactoring and feature implementation within already approved scope.
 
+**Verification-first delivery.** For routine implementation, base integration
+on source comparison, applicable automated checks and acceptance evidence,
+and all mandatory current-head checks. Proceed through protected integration
+when this evidence is sufficient and applicable review requirements are met.
+External ChatGPT review, an additional manual review, and a reviewer subagent
+are optional by default. Arrange additional review when controlling project
+requirements call for it or verification identifies a material unresolved
+risk. Record the reason, scope, and disposition. Required code review,
+independence, security and specialist assurance, repository protections, and
+reserved Product Owner decisions retain their existing scope.
+
 Classify the actual semantic impact in the PR, not its filename. Explicit
 Product Owner authorization is required before merging a **Major Event**:
 
