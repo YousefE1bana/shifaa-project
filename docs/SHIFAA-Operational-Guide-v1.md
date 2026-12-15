@@ -8,6 +8,52 @@ Use [AGENTS](../AGENTS.md), the [authority map](governance/SHIFAA-Current-Author
 
 Keep existing worktrees, private originals and archives in place. An isolated checkout does not isolate Docker daemons, ports or database volumes. A missing local feature pointer or ignored tool runtime is not authority to create/reinitialize a feature.
 
+## Automatic session resume
+
+Use the [root instructions](../AGENTS.md#automatic-session-resume) from the
+synchronized primary checkout or a worktree that contains them. Discover state
+before editing or invoking a SpecKit stage.
+
+1. Verify the canonical repository and actual remote `main` with
+   `git ls-remote origin refs/heads/main`. Check local root, HEAD, upstream
+   and status. Use `git worktree list --porcelain` and `git branch --list` to
+   inventory checkouts and branches. Inspect tracked, staged, unstaged and
+   untracked state in accessible worktrees. Report missing or inaccessible
+   candidates as unknown. Preserve all local work.
+2. Obtain live open Issues and PRs through the configured GitHub integration.
+   Match the relevant task Issue, PR, base, exact head and branch to local
+   work. Read current checks, metadata, review requirements and unresolved
+   threads. Confirm any claimed squash against remote main and the integrated
+   tree. Read the last reconciliation and acceptance records to identify
+   completed integration with local or ledger work still pending.
+3. Resolve the approved feature from the authority map, approved artifacts and
+   canonical Issue handoff. Read `.specify/feature.json` in candidate worktrees
+   as a locator and check it against branch, HEAD and the feature. Resolve a
+   mismatch through the approved issue-scoped SpecKit procedure. Use
+   `node tools/project-intelligence.mjs` to read the verified remote-main
+   ledger, dependencies and evidence locators. The tool requires the remote
+   main object locally and needs a revision-bound `--github` input for GitHub
+   observations. Query GitHub directly when no current snapshot is available.
+4. Read the selected task's latest evidence at its actual source revision.
+   Verify reported results, skips, blockers and remaining acceptance against
+   the current candidate. Use closure reasons, attributable decisions,
+   ancestry and exact diff contents to distinguish active work from completed,
+   rejected, abandoned or historical candidates. An uncommitted diff or a
+   dependency-ready row alone establishes neither authorization nor ownership.
+   Apply the resume priority in [AGENTS](../AGENTS.md#automatic-session-resume).
+
+Maintain one local recovery aid named `shifaa-session-resume.json` in the
+directory returned by `git rev-parse --path-format=absolute --git-common-dir`.
+Every worktree of the same repository shares this location. Record the feature
+and task, Issue and PR references, worktree and branch, exact HEAD, unfinished
+work, verification status and evidence references, blockers and the next
+executable action. Refresh it at meaningful transitions, before intentional
+pauses and after integration. Keep it outside version control and omit secrets,
+credentials and private evidence contents. Revalidate the record against live
+state before acting. If it is missing or stale, recover from the repository and
+GitHub. It supplies no authorization or acceptance, and any command recorded
+there must be checked against the verified state and approved workflow.
+
 ## Setup, development and contracts
 
 [Package scripts](../package.json) and tracked version files define runtime commands. The [SpecKit integration](../.specify/integration.json) declares the operational version and the [workflow registry](../.specify/workflows/workflow-registry.json) pins the custom workflow. Resolve lifecycle and integration authority through the [current authority map](governance/SHIFAA-Current-Authority-Map-v1.md). The [maintained onboarding draft](TEAM-ONBOARDING-DRAFT.md) has procedures and dated machine observations. Check installed tooling as required for the task.
