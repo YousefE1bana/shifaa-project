@@ -6467,6 +6467,7 @@ async function runPrescribingRoutes(
 }
 
 function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, routeCases = false) {
+  const signingCases = ['--signing-service', '--signing-normal-service'].includes(process.argv[2]);
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
   const installed = observedSql(db, bytes);
@@ -6530,7 +6531,12 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
   for (const context of contexts) {
     const output = exec(
       probe,
-      [...command.slice(0, -1), context, ...(routeCases ? ['--review-route-cases'] : [])],
+      [
+        ...command.slice(0, -1),
+        context,
+        ...(routeCases ? ['--review-route-cases'] : []),
+        ...(signingCases ? ['--signing-service'] : []),
+      ],
       routeCases ? { timeoutMs: 660_000 } : undefined,
     )
       .toString()
@@ -6566,6 +6572,12 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
     undefined,
     'Installed T034 reviewer probe failed',
   );
+  if (signingCases) {
+    result.signingCases = result.reviewerCurrentness.signingCases;
+    assert.equal(result.signingCases?.length, 5, 'Every installed T039 observation');
+    assert.equal(new Set(result.signingCases).size, result.signingCases.length);
+    return;
+  }
   assert.equal(
     result.reviewerCurrentness.cases.length,
     mechanismContext === 'N' ? 55 : 10,
@@ -6621,7 +6633,10 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
   const signing = additivePaths.find((path) => path.endsWith('_f012_signing.sql'));
   assert.ok(signing, 'T038 migration is outside the candidate inventory');
-  const predecessorPaths = additivePaths.filter((path) => path !== signing);
+  const signingEffects = additivePaths.find((path) => path.endsWith('_f012_signing_effects.sql'));
+  assert.ok(signingEffects, 'T039 migration is outside the candidate inventory');
+  const signingPaths = [signing, signingEffects];
+  const predecessorPaths = additivePaths.filter((path) => !signingPaths.includes(path));
   const reviewSuccessors = additivePaths.filter((path) =>
     /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection|route_scope)\.sql$/.test(
       path,
@@ -6641,7 +6656,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
           reviewMigration,
           reviewerAuthority,
           ...reviewSuccessors,
-          signing,
+          ...signingPaths,
         ]
       : upgrade
         ? [
@@ -6704,7 +6719,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   } else {
     // Upgrade installs signing on top of the committed T023 fixture. A
     // fresh run installs every migration before provisioning any fixture.
-    if (upgrade) applyMigration(signing);
+    if (upgrade) for (const path of signingPaths) applyMigration(path);
     runSigningSchema(db);
   }
 }
@@ -6941,6 +6956,8 @@ async function admit() {
     ['--reviewer-currentness', 'N'],
     ['--review-warning-monitoring', 'W-M'],
     ['--review-warning-no-monitoring', 'W-NA'],
+    ['--signing-service', 'W-NA'],
+    ['--signing-normal-service', 'N'],
   ]).get(onlyArgument);
   const reviewerRouteCases = onlyArgument === '--review-route-cases';
   const clinicNative = onlyArgument === '--clinic-native-auth';
@@ -7317,6 +7334,8 @@ async function admit() {
         : 'PASS_T035_INSTALLED_WARNING_EFFECTS';
   }
   if (reviewerRouteCases) receipt.status = 'PASS_T036_INSTALLED_REVIEW_ROUTE_CASES';
+  if (['--signing-service', '--signing-normal-service'].includes(onlyArgument))
+    receipt.status = 'PASS_T039_INSTALLED_SIGNING_SERVICE';
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {

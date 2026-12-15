@@ -28,7 +28,7 @@ type ProtectedDocument = {
   authTag: string;
 };
 
-type LockedDraft = {
+export type LockedDraft = {
   id: string;
   revisionId: string;
   version: number;
@@ -74,7 +74,10 @@ function protect(
   }
 }
 
-function openDraft(protection: Feature012PayloadProtection, draft: LockedDraft): SavedPrescription {
+export function openDraft(
+  protection: Feature012PayloadProtection,
+  draft: LockedDraft,
+): SavedPrescription {
   let bytes: Uint8Array | undefined;
   try {
     bytes = protection.open(contentBinding(draft.revisionId, draft.version), {

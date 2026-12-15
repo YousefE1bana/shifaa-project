@@ -22,6 +22,7 @@ import {
 } from '../../src/adapters/postgres/feature-012-review-effects.js';
 import { createPostgresReviewService } from '../../src/adapters/postgres/feature-012-review-store.js';
 import { createPostgresFeature012Coordinator } from '../../src/adapters/postgres/feature-012-receipts.js';
+import { createPostgresSigningService } from '../../src/adapters/postgres/feature-012-signing.js';
 import { PostgresIdempotencyStore } from '../../src/adapters/postgres/idempotency-store.js';
 import { PostgresIdentityContinuityService } from '../../src/adapters/postgres/identity-continuity-service.js';
 import { PostgresIdentityRepository } from '../../src/adapters/postgres/identity-repository.js';
@@ -118,6 +119,7 @@ async function runInstalledReviewerCurrentness() {
   assert.equal(process.cwd(), '/tmp/f012-core-api');
   const [system, instanceId, mechanismContext = 'N', routeFlag] = process.argv.slice(2);
   const routeCases = routeFlag === '--review-route-cases';
+  const signingCases = routeFlag === '--signing-service';
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
@@ -391,6 +393,151 @@ async function runInstalledReviewerCurrentness() {
             ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
         }
       });
+    }
+
+    async function runT039SigningService() {
+      const root = prescription.prescriptionRef as string;
+      const native = await verifyNativeAuthorityContext(
+        auth,
+        prescriberAuth!.token,
+        {
+          deploymentId,
+          admissionEpoch,
+          instanceId: instanceId!,
+          personId: prescriber,
+          facilityId,
+          caseId: root,
+          action: 'signPrescription',
+          purpose: 'care',
+        },
+        'workforce_sensitive',
+      );
+      const repository = new PostgresIdentityRepository(url);
+      const signing = createPostgresSigningService({
+        repository,
+        continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+        idempotency: new PostgresIdempotencyStore(repository, randomBytes(32)),
+        protection: createLocalFeature012PayloadProtection('synthetic-us1-v1', payloadKey),
+      });
+      const request = {
+        context: native,
+        resourceId: root,
+        encounterId: encounter,
+        patientId,
+        managedPatientId,
+        key: randomUUID(),
+        requestId: randomUUID(),
+        language: 'en-EG' as const,
+      };
+      const body = {
+        evidenceRevision,
+        signatureConfirmation: true,
+        simulationConfirmation: true,
+      } as const;
+      const ifMatch = JSON.stringify(String(prescription.version));
+      const observed: string[] = [];
+      const read = async () => {
+        const [state] = await owner`
+          SELECT root.status, root.version, root.signed_revision_id,
+            (SELECT count(*)::integer FROM clinical.f012_prescription_signatures
+              WHERE prescription_id = root.id) AS signatures,
+            (SELECT count(*)::integer FROM clinical.medication_statements statement
+              WHERE statement.prescription_id = root.id AND statement.source_id = 'F012-sign'
+              AND statement.medication_status = 'prescribed') AS prescribed,
+            (SELECT count(*)::integer FROM clinical.projection_controls control
+              WHERE control.prescription_id = root.id AND control.version = 1) AS controls,
+            (SELECT count(*)::integer FROM audit.events WHERE resource_id = root.id
+              AND action_code = 'prescription.signed') AS audit,
+            (SELECT count(*)::integer FROM clinical.f012_signing_commits committed
+              JOIN platform.outbox_events outbox ON outbox.id = committed.outbox_id
+              JOIN platform.idempotency_records receipt ON receipt.id = committed.receipt_id
+              WHERE committed.prescription_id = root.id AND outbox.aggregate_id = root.id
+                AND outbox.payload = '{}'::jsonb AND receipt.resource_id = root.id
+                AND receipt.state = 'completed' AND receipt.response_body->>'contractId' = 'F012_PAYLOAD_AES_256_GCM_V1')
+              AS completed_bundle,
+            (SELECT generation::text FROM clinical.safety_source_generations
+              WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
+              AND producer_key = 'f012_prescribed_statements' AND scope_key = ${patientId}) AS generation
+          FROM clinical.prescriptions root WHERE root.id = ${root}::uuid
+        `;
+        assert.ok(state);
+        return state;
+      };
+      try {
+        const before = await read();
+        await assert.rejects(signing.signPrescription(request, body, '"2147483646"'), {
+          code: 'version-conflict',
+        });
+        assert.deepEqual(await read(), before);
+        observed.push('stale-aggregate-cas-leaves-signing-bundle-unwritten');
+
+        await fixtureWriter(
+          (tx) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = '-infinity'
+          WHERE producer = 'f012_prescribed_statements'`,
+        );
+        try {
+          await assert.rejects(signing.signPrescription(request, body, ifMatch), { status: 409 });
+          assert.deepEqual(await read(), before);
+          observed.push('current-source-cutoff-denies-sign');
+        } finally {
+          await fixtureWriter(
+            (tx) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = 'infinity'
+            WHERE producer = 'f012_prescribed_statements'`,
+          );
+        }
+
+        await owner`CREATE FUNCTION f012_s4_fixture.fail_projection_control() RETURNS trigger
+          LANGUAGE plpgsql SET search_path = '' AS $fn$
+          BEGIN RAISE EXCEPTION 'Synthetic projection root fault'; END;
+          $fn$`;
+        await owner`CREATE TRIGGER f012_fixture_fail_projection_control
+          BEFORE INSERT ON clinical.projection_controls FOR EACH ROW
+          EXECUTE FUNCTION f012_s4_fixture.fail_projection_control()`;
+        try {
+          await assert.rejects(
+            signing.signPrescription(request, body, ifMatch),
+            /Synthetic projection root fault/,
+          );
+          assert.deepEqual(await read(), before);
+          observed.push('projection-root-fault-rolls-back-signature-and-derived-effects');
+        } finally {
+          await owner`DROP TRIGGER f012_fixture_fail_projection_control ON clinical.projection_controls`;
+        }
+
+        const signed = await signing.signPrescription(request, body, ifMatch);
+        assert.equal(signed.status, 200);
+        assert.equal(signed.targetVersion, prescription.version + 1);
+        const saved = await read();
+        assert.deepEqual(saved, {
+          status: 'signed',
+          version: prescription.version + 1,
+          signed_revision_id: routeCapture.revision,
+          signatures: 1,
+          prescribed: revision.items.length,
+          controls: 1,
+          audit: 1,
+          completed_bundle: 1,
+          generation: String(BigInt(before['generation'] as string) + 1n),
+        });
+        observed.push('guarded-sign-commits-exact-atomic-no-release-bundle');
+
+        const replay = await signing.signPrescription(
+          { ...request, requestId: randomUUID() },
+          body,
+          ifMatch,
+        );
+        assert.equal(replay.requestId, signed.requestId);
+        assert.deepEqual(replay.body, signed.body);
+        await assert.rejects(
+          signing.signPrescription(request, { ...body, evidenceRevision: 'f'.repeat(64) }, ifMatch),
+          { code: 'idempotency-key-reused' },
+        );
+        assert.deepEqual(await read(), saved);
+        observed.push('original-key-replays-protected-receipt-and-changed-body-conflicts');
+        return observed;
+      } finally {
+        await repository.close();
+      }
     }
 
     const routeActors = {
@@ -1457,6 +1604,7 @@ async function runInstalledReviewerCurrentness() {
       } finally {
         await repository.close();
       }
+      if (signingCases) return { signingCases: await runT039SigningService() };
       return cases;
     }
     cases.push('approved-n-native-prescriber-capture-persisted-and-digests-reconciled');
@@ -2474,6 +2622,7 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.equal(decisionStored?.intact, true);
     cases.push('normal-approve-commits-synthetic-signature-and-immutable-claim-binding');
+    if (signingCases) return { signingCases: await runT039SigningService() };
     const terminal = {
       ...expected,
       requestVersion: decisionVersion,
