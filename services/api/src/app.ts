@@ -31,6 +31,7 @@ import {
 } from './modules/feature-012/prescribing-runtime.js';
 import { postgresReviewRoutes } from './modules/feature-012/review-runtime.js';
 import {
+  registerFeature012LifecycleRoutes,
   registerFeature012PrescribingRoutes,
   registerFeature012ReviewRoutes,
 } from './routes/feature-012.js';
@@ -362,18 +363,17 @@ export async function buildApp(
     if (!continuityRuntime || !(repository instanceof PostgresIdentityRepository)) {
       throw new Error('F012 prescribing requires native identity continuity and PostgreSQL');
     }
-    await registerFeature012PrescribingRoutes(
-      app,
-      postgresPrescribingRoutes({
-        config,
-        auth: continuityRuntime.auth,
-        repository,
-        continuity: continuityRuntime.repository,
-        ...(options.feature012FixtureEvidence && {
-          fixtureEvidence: options.feature012FixtureEvidence,
-        }),
+    const prescribing = postgresPrescribingRoutes({
+      config,
+      auth: continuityRuntime.auth,
+      repository,
+      continuity: continuityRuntime.repository,
+      ...(options.feature012FixtureEvidence && {
+        fixtureEvidence: options.feature012FixtureEvidence,
       }),
-    );
+    });
+    await registerFeature012PrescribingRoutes(app, prescribing);
+    await registerFeature012LifecycleRoutes(app, prescribing.lifecycle);
     await registerFeature012ReviewRoutes(
       app,
       postgresReviewRoutes({

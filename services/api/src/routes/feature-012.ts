@@ -2,19 +2,28 @@ import {
   checkFeature012WireSchema,
   Feature012AcknowledgeRequestSchema,
   Feature012AssignmentRequestSchema,
+  Feature012CancelRequestSchema,
   Feature012DecisionRequestSchema,
   Feature012OverrideRequestSchema,
+  Feature012PrescriptionCSchema,
   Feature012ReviewQuerySchema,
   Feature012SafetyCheckRequestSchema,
+  Feature012SignRequestSchema,
   Feature012UpdatePrescriptionDraftSchema,
   Feature012CreatePrescriptionSchema,
   feature012Operations,
+  type Feature012CancelRequest,
+  type Feature012PrescriptionC,
   type Feature012Problem,
+  type Feature012SignRequest,
 } from '@shifaa/contracts/feature-012';
 import type { TSchema, Static } from '@sinclair/typebox';
 import type { FastifyInstance } from 'fastify';
 
-import { Feature012CommitUncertain } from '../modules/feature-012/coordinator.js';
+import {
+  Feature012CommitUncertain,
+  type Feature012Receipt,
+} from '../modules/feature-012/coordinator.js';
 import type {
   createPrescriptionService,
   PrescribingRequest,
@@ -234,6 +243,148 @@ export async function registerFeature012PrescribingRoutes(
                     ifMatch!,
                   );
 
+          return reply
+            .status(receipt.status)
+            .headers({
+              'cache-control': 'private, no-store',
+              'content-language': receipt.language,
+              'x-request-id': receipt.requestId,
+              ...(receipt.etag && { etag: receipt.etag }),
+            })
+            .type('application/json')
+            .send(Buffer.from(receipt.body));
+        },
+      });
+    }
+  });
+}
+
+export const registeredFeature012LifecycleOperationIds = [
+  'getPrescription',
+  'signPrescription',
+  'cancelPrescription',
+] as const;
+
+export type Feature012LifecycleAction = (typeof registeredFeature012LifecycleOperationIds)[number];
+
+export interface Feature012LifecycleRoutes {
+  resolveScope(
+    token: string,
+    action: Exclude<Feature012LifecycleAction, 'getPrescription'>,
+    resourceId: string,
+  ): Promise<PrescribingScope>;
+  resolveReadContext(token: string, resourceId: string): Promise<ServerVerifiedNativeContext>;
+  getPrescription(context: ServerVerifiedNativeContext): Promise<Feature012PrescriptionC>;
+  signPrescription(
+    request: PrescribingRequest,
+    body: Feature012SignRequest,
+    ifMatch: string,
+  ): Promise<Feature012Receipt>;
+  cancelPrescription(
+    request: PrescribingRequest,
+    body: Feature012CancelRequest,
+    ifMatch: string,
+  ): Promise<Feature012Receipt>;
+}
+
+export async function registerFeature012LifecycleRoutes(
+  app: FastifyInstance,
+  runtime: Feature012LifecycleRoutes,
+): Promise<void> {
+  await app.register(async (scope) => {
+    registerProblemHandler(scope, {
+      ...problemText,
+      'state-transition-invalid': [
+        'This action is unavailable for the current prescription.',
+        'هذا الإجراء غير متاح للوصفة الحالية.',
+      ],
+      'version-conflict': ['Refresh the current prescription.', 'حدّث الوصفة الحالية.'],
+    });
+
+    for (const action of registeredFeature012LifecycleOperationIds) {
+      const operation = feature012Operations.find(({ operationId }) => operationId === action);
+      const parameter = operation?.pathParameters[0]?.name;
+      if (!operation || !parameter) throw new Error('Missing approved prescription operation');
+      scope.route<{ Params: Record<string, string>; Querystring: Record<string, unknown> }>({
+        method: operation.method,
+        exposeHeadRoute: false,
+        url: '/v1' + operation.path.replace(`{${parameter}}`, `:${parameter}`),
+        async handler(request, reply) {
+          const authorization = request.headers.authorization;
+          const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
+          if (!token)
+            throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
+          if (request.headers['x-purpose'] !== 'care')
+            throw new ApiPolicyError(
+              'purpose-required',
+              403,
+              'A current care purpose is required.',
+            );
+
+          const resourceId = request.params[parameter];
+          const language = request.headers['accept-language'] ?? 'ar-EG';
+          const suppliedRequestId = request.headers['x-request-id'];
+          const key = request.headers['idempotency-key'];
+          const ifMatch = request.headers['if-match'];
+          if (
+            !resourceId ||
+            !uuid.test(resourceId) ||
+            (language !== 'en-EG' && language !== 'ar-EG') ||
+            (suppliedRequestId !== undefined &&
+              (typeof suppliedRequestId !== 'string' || !uuid.test(suppliedRequestId))) ||
+            Object.keys(request.query ?? {}).length !== 0
+          )
+            throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
+
+          if (action === 'getPrescription') {
+            if (key !== undefined || ifMatch !== undefined || request.body !== undefined)
+              throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
+            const context = await runtime.resolveReadContext(token, resourceId);
+            const prescription = await runtime.getPrescription(context);
+            if (!checkFeature012WireSchema(Feature012PrescriptionCSchema, prescription)) {
+              throw new ApiPolicyError('vendor-unavailable', 503, 'Prescription unavailable.');
+            }
+            return reply
+              .status(operation.successStatus)
+              .headers({
+                'cache-control': 'private, no-store',
+                'content-language': language,
+                'x-request-id': request.id,
+                etag: `"${prescription.version}"`,
+              })
+              .type('application/json')
+              .send(prescription);
+          }
+
+          if (
+            typeof key !== 'string' ||
+            key.length < 16 ||
+            key.length > 128 ||
+            typeof ifMatch !== 'string' ||
+            !/^"[1-9][0-9]*"$/.test(ifMatch) ||
+            Number(ifMatch.slice(1, -1)) > 2_147_483_647
+          )
+            throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
+          const current = await runtime.resolveScope(token, action, resourceId);
+          const input: PrescribingRequest = {
+            ...current,
+            key,
+            language,
+            requestId: request.id,
+            resourceId,
+          };
+          const receipt =
+            action === 'signPrescription'
+              ? await runtime.signPrescription(
+                  input,
+                  requireBody(Feature012SignRequestSchema, request.body),
+                  ifMatch,
+                )
+              : await runtime.cancelPrescription(
+                  input,
+                  requireBody(Feature012CancelRequestSchema, request.body),
+                  ifMatch,
+                );
           return reply
             .status(receipt.status)
             .headers({

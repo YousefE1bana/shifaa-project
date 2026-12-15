@@ -6648,8 +6648,12 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   assert.ok(signing, 'T038 migration is outside the candidate inventory');
   const signingEffects = additivePaths.find((path) => path.endsWith('_f012_signing_effects.sql'));
   assert.ok(signingEffects, 'T039 migration is outside the candidate inventory');
-  const signingPaths = [signing, signingEffects];
-  const predecessorPaths = additivePaths.filter((path) => !signingPaths.includes(path));
+  const lifecyclePaths = additivePaths.filter((path) =>
+    /_f012_(?:cancel_effects|prescription_care_read)\.sql$/.test(path),
+  );
+  assert.equal(lifecyclePaths.length, 2, 'Both T040 migrations must be in the candidate inventory');
+  const signingAndLifecyclePaths = [signing, signingEffects, ...lifecyclePaths];
+  const predecessorPaths = additivePaths.filter((path) => !signingAndLifecyclePaths.includes(path));
   const reviewSuccessors = additivePaths.filter((path) =>
     /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection|route_scope)\.sql$/.test(
       path,
@@ -6669,7 +6673,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
           reviewMigration,
           reviewerAuthority,
           ...reviewSuccessors,
-          ...signingPaths,
+          ...signingAndLifecyclePaths,
         ]
       : upgrade
         ? [
@@ -6732,7 +6736,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   } else {
     // Upgrade installs signing on top of the committed T023 fixture. A
     // fresh run installs every migration before provisioning any fixture.
-    if (upgrade) for (const path of signingPaths) applyMigration(path);
+    if (upgrade) for (const path of signingAndLifecyclePaths) applyMigration(path);
     runSigningSchema(db);
   }
 }
