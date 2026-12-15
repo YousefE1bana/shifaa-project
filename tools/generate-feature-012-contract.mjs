@@ -8,8 +8,10 @@ import { parse } from 'yaml';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const feature = 'specs/012-prescription-safety-governed-overrides';
 const source = `${feature}/contracts/openapi.yaml`;
+const prescriberSource = `${feature}/contracts/prescriber-safety-read-t042.yaml`;
 const fixtureSource = `${feature}/readiness/engineering-fixtures.schema.json`;
 const sourceDigest = 'c135c26a4e897a86d6d37ea756e46904a83c5fcc55387003ceeb71c97635fb9d';
+const prescriberDigest = 'a15bd697e72443a8c972e9da735e39a5ee41f29722b7932fbc8ca4f857ddc415';
 const fixtureDigest = '3a4fb8a9ad99221592ff9f368785d662c6f8bdd0565feeaf28a8e042be4d7a65';
 const schemaPrefix = '#/components/schemas/';
 
@@ -33,6 +35,23 @@ export function readFeature012Contract() {
   const document = parse(readApproved(source, sourceDigest));
   if (document.openapi !== '3.1.1') throw new Error('F012 requires OpenAPI 3.1.1');
   const { schemas, parameters, headers, responses } = document.components;
+  const { PrescriberSafetyAction } = parse(readApproved(prescriberSource, prescriberDigest));
+  schemas.PrescriberSafetyAction = PrescriberSafetyAction;
+  schemas.PrescriptionCareRead = {
+    ...schemas.PrescriptionC,
+    properties: {
+      ...schemas.PrescriptionC.properties,
+      prescriberActions: {
+        type: 'array',
+        items: { $ref: `${schemaPrefix}PrescriberSafetyAction` },
+      },
+    },
+  };
+  schemas.PrescriptionRead.oneOf = schemas.PrescriptionRead.oneOf.map((schema) =>
+    schema.$ref === `${schemaPrefix}PrescriptionC`
+      ? { $ref: `${schemaPrefix}PrescriptionCareRead` }
+      : schema,
+  );
   const resolve = (value, collection) =>
     value.$ref ? document.components[collection][componentName(value, collection)] : value;
   const operations = Object.entries(document.paths).flatMap(([apiPath, item]) =>

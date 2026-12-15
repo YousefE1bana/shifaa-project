@@ -1,4 +1,7 @@
-import type { Feature012PrescriptionC } from '@shifaa/contracts/feature-012';
+import type {
+  Feature012PrescriberSafetyAction,
+  Feature012PrescriptionCareRead,
+} from '@shifaa/contracts/feature-012';
 import type { TransactionSql } from 'postgres';
 
 import {
@@ -34,7 +37,7 @@ export async function readCarePrescription(
   tx: TransactionSql,
   context: ServerVerifiedNativeContext,
   protection: Feature012PayloadProtection,
-): Promise<Feature012PrescriptionC> {
+): Promise<Feature012PrescriptionCareRead> {
   assertNativeAuthorityProfile(context, 'workforce_sensitive');
   const { caseId, facilityId } = context;
   if (context.action !== 'getPrescription' || context.purpose !== 'care' || !caseId || !facilityId)
@@ -67,7 +70,7 @@ export async function readCarePrescription(
     throw new ApiPolicyError('vendor-unavailable', 503, 'Prescription unavailable.');
   }
 
-  const issues = await tx<Feature012PrescriptionC['issues']>`
+  const issues = await tx<Feature012PrescriptionCareRead['issues']>`
     SELECT issue.id AS "issueRef", issue.category, issue.issue_status AS status,
       issue.source_version AS "sourceVersion", encode(issue.evidence_digest, 'hex') AS "evidenceRevision",
       latest.check_outcome AS "checkCompleteness"
@@ -90,11 +93,37 @@ export async function readCarePrescription(
   `;
   if (!links) deny();
 
+  const actionRows = await tx<
+    (Omit<Feature012PrescriberSafetyAction, 'requestExpiresAt' | 'replacementRequestRef'> & {
+      requestExpiresAt: Date | null;
+      replacementRequestRef: string | null;
+    })[]
+  >`
+    SELECT * FROM clinical.f012_read_prescriber_safety_v1(
+      ${context.deploymentId}::uuid, ${context.admissionEpoch}::uuid, ${context.instanceId}::uuid,
+      ${context.subjectId}::uuid, ${context.sessionId}::uuid, ${context.personId}::uuid,
+      ${context.expiresAt}::bigint, ${context.totpAt}::bigint, ${facilityId}::uuid, ${caseId}::uuid
+    )
+  `;
+  const issueEvidence = new Map(issues.map((issue) => [issue.issueRef, issue.evidenceRevision]));
+  const items = projectPrescriptionItems(revision.content.items);
+  const itemRefs = new Set(items.map((item) => item.itemRef));
+  const prescriberActions = actionRows
+    .filter(
+      (row) =>
+        issueEvidence.get(row.issueRef) === row.evidenceRevision && itemRefs.has(row.itemRef),
+    )
+    .map(({ requestExpiresAt, replacementRequestRef, ...row }) => ({
+      ...row,
+      ...(requestExpiresAt && { requestExpiresAt: requestExpiresAt.toISOString() }),
+      ...(replacementRequestRef && { replacementRequestRef }),
+    }));
+
   return {
     prescriptionRef: snapshot.id,
     version: snapshot.version,
     status: snapshot.status,
-    items: projectPrescriptionItems(revision.content.items),
+    items,
     expiresAt: new Date(snapshot.expiresAt).toISOString(),
     sourceUpdatedAt: new Date(snapshot.sourceUpdatedAt).toISOString(),
     source: {
@@ -108,6 +137,7 @@ export async function readCarePrescription(
       overallAssessment: 'not_fully_checked',
     },
     issues,
+    ...(prescriberActions.length > 0 && { prescriberActions }),
     ...(links.predecessorRef && { predecessorRef: links.predecessorRef }),
     ...(links.successorRef && { successorRef: links.successorRef }),
   };

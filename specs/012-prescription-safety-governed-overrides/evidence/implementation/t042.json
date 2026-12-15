@@ -1,0 +1,146 @@
+{
+  "task": "T042",
+  "issue": 553,
+  "status": "candidate",
+  "source": "b8effb623843d72ea71c818e1359f04dd2c85300",
+  "base": "4584a63440236504f6f324bb701ddbf2bb77246a",
+  "verification": {
+    "clinic": {
+      "passed": 95,
+      "failed": 0,
+      "skipped": 0
+    },
+    "focusedApiRouteContract": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 43
+    },
+    "migrationInventory": {
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    "generatedContractAndClient": "PASS",
+    "clinicAndApiTypechecks": {
+      "status": "PASS",
+      "note": "Production TypeScript is byte-identical to the typechecked implementation."
+    },
+    "installed": {
+      "runner": "tools/verify-feature-012-harness.mjs",
+      "retainedResourceInventoriesMatched": true,
+      "runs": [
+        {
+          "mode": "reviewer-currentness",
+          "passed": 57,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "a71fa2d2d3ce298ed26f80083c29beafe98b93e5aa9e953287e29ec73c1b3aca"
+        },
+        {
+          "mode": "prescription-lifecycle-routes",
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "734483157ecc5bbcbc2b832a5348384ebdfaedf85cca025c214cb6ff83c6b9a2"
+        },
+        {
+          "mode": "prescribing-schema-upgrade",
+          "prescribingAssertions": 48,
+          "signingAssertions": 24,
+          "lifecycleAssertions": 6,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "7135aa334eb021cc529f0ad3c9a13991163707b0e1c8c1dc23cdad2fc9d0908b"
+        },
+        {
+          "mode": "prescribing-schema",
+          "source": "85cc4e6f04f3a778c0fbe075f645675bfc13ec2b",
+          "prescribingAssertions": 48,
+          "signingAssertions": 24,
+          "lifecycleAssertions": 6,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "c735559be8b73b1a4442742ffeec2b35cf0d7482b59f1a03132633236efa28c6"
+        },
+        {
+          "mode": "review-warning-monitoring",
+          "source": "85cc4e6f04f3a778c0fbe075f645675bfc13ec2b",
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "514b0ecbf76c49f51b333146b664da06abc4ae5f401db2f4ffeece69836c08a6"
+        },
+        {
+          "mode": "review-warning-no-monitoring",
+          "source": "85cc4e6f04f3a778c0fbe075f645675bfc13ec2b",
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "a8cfd1afe67f6002159ac300dbfffb1a667433b40493e854418051c8d7f0a48d"
+        }
+      ]
+    },
+    "browser": {
+      "status": "PENDING",
+      "reason": "Chromium is unavailable on this workstation. The hosted Clinic native workflow is configured to execute the bilingual no-evidence denial scenario."
+    }
+  },
+  "limits": [
+    "Positive source proof uses the admitted synthetic fixture. The default source producer remains fail-closed.",
+    "The prescriber read exposes a recorded decision. The existing signing service independently verifies current reviewer eligibility and reliance.",
+    "Successor discovery in this candidate is limited to proven own same-prescription lineage.",
+    "Rendered positive warning, review, signing and recovery cases, and the full safety anatomy including source-bound conflicting facts and consequence, remain to be verified or completed.",
+    "Clinical assessment remains not_fully_checked. Clinical and production readiness remain NOT_APPROVED."
+  ],
+  "followUpVerification": {
+    "testedSource": "5a804519a36bf2b9dfcede775f2bdee42165d128",
+    "pullRequest": 720,
+    "scope": "Bilingual item-bound safety alert, warning and review receipts, original-key recovery, and separate signing confirmation.",
+    "installed": {
+      "retainedResourceInventoriesMatched": true,
+      "runs": [
+        {
+          "mode": "review-warning-monitoring",
+          "passed": 14,
+          "receiptSha256": "bdfef63c5607360024332e7f0ae9b970c6649b952e28bb85bf1daacd2477b167"
+        },
+        {
+          "mode": "review-warning-no-monitoring",
+          "passed": 14,
+          "receiptSha256": "511f5abc4807ee0d8ad19c6bbf6f66fd1e3cc07657969b5c1486f608c497b72a"
+        },
+        {
+          "mode": "prescription-lifecycle-routes",
+          "passed": 13,
+          "receiptSha256": "310191927f60498265732b4118d84f99dcfb423f7b13b1290118778c1cc3252f"
+        },
+        {
+          "mode": "reviewer-currentness",
+          "passed": 57,
+          "receiptSha256": "adfb791d09983885986adaf3b3c7b21e8badd9333bf0f570a24d0d5df94145f7"
+        }
+      ],
+      "failed": 0,
+      "skipped": 0
+    },
+    "hosted": {
+      "checksPassed": 14,
+      "requiredChecksPassed": 6,
+      "metadataValidation": "PASS",
+      "candidateJob": "https://github.com/YousefE1bana/shifaa-project/actions/runs/49622504209/job/152821339836",
+      "browserNativeDenial": "current-care-review-blocks-signing-with-incomplete-evidence-in-both-locales",
+      "browserRenderedWithSyntheticResponses": [
+        "rendered-warning-monitoring-and-original-key-recovery",
+        "rendered-warning-optional-monitoring-in-arabic",
+        "rendered-normal-request-rejection-and-linked-recovery",
+        "rendered-separate-confirmed-signing-after-recorded-approval"
+      ]
+    },
+    "limits": [
+      "Rendered interaction tests use synthetic API responses. Installed proof uses native authorization and PostgreSQL for the actual effects, including guarded signing, review status, corrected lineage and original-key replay.",
+      "Captured synthetic evidence supplies the implicated item, source version and workflow restriction. The alert marks clinical conflict details and clinical consequence unavailable and retains not_fully_checked.",
+      "Clinical and production readiness remain NOT_APPROVED. Integrated bilingual and accessibility acceptance for both Clinic and Pharmacy remains a separate checkpoint."
+    ],
+    "comparisonAfterBaseUpdate": "The only source change between the verified candidate and the refreshed integration tree is the Deep Worker profile reasoning setting."
+  }
+}

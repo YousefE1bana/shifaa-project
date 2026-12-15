@@ -8,6 +8,7 @@
   --rx-brand: var(--rx-light-brand);
   --rx-inverse: var(--rx-light-inverse);
   --rx-warning: var(--rx-light-warning);
+  --rx-danger: var(--rx-light-danger);
   --shifaa-focus-color: var(--rx-light-focus);
   color-scheme: light;
   min-block-size: 100dvh;
@@ -29,6 +30,7 @@
     --rx-brand: #36c2a8;
     --rx-inverse: #0c1413;
     --rx-warning: #ffbe55;
+    --rx-danger: #ff9c92;
     --shifaa-focus-color: #a991ff;
   }
 }
@@ -89,6 +91,17 @@
   border: 1px solid var(--rx-border);
   border-radius: 0.75rem;
   padding: clamp(0.875rem, 2.8vw, 1.5rem);
+}
+.safetyAlert,
+.hardStop {
+  margin-block-start: 1rem;
+  padding: 0.875rem;
+  border: 1px solid var(--rx-border);
+  border-inline-start: 0.25rem solid var(--rx-warning);
+  border-radius: 0.5rem;
+}
+.hardStop {
+  border: 2px solid var(--rx-danger);
 }
 .notice {
   margin-block: 0.875rem;
