@@ -7591,7 +7591,7 @@ async function runNativeAdmission({
   }
   if (prescribingRoutes) {
     stage =
-      onlyArgument === lifecycleRouteMode
+      process.argv[2] === lifecycleRouteMode
         ? 'T040 installed prescription routes on admitted PostgreSQL and native Auth'
         : reviewerCurrentness
           ? 'T034 installed S4 on admitted PostgreSQL and native Auth'
