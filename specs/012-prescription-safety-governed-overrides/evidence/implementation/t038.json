@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "task": "T038",
+  "issue": 549,
+  "base": "53f12ec2980033fe68d1d73c892c9a78f060de56",
+  "source": "a145a9f5c91dc65859e903c979f5078936f3cf1b",
+  "status": "LOCAL_CANDIDATE_VERIFIED_INTEGRATION_PENDING",
+  "acceptanceCriteria": ["AC-02", "AC-05", "AC-10", "AC-12", "AC-13", "AC-16"],
+  "migration": {
+    "path": "supabase/migrations/20261112001231_f012_signing.sql",
+    "sha256": "ef9eaf6e76a3948f031a3385313543a2323419b096380cda1137655cc7367447",
+    "ordering": "01231 appends to the integrated migration chain ending at 01230. The planned 01206 slot was superseded by the actual integrated order. No existing migration is changed."
+  },
+  "sqlProof": {
+    "path": "infra/db/tests/feature-012-signing-schema.sql",
+    "sha256": "69e05593955d4128ecda15a17bcea5ceba4b34545b3791be3aba9c75d8c961c6",
+    "scope": "The disposable harness uses a temporary SQL ingress to execute actual constraints, forced RLS, audit linking, derivative writes and source generation changes. Product signing authorization is owned by T039."
+  },
+  "remaining": {
+    "t039": "Guarded native signing, T2+G/current review, producer read composition and full sign/audit/outbox/receipt effects, including the concurrent successor and cancel-first service scenarios.",
+    "t040": "Product cancellation and authorized retrieval routes.",
+    "release": "Projection-control roots default to no disclosure. Projection release and withdrawal remain later tasks.",
+    "specialistIssue": 658,
+    "specialistState": "OPEN",
+    "clinicalAssessment": "not_fully_checked",
+    "clinicalReadiness": "NOT_APPROVED",
+    "productionReadiness": "NOT_APPROVED"
+  },
+  "verification": {
+    "static": {
+      "migrationInventory": "SOURCE_INVENTORY_PASS",
+      "migrationInventoryTests": {
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      "metadataValidatorTests": {
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      "formatting": "PASS for changed executable tooling and workflow; the task ledger changes only the migration path.",
+      "patchWhitespace": "PASS"
+    },
+    "disposable": {
+      "migrations": 29,
+      "everyCompletedRunPreservedRetainedResources": true,
+      "runs": [
+        {
+          "mode": "prescribing-schema",
+          "t038": {
+            "passed": 24,
+            "failed": 0,
+            "skipped": 0
+          },
+          "t023": {
+            "passed": 48,
+            "failed": 0,
+            "skipped": 0
+          },
+          "receiptSha256": "b662f396d4858ac376f95adbac0bc149d02c900e123a519f88a004e0224c7480"
+        },
+        {
+          "mode": "prescribing-schema-upgrade",
+          "t038": {
+            "passed": 24,
+            "failed": 0,
+            "skipped": 0
+          },
+          "t023": {
+            "passed": 48,
+            "failed": 0,
+            "skipped": 0
+          },
+          "receiptSha256": "c8c41f10b47d6915765f61c464af71e72107a0bb367a51a31218f440e8e1ffe5"
+        },
+        {
+          "mode": "review-schema",
+          "t032": {
+            "passed": 53,
+            "failed": 0,
+            "skipped": 0
+          },
+          "t034Boundary": {
+            "passed": 23,
+            "failed": 0,
+            "skipped": 0
+          },
+          "reviewRace": {
+            "independentBackends": true,
+            "lockedContender": true
+          },
+          "receiptSha256": "97e9f6c2fd5698645b795245357b7710ca5a0befd2cd28686a0cc79a69d5a0cc"
+        },
+        {
+          "mode": "review-schema-upgrade",
+          "t032": {
+            "passed": 53,
+            "failed": 0,
+            "skipped": 0
+          },
+          "t034Boundary": {
+            "passed": 23,
+            "failed": 0,
+            "skipped": 0
+          },
+          "reviewRace": {
+            "independentBackends": true,
+            "lockedContender": true
+          },
+          "receiptSha256": "e5ca77c0564fad9fbe9d07ab103dfaea463f4a2ccf3154f835f85ba69c0cf9e4"
+        },
+        {
+          "mode": "review-route-cases",
+          "t036": {
+            "passed": 26,
+            "failed": 0,
+            "skipped": 0,
+            "routeAuthorityPassed": 4
+          },
+          "sourceArchiveSha256": "246bc720a6f6131b0287054bb322e43b5c81bff61b5944e6fba86aa04902b8ec",
+          "receiptSha256": "e322894c528bfeb721630d2cd762dadec50948d74e776484d15fe9e7f64aea19"
+        },
+        {
+          "mode": "prescribing-routes",
+          "result": "PASS_T027_INSTALLED_PRESCRIBING_ROUTE_PROBE",
+          "sourceArchiveSha256": "50e0f64f04a789edc9f4cfaff01d8fedbfdf33e8566d0b21d778dcad3696ea49",
+          "receiptSha256": "50ad044e70a8671b409b0a4709dac0175d0bff82422dbf75ad6c754ddc6552a3"
+        },
+        {
+          "mode": "prescribing-draft-cases",
+          "t022": {
+            "passed": 29,
+            "failed": 0,
+            "skipped": 0
+          },
+          "sourceArchiveSha256": "0c476b0630816ec2c921de4f35aa32a952b5ace41f5718693a3f10be5c5dbac5",
+          "receiptSha256": "a4758cb21ae2100bf26aee83c0af41ea92135dd13c1e7658b59d3165da8091ca"
+        }
+      ]
+    },
+    "correctedSetupFailures": [
+      {
+        "run": "Uncommitted fresh proof, first attempt",
+        "finding": "Fixture obscured the cause of an unexpected SQLSTATE.",
+        "receiptSha256": "0dc61ebc761823c5f41ccade6fb1eb7302680707d628b6e7c00c1c6f586f71e6"
+      },
+      {
+        "run": "Uncommitted fresh proof, second attempt",
+        "finding": "The scratch audit helper used the subject-person ID where the audit FK requires the managed patient ID.",
+        "receiptSha256": "2b37b1469ecb4f0d32919bf9867dc4704a8ccd09d817fa13fa3bc59d5a51c9b4"
+      },
+      {
+        "run": "Uncommitted fresh proof, third attempt",
+        "finding": "A late-item insert assertion used the wrong physical column order.",
+        "receiptSha256": "6ac88844a4e776b7a26076c8bda33d2f699b42c532ba570d6685f1242f9e024e"
+      },
+      {
+        "source": "a9bead9d5374de0dd4a35ae04431aec3b73b0ac2",
+        "finding": "The client denial test resolved relation identifiers outside the protected statement.",
+        "receiptSha256": "40bd484ebed256cf2b9f2a8a4e0fe5bbf9876eda6f314377c6dae17b12a859a7"
+      }
+    ],
+    "notRun": [
+      "T037 end-to-end sign and cancellation scenarios depend on the T039 and T040 product paths.",
+      "Professional, clinical and production assurance is outside this candidate."
+    ]
+  }
+}
