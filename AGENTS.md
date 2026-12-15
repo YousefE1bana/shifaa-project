@@ -29,6 +29,31 @@ architecture completeness and accept the exact engineering Plan before Tasks.
 Preserve dependencies, task boundaries, evidence and all reserved decisions,
 including those assigned to an external owner.
 
+## Automatic Session Resume
+
+A message consisting only of `Continue`, `Resume`, `كمل`, or `يلا نكمل`
+authorizes routine engineering within the existing approved scope. Trim
+surrounding whitespace. Start from repository evidence in a fresh session.
+Follow the [session recovery procedure](docs/SHIFAA-Operational-Guide-v1.md#automatic-session-resume)
+to verify remote main, local branches and worktrees, active SpecKit scope,
+the task ledger, live Issues and PR checks, and revision-bound evidence.
+
+Resume in this order:
+
+1. Recover unfinished work in the authorized existing worktree.
+2. Resolve pending verification and protected integration for the active task.
+3. Complete acceptance evidence, ledger reconciliation and eligible issue closure.
+4. Select the next dependency-ready task in the approved active feature.
+5. Advance the approved feature sequence when eligible.
+
+Confirm candidate status before resuming. Preserve accepted, rejected,
+abandoned and historical work. Resolve ambiguity from authoritative records
+before escalating. Give one brief status with the feature/task, progress,
+checkpoint, immediate action and material blockers, then execute the action.
+Use verification-first delivery and reuse applicable exact-revision results.
+Existing authority, provider routing, delegation limits, mandatory checks,
+resource isolation and post-merge reconciliation apply.
+
 ## Integration and evidence
 
 PR integration is mandatory from spec 003 onward. Do not force-push or push
