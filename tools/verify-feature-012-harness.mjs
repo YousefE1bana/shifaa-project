@@ -6610,7 +6610,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
   }
   assert.equal(
     result.reviewerCurrentness.cases.length,
-    mechanismContext === 'N' ? 55 : 13,
+    mechanismContext === 'N' ? 57 : 13,
     'Every installed reviewer or warning-effect observation',
   );
   assert.equal(

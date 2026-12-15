@@ -174,19 +174,43 @@ BEGIN
   LEFT JOIN LATERAL (
     WITH history AS MATERIALIZED (
       SELECT request.id, request.issue_id, request.evidence_digest, request.state, request.expires_at,
-        request.predecessor_request_id, request.version, old_issue.prescription_revision_id
+        request.predecessor_request_id, request.version, old_issue.prescription_revision_id,
+        old_issue.safety_check_id, old_issue.mechanism_context, old_issue.mechanism_approval_ref
       FROM clinical.override_requests request
       JOIN clinical.detected_issues old_issue ON old_issue.id = request.issue_id
         AND old_issue.item_id = issue.item_id AND old_issue.evidence_digest = request.evidence_digest
     )
     SELECT prior.*, count(*) OVER () AS tip_count,
       (prior.issue_id, prior.evidence_digest) = (issue.id, issue.evidence_digest) AS is_current,
-      prior.issue_id <> issue.id AND prior.evidence_digest <> issue.evidence_digest AND
-        (prior.state <> 'live' OR (prior.version < 2147483647 AND
-          (prior.expires_at <= read_at OR prior.prescription_revision_id <> root.current_revision_id)))
-        AND NOT EXISTS (SELECT FROM history other
-          WHERE other.id <> prior.id AND other.state = 'live' AND other.expires_at > read_at)
-      AS replacement_ready
+      CASE
+        WHEN NOT current_capture OR prior.issue_id = issue.id OR prior.evidence_digest = issue.evidence_digest
+          OR EXISTS (SELECT FROM history other
+            WHERE other.id <> prior.id AND other.state = 'live' AND other.expires_at > read_at)
+          THEN false
+        WHEN prior.state <> 'live' THEN true
+        WHEN prior.version = 2147483647 THEN false
+        WHEN prior.expires_at <= read_at OR prior.prescription_revision_id <> root.current_revision_id THEN true
+        ELSE EXISTS (
+          SELECT FROM clinical.prescription_safety_checks old_check
+          JOIN clinical.f012_evidence_snapshots old_capture
+            ON (old_capture.id, old_capture.patient_id, old_capture.prescription_revision_id)
+              = (old_check.evidence_snapshot_id, root.patient_id, root.current_revision_id)
+          CROSS JOIN LATERAL clinical.f012_review_capture_currentness_v1(
+            p_deployment, p_epoch, old_capture.id, old_capture.source_set_digest,
+            old_capture.source_set_revision, root.patient_id, managed_patient
+          ) old_proof
+          WHERE (old_check.id, old_check.prescription_id, old_check.prescription_revision_id)
+            = (prior.safety_check_id, p_root, root.current_revision_id)
+            AND old_check.check_outcome = 'mechanism_complete' AND old_capture.technical_level = 'T2'
+            AND old_capture.overall_assessment = 'not_fully_checked' AND old_capture.captured_at <= read_at
+            AND old_capture.source_set_revision ~ '^[a-f0-9]{64}$'
+            AND (old_check.mechanism_context, old_check.mechanism_approval_ref)
+              = (prior.mechanism_context, prior.mechanism_approval_ref)
+            AND (old_capture.mechanism_context, old_capture.mechanism_approval_ref)
+              = (prior.mechanism_context, prior.mechanism_approval_ref)
+            AND old_proof.status = 'invalid'
+        )
+      END AS replacement_ready
     FROM history prior
     WHERE NOT EXISTS (SELECT FROM history successor WHERE successor.predecessor_request_id = prior.id)
     LIMIT 1
