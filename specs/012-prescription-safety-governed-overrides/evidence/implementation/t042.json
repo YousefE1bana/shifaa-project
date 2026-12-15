@@ -91,5 +91,56 @@
     "Successor discovery in this candidate is limited to proven own same-prescription lineage.",
     "Rendered positive warning, review, signing and recovery cases, and the full safety anatomy including source-bound conflicting facts and consequence, remain to be verified or completed.",
     "Clinical assessment remains not_fully_checked. Clinical and production readiness remain NOT_APPROVED."
-  ]
+  ],
+  "followUpVerification": {
+    "testedSource": "5a804519a36bf2b9dfcede775f2bdee42165d128",
+    "pullRequest": 720,
+    "scope": "Bilingual item-bound safety alert, warning and review receipts, original-key recovery, and separate signing confirmation.",
+    "installed": {
+      "retainedResourceInventoriesMatched": true,
+      "runs": [
+        {
+          "mode": "review-warning-monitoring",
+          "passed": 14,
+          "receiptSha256": "bdfef63c5607360024332e7f0ae9b970c6649b952e28bb85bf1daacd2477b167"
+        },
+        {
+          "mode": "review-warning-no-monitoring",
+          "passed": 14,
+          "receiptSha256": "511f5abc4807ee0d8ad19c6bbf6f66fd1e3cc07657969b5c1486f608c497b72a"
+        },
+        {
+          "mode": "prescription-lifecycle-routes",
+          "passed": 13,
+          "receiptSha256": "310191927f60498265732b4118d84f99dcfb423f7b13b1290118778c1cc3252f"
+        },
+        {
+          "mode": "reviewer-currentness",
+          "passed": 57,
+          "receiptSha256": "adfb791d09983885986adaf3b3c7b21e8badd9333bf0f570a24d0d5df94145f7"
+        }
+      ],
+      "failed": 0,
+      "skipped": 0
+    },
+    "hosted": {
+      "checksPassed": 14,
+      "requiredChecksPassed": 6,
+      "metadataValidation": "PASS",
+      "candidateJob": "https://github.com/YousefE1bana/shifaa-project/actions/runs/49622504209/job/152821339836",
+      "browserNativeDenial": "current-care-review-blocks-signing-with-incomplete-evidence-in-both-locales",
+      "browserRenderedWithSyntheticResponses": [
+        "rendered-warning-monitoring-and-original-key-recovery",
+        "rendered-warning-optional-monitoring-in-arabic",
+        "rendered-normal-request-rejection-and-linked-recovery",
+        "rendered-separate-confirmed-signing-after-recorded-approval"
+      ]
+    },
+    "limits": [
+      "Rendered interaction tests use synthetic API responses. Installed proof uses native authorization and PostgreSQL for the actual effects, including guarded signing, review status, corrected lineage and original-key replay.",
+      "Captured synthetic evidence supplies the implicated item, source version and workflow restriction. The alert marks clinical conflict details and clinical consequence unavailable and retains not_fully_checked.",
+      "Clinical and production readiness remain NOT_APPROVED. Integrated bilingual and accessibility acceptance for both Clinic and Pharmacy remains a separate checkpoint."
+    ],
+    "comparisonAfterBaseUpdate": "The only source change between the verified candidate and the refreshed integration tree is the Deep Worker profile reasoning setting."
+  }
 }
