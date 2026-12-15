@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "task": "T040",
+  "issue": 551,
+  "status": "LOCAL_CANDIDATE_VERIFIED_INTEGRATION_PENDING",
+  "base": "ffbebd64ba0fa97da501181371f4096e73eb9a41",
+  "source": "7c341f4fe9f2924040a6f0e2b3662627d5dcf68d",
+  "acceptanceCriteria": ["AC-02", "AC-06", "AC-10", "AC-13"],
+  "migrations": [
+    {
+      "path": "supabase/migrations/20261112001233_f012_cancel_effects.sql",
+      "sha256": "4beb000ab8bf0e601dc32ada30595ec51ca281592b3e45ce6d40f7e9dc57a7dd"
+    },
+    {
+      "path": "supabase/migrations/20261112001234_f012_prescription_care_read.sql",
+      "sha256": "d3c4077ec5f50c333c2c14f0f19f385978c44e0492b31821e3f0d955f5e41eee"
+    }
+  ],
+  "verification": {
+    "sourceInventory": {
+      "status": "SOURCE_INVENTORY_PASS",
+      "entries": 70
+    },
+    "apiTypecheck": "PASS",
+    "verifierAndMetadataTests": {
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    "focusedSigningEvidenceAndReviewerTests": {
+      "source": "71a945d0a805ad53753b650a611cfaa03eba58b7",
+      "passed": 59,
+      "failed": 0,
+      "skipped": 0,
+      "comparison": "The focused test files and their TypeScript production inputs are unchanged at the runtime source."
+    },
+    "disposable": {
+      "runner": "tools/verify-feature-012-harness.mjs",
+      "sourceArchiveSha256": "d9cb720049d780f23c6c232b4d92d73cba4e4b4a52cbc8326f0cf86a686ec9ed",
+      "retainedResourceInventoriesMatched": true,
+      "runs": [
+        {
+          "mode": "prescription-lifecycle-routes",
+          "context": "N",
+          "passed": 10,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "1d5921277c11e1574f802af7a29fa5616e7eb5a816ac748df5278d723176e99d"
+        },
+        {
+          "mode": "prescription-lifecycle-race",
+          "context": "W-NA",
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "a17cf9550d50a7fd3b12df5540bd9abd7beac63ad8f45c63adc3db91eddf3d4d"
+        },
+        {
+          "mode": "prescribing-schema",
+          "migrations": 32,
+          "prescribingAssertions": 48,
+          "signingAssertions": 24,
+          "lifecycleAssertions": 6,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "ce8e427cc28c3ab1d292b9f61be92f22069fc03919c7ae9af14c273ce651d52c"
+        },
+        {
+          "mode": "prescribing-schema-upgrade",
+          "migrations": 32,
+          "prescribingAssertions": 48,
+          "signingAssertions": 24,
+          "lifecycleAssertions": 6,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "cfe42f60f30827942e29c42219ed2673baa9f473e0c02f67b1399e1b7fc93843"
+        }
+      ],
+      "observed": [
+        "Native approved signing and original-key replay used the public route. Current care read succeeded while unrelated and actual patient-subject read without release were denied.",
+        "Exact related roots were visible in both directions with independent current care authority. Removing authority on the predecessor withheld its link and direct read while the successor remained visible.",
+        "A separate guarded cancellation preserved signed bytes, signatures, statements, projection control and review history. It terminalized the live normal review request.",
+        "Cancellation receipt failure rolled back cancellation and request terminality. The original key retried successfully, changed input conflicted, and native authority loss blocked receipt disclosure.",
+        "Two independent API connections competing at one expected version produced one transition, one conflict and exactly one final outbox event and completed receipt. The non-owner API role could not directly read protected cancellation evidence."
+      ]
+    }
+  },
+  "priorAttempts": [
+    {
+      "source": "71a945d0a805ad53753b650a611cfaa03eba58b7",
+      "mode": "prescription-lifecycle-routes",
+      "finding": "The harness stage referenced a block-local variable outside its scope, so this run stopped before route observations.",
+      "receiptSha256": "26d6a3040330488efaf42305eb1d0cac5f797f7122252c321891d887d832967c"
+    },
+    {
+      "source": "61c23e407e5198112a2254ebb01a4b25af97dfca",
+      "mode": "prescription-lifecycle-routes",
+      "finding": "Post-sign cancellation of a live normal request reached the existing invoker-only T032 constraint after its scoped role had exited. The correction checks request structure inside the exact cancellation scope and retains the separate deferred cancellation receipt obligation.",
+      "receiptSha256": "0388986ac43fa4f44da574d207b1df52b41aac0c75e11222c1ad07ab897610d0"
+    }
+  ],
+  "limits": [
+    "Positive signing used the admitted synthetic source fixture and actual native and review authority. The built-in producer still denies absent proof.",
+    "This record covers T040 scenarios. The original T037 opt-in loopback suite was not run as a complete suite. Its patient medication list assertion depends on the T059 route. T044 integrated acceptance remains separate.",
+    "The US3 durable emergency obligation transition belongs to T046 and T048. A live emergency cancellation requiring that unavailable transition fails closed. Existing historical obligations remain untouched.",
+    "T040 provides the current clinician care read. Patient release, pharmacy fulfilment, and clinical or production activation remain outside this candidate."
+  ],
+  "assurance": {
+    "independentSpecialistIssue": 658,
+    "state": "OPEN",
+    "clinicalAssessment": "not_fully_checked",
+    "clinicalReadiness": "NOT_APPROVED",
+    "productionReadiness": "NOT_APPROVED"
+  }
+}
