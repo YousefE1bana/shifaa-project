@@ -3,6 +3,8 @@ import { checkFeature012WireSchema, feature012Schemas } from '@shifaa/contracts/
 
 export type DraftInput = Parameters<Feature012Client['createPrescription']>[1];
 type CheckInput = Parameters<Feature012Client['runPrescriptionSafety']>[1];
+type CancelInput = Parameters<Feature012Client['cancelPrescription']>[1];
+type Cancellation = Awaited<ReturnType<Feature012Client['cancelPrescription']>>;
 export type Mutation = Awaited<ReturnType<Feature012Client['createPrescription']>>;
 export type Saved = Mutation['prescription'];
 export type Safety = Mutation['safetyResult'];
@@ -10,7 +12,8 @@ type Original = { key: string; resource: string };
 export type Request =
   | (Original & { kind: 'create'; body: DraftInput })
   | (Original & { kind: 'update'; body: DraftInput; version: number })
-  | (Original & { kind: 'check'; body: CheckInput; version: number });
+  | (Original & { kind: 'check'; body: CheckInput; version: number })
+  | (Original & { kind: 'cancel'; body: CancelInput; version: number });
 
 export type Block =
   | 'offline'
@@ -69,8 +72,24 @@ export function sessionSubject(accessToken: string): string | undefined {
 export async function sendOriginal(
   client: Feature012Client,
   request: Request,
-): Promise<Mutation | Safety> {
+): Promise<Mutation | Safety | Cancellation> {
   const options = { idempotencyKey: request.key };
+  if (request.kind === 'cancel') {
+    const result = await client.cancelPrescription(request.resource, request.body, {
+      ...options,
+      version: request.version,
+    });
+    if (
+      !checkFeature012WireSchema(feature012Schemas.CancelResult, result) ||
+      result.prescription.prescriptionRef !== request.resource ||
+      result.prescription.status !== 'cancelled' ||
+      result.prescription.version !== request.version + 1 ||
+      result.receipt.resourceVersion !== result.prescription.version
+    ) {
+      throw new Error('Unexpected cancellation response');
+    }
+    return result;
+  }
   if (request.kind === 'check') {
     const result = await client.runPrescriptionSafety(request.resource, request.body, {
       ...options,

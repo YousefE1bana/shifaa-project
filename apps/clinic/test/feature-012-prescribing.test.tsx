@@ -36,47 +36,50 @@ test('required dependency outage and uncertain outcome remain distinct in both l
   assert.equal(classifyFailure(new Feature012ApiError(403, { code: 'mfa-required' })), 'step_up');
 });
 
-test('recovering the original safety request keeps the same key, action, body and version', async () => {
-  const key = '00000000-0000-4000-8000-000000000009';
-  const resource = '00000000-0000-4000-8000-000000000010';
-  const body = {};
-  const observed: {
-    url: string;
-    method: string | undefined;
-    key: string | null;
-    version: string | null;
-    body: unknown;
-  }[] = [];
-  const client = new Feature012Client({
-    baseUrl: 'http://synthetic.test',
-    purpose: 'care',
-    accessToken: () => 'synthetic',
-    fetch: async (url, init) => {
-      const headers = new Headers(init?.headers);
-      observed.push({
-        url: String(url),
-        method: init?.method,
-        key: headers.get('Idempotency-Key'),
-        version: headers.get('If-Match'),
-        body: JSON.parse(String(init?.body)),
-      });
-      throw new TypeError('response lost');
-    },
+for (const { request, route } of [
+  { request: { kind: 'check', body: {} }, route: '/safety-checks' },
+  { request: { kind: 'cancel', body: { reason: 'Synthetic correction' } }, route: '/cancel' },
+] as const)
+  test(`recovering the original ${request.kind} request keeps the same key, action, body and version`, async () => {
+    const key = '00000000-0000-4000-8000-000000000009';
+    const resource = '00000000-0000-4000-8000-000000000010';
+    const observed: {
+      url: string;
+      method: string | undefined;
+      key: string | null;
+      version: string | null;
+      body: unknown;
+    }[] = [];
+    const client = new Feature012Client({
+      baseUrl: 'http://synthetic.test',
+      purpose: 'care',
+      accessToken: () => 'synthetic',
+      fetch: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        observed.push({
+          url: String(url),
+          method: init?.method,
+          key: headers.get('Idempotency-Key'),
+          version: headers.get('If-Match'),
+          body: JSON.parse(String(init?.body)),
+        });
+        throw new TypeError('response lost');
+      },
+    });
+    const original = { ...request, resource, key, version: 2 };
+    await assert.rejects(sendOriginal(client, original), TypeError);
+    await assert.rejects(sendOriginal(client, original), TypeError);
+    assert.deepEqual(
+      observed,
+      Array.from({ length: 2 }, () => ({
+        url: 'http://synthetic.test/v1/prescriptions/' + resource + route,
+        method: 'POST',
+        key,
+        version: '"2"',
+        body: request.body,
+      })),
+    );
   });
-  const original = { kind: 'check', resource, body, key, version: 2 } as const;
-  await assert.rejects(sendOriginal(client, original), TypeError);
-  await assert.rejects(sendOriginal(client, original), TypeError);
-  assert.deepEqual(
-    observed,
-    Array.from({ length: 2 }, () => ({
-      url: 'http://synthetic.test/v1/prescriptions/' + resource + '/safety-checks',
-      method: 'POST',
-      key,
-      version: '"2"',
-      body,
-    })),
-  );
-});
 
 test('a malformed success body cannot be treated as a current safety result', async () => {
   const client = new Feature012Client({
