@@ -1,5 +1,5 @@
 import { Value } from '@sinclair/typebox/value';
-import type { FastifyInstance, InjectOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
   feature012HeaderSchemas,
@@ -8,6 +8,11 @@ import {
   feature012Schemas,
   type Feature012OperationId,
 } from '@shifaa/contracts/feature-012';
+
+import {
+  registerFeature012PrescribingRoutes,
+  registerFeature012ReviewRoutes,
+} from './feature-012.js';
 
 const scenarios = [
   ['createPrescription', 'atomic-create', 201],
@@ -170,3 +175,45 @@ export function defineFeature012RouteCases(setup?: Setup) {
 }
 
 defineFeature012RouteCases();
+
+it('exposes only the three draft and five review method/path tuples', async () => {
+  const app = Fastify();
+  try {
+    const registered: string[] = [];
+    app.addHook('onRoute', ({ method, url }) => {
+      registered.push(`${method} ${url}`);
+    });
+    const outsideScope = (): never => {
+      throw new Error('The route inventory check must not process a request');
+    };
+    await registerFeature012PrescribingRoutes(app, {
+      service: {} as never,
+      resolveScope: outsideScope,
+    });
+    await registerFeature012ReviewRoutes(app, {
+      service: {} as never,
+      resolveContext: outsideScope,
+    });
+    await app.ready();
+
+    const expected = new Set<string>([
+      'createPrescription',
+      'updatePrescription',
+      'runPrescriptionSafety',
+      'acknowledgeWarning',
+      'requestContraindicatedOverride',
+      'getOverrideReviewCases',
+      'transitionOverrideReviewAssignment',
+      'decideOverride',
+    ]);
+    const operations = feature012Operations.filter(({ operationId }) => expected.has(operationId));
+    expect(operations).toHaveLength(expected.size);
+    expect(registered.sort()).toEqual(
+      operations
+        .map(({ method, path }) => `${method} /v1${path.replace(/\{([^}]+)\}/g, ':$1')}`)
+        .sort(),
+    );
+  } finally {
+    await app.close();
+  }
+});

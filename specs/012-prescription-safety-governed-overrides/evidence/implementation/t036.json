@@ -1,0 +1,207 @@
+{
+  "schemaVersion": 1,
+  "task": "T036",
+  "issue": 547,
+  "base": "5c7a219e86fe4b8faa24d3355998ca67d0043465",
+  "handoffBaseline": "fa5c571fc5988be0a7e8cc42b3e5e785f0b44465",
+  "status": "LOCAL_CANDIDATE_VERIFIED_INTEGRATION_PENDING",
+  "acceptanceCriteria": ["AC-04", "AC-05", "AC-06", "AC-08", "AC-16"],
+  "installedReviewRoutes": {
+    "authored": 26,
+    "verifiedAttempt": {
+      "source": "92f673f08a633eae869f794923c6797821131515",
+      "mode": "review-route-cases",
+      "status": "PASS_T036_INSTALLED_REVIEW_ROUTE_CASES",
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0,
+      "notRun": 0,
+      "contexts": [
+        { "context": "W-M", "passed": 3 },
+        { "context": "W-NA", "passed": 3 },
+        { "context": "N", "passed": 20 }
+      ],
+      "routeAuthorityPassed": 4,
+      "migrations": 28,
+      "retainedResourcesMatched": true,
+      "sourceArchiveSha256": "40a0fa90588d2190e336f1a2bc1ee41230b4e33f46ba70cb091160b60047f07c",
+      "receiptSha256": "6d93aa2f474d1e650a7f7cc9c3e0cbe0c1d55daf757d595e1a52092d43cf32e1"
+    },
+    "historicalAttempts": [
+      {
+        "source": "96765716a322958dce5c3b593dd3698f75797277",
+        "passed": 0,
+        "failed": 3,
+        "notRun": 23,
+        "finding": "W-M lacked retained roster admission. The later contexts hit duplicate synthetic source heads.",
+        "retainedResourcesMatched": true,
+        "receiptSha256": "c1fb4fa1712e4ef93a6154e92e429556e57fc2351e85050da121b51b0f1ff9c6"
+      },
+      {
+        "source": "61d39ff180c7d03e46bfc23b8881f76dc257665fb",
+        "passed": 6,
+        "failed": 0,
+        "notRun": 20,
+        "finding": "Both warning contexts passed. N stopped before case collection with SQLSTATE 42501.",
+        "retainedResourcesMatched": true,
+        "receiptSha256": "54e86a110bd8c95f003ddf0edb1b6a3dd217c7f3483fc191d8439a105d418034"
+      },
+      {
+        "source": "1f9b3a6e815c74195bb43d7a3786547fa62f802e",
+        "passed": 6,
+        "failed": 0,
+        "notRun": 20,
+        "finding": "Bounded diagnostics traced SQLSTATE 42501 to an unavailable context helper in the private routing function.",
+        "retainedResourcesMatched": true,
+        "receiptSha256": "847fec99a39880e6aa01e068f53b8ed560780fafc6597803aeb59b6c6f2f9535"
+      },
+      {
+        "source": "fef86312a04243baa8bfba7745dadb8c4079711e",
+        "passed": 11,
+        "failed": 15,
+        "notRun": 0,
+        "routeAuthorityPassed": 4,
+        "finding": "Remaining N cases stopped during request setup. A prior case's review lineage shared the synthetic encounter.",
+        "retainedResourcesMatched": true,
+        "receiptSha256": "af5fe5d97b1681e1200e6431be6f347196c4de21146dd89cfe13e2286007a69e"
+      },
+      {
+        "source": "d7861e76ad6372c9a1816c7d9cc73bdc371a2f9e",
+        "passed": 0,
+        "failed": 3,
+        "notRun": 23,
+        "finding": "The first encounter isolation fixture lacked the linked appointment required by existing care authority and did not reset the synthetic source encounter between contexts.",
+        "retainedResourcesMatched": true,
+        "receiptSha256": "b7f654de99d10cae805be8a48bbbde4b00a3e3903b08c2dd2f087e1736b90c73"
+      },
+      {
+        "source": "7e341f2b47d8cadca4fed3e52ea704cebaddf776",
+        "passed": 21,
+        "failed": 5,
+        "notRun": 0,
+        "routeAuthorityPassed": 4,
+        "finding": "Two release cases miscounted target-bound receipts. Two expiry cases saw neutral 403 instead of the authored 409. The Auth factor case used the gateway client URL against the direct GoTrue fixture.",
+        "retainedResourcesMatched": true,
+        "receiptSha256": "607ed402c1d5de4bb839804004f9378f819e6ea68748f92dbe5cb19f15713019"
+      },
+      {
+        "source": "a0e400241060e3482be22afcd018168fcaed6a81",
+        "status": "INTERRUPTED_WITHOUT_RECEIPT",
+        "finding": "The first process ended during the clock-driven run. The empty receipt cannot establish case outcomes or resource preservation."
+      },
+      {
+        "source": "a0e400241060e3482be22afcd018168fcaed6a81",
+        "passed": 0,
+        "failed": 26,
+        "notRun": 0,
+        "routeAuthorityPassed": 4,
+        "finding": "The new receipt readback queried a former column name. Native refresh succeeded, but the fixture changed the wrong Auth AMR timestamp.",
+        "retainedResourcesMatched": true,
+        "receiptSha256": "0ffd84158329568b0bc4445aa166465222709ba709016818a2efce460c74a791"
+      }
+    ]
+  },
+  "supportingInstalledResults": [
+    {
+      "source": "811378f56102d3b5ac173d286075aeab5dc7cb80",
+      "mode": "reviewer-authority-native",
+      "status": "PASS_T034_NATIVE_AUTHORITY_DENIALS",
+      "freshMigrations": 28,
+      "schema": 53,
+      "native": 15,
+      "nonOwnerBoundary": 23,
+      "retainedResourcesMatched": true,
+      "receiptSha256": "abdbc2746663e2b134cfba7175c2083d9c35532a0e012694cca98ea19a30866c"
+    },
+    {
+      "source": "4208c83aebc2e2e49ece9f13a52e98b32b8e9761",
+      "mode": "reviewer-currentness",
+      "status": "PASS_T034_INSTALLED_REVIEWER_CURRENTNESS",
+      "passed": 55,
+      "retainedResourcesMatched": true,
+      "receiptSha256": "905fd5fcaeac746deb63d5418ec477bf33235256a23ffcade0da7ab451f42ce1"
+    },
+    {
+      "source": "4208c83aebc2e2e49ece9f13a52e98b32b8e9761",
+      "mode": "reviewer-authority-native",
+      "status": "PASS_T034_NATIVE_AUTHORITY_DENIALS",
+      "freshMigrations": 28,
+      "schema": 53,
+      "native": 15,
+      "nonOwnerBoundary": 23,
+      "retainedResourcesMatched": true,
+      "receiptSha256": "0c51b13718c4e98bc888202e6bbeb6c0cf34863d1ffcc2f9a533261a49178f48"
+    },
+    {
+      "source": "a0e400241060e3482be22afcd018168fcaed6a81",
+      "mode": "reviewer-currentness",
+      "status": "BLOCKED",
+      "finding": "The disposable archive omitted two imports used by the review fixture.",
+      "retainedResourcesMatched": true,
+      "receiptSha256": "18e99386cd5222d1eb9d3f34e5cd7a93faa0b7671f7a2372239215789958ca4f"
+    },
+    {
+      "source": "a0e400241060e3482be22afcd018168fcaed6a81",
+      "mode": "reviewer-authority-native",
+      "status": "PASS_T034_NATIVE_AUTHORITY_DENIALS",
+      "freshMigrations": 28,
+      "schema": 53,
+      "native": 15,
+      "nonOwnerBoundary": 23,
+      "retainedResourcesMatched": true,
+      "receiptSha256": "96a7ae1f1d3d9aafaac3d1c57524857d8cba8c854480dae3db2d96285123bdd6"
+    },
+    {
+      "source": "a0e400241060e3482be22afcd018168fcaed6a81",
+      "mode": "review-schema-upgrade",
+      "status": "PASS_T032_REVIEW_SCHEMA",
+      "migrations": 28,
+      "schema": 53,
+      "nonOwnerBoundary": 23,
+      "retainedResourcesMatched": true,
+      "receiptSha256": "81b9ecfca7b6c7362dcecddf144745061b3fccdbdb18cb5948b4671325a47574"
+    },
+    {
+      "source": "a0e400241060e3482be22afcd018168fcaed6a81",
+      "mode": "prescribing-draft-cases",
+      "status": "PASS_T027_INSTALLED_T022_DRAFT_CASES",
+      "migrations": 28,
+      "passed": 29,
+      "failed": 0,
+      "skipped": 0,
+      "retainedResourcesMatched": true,
+      "receiptSha256": "f66454b20aa38c9df89e0dadd2aebfdd5ed968206d50ba8987e01a36b7806781"
+    },
+    {
+      "source": "92f673f08a633eae869f794923c6797821131515",
+      "mode": "reviewer-currentness",
+      "status": "PASS_T034_INSTALLED_REVIEWER_CURRENTNESS",
+      "passed": 55,
+      "retainedResourcesMatched": true,
+      "sourceArchiveSha256": "d271ae230be2df9f60ccad314c2b88abd05c61879f8754643c4faf73f2f10eb0",
+      "receiptSha256": "2f457efc42d0e36cfb7820a3f324f64028422f16c6d779a4f3a4afd1803098c1"
+    }
+  ],
+  "focusedOfflineVerification": {
+    "source": "7e341f2b47d8cadca4fed3e52ea704cebaddf776",
+    "testFilesPassed": 6,
+    "passed": 129,
+    "skipped": 43,
+    "skipReason": "The pre-existing wire-contract cases require their own installed driver.",
+    "apiTypecheck": "PASS",
+    "changedCodeFormatting": "PASS",
+    "migrationInventory": {
+      "source": "fef86312a04243baa8bfba7745dadb8c4079711e",
+      "passed": 10,
+      "routingMigrationSha256": "f00a57d1b9cda4b65726d95c0e68608a29c5c12352596bf4d2fe8298f0815a88"
+    }
+  },
+  "limits": [
+    "The current reviewer routing profile requires one unambiguous active pharmacist designation for the originating facility. The client cannot supply a facility.",
+    "The route expiry cases observe the immutable database cutoffs with the actual clock and authorized detail immediately before waiting. They assert the existing neutral 403 with no protected payload, decision or receipt after the cutoff. HTTP scheduling does not align a request to the exact subsecond equality instant.",
+    "The second-account case sequentially binds a different real Auth subject to the same underlying synthetic person. It first verifies native reviewer routing for that subject and then verifies the denied case actions and unchanged effects.",
+    "The offline cursor check exercises the actual envelope and the adapter's transfer and roster-revision handling with a controlled SQL response. The 26 installed route cases run through Fastify, the real T034 and T035 implementations, PostgreSQL and native Auth.",
+    "The receipt hashes identify retained private verification output. Hosted CI and independent technical review remain separate integration prerequisites.",
+    "The default source producer fails closed without authoritative proof. Issue #658 remains open. Clinical assessment remains not_fully_checked and clinical and production readiness remain NOT_APPROVED."
+  ]
+}

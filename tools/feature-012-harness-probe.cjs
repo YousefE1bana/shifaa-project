@@ -169,7 +169,11 @@ async function enrollTotp(person) {
     claims.amr.some(({ method, timestamp }) => method === 'totp' && Number.isInteger(timestamp)),
   );
   person.factor = factor.id;
-  if (process.env.F012_RECOVERY_MAIL === 'true' || process.env.F012_US1_CLINIC_NATIVE === '1') {
+  if (
+    process.env.F012_RECOVERY_MAIL === 'true' ||
+    process.env.F012_US1_CLINIC_NATIVE === '1' ||
+    process.env.F012_T036_ROUTE_CASES === '1'
+  ) {
     person.factorSecret = factor.totp.secret;
     person.refreshToken = verified.refresh_token;
   }
