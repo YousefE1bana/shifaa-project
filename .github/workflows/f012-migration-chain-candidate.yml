@@ -272,11 +272,12 @@ jobs:
           if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_cancel_effects.sql' 'supabase/migrations/*_f012_prescription_care_read.sql' services/api/src/adapters/postgres/feature-012-cancellation.ts services/api/src/adapters/postgres/feature-012-prescription-read.ts services/api/src/modules/feature-012/prescribing-runtime.ts services/api/src/modules/feature-012/prescriptions.ts services/api/src/routes/feature-012.ts services/api/test/support/feature-012-reviewer-scenario.ts; then
             exit 0
           fi
-          set +e
-          node tools/verify-feature-012-harness.mjs --prescription-lifecycle-routes > "$RUNNER_TEMP/prescription-lifecycle-routes.json"
-          result=$?
-          set -e
-          node --input-type=module - "$RUNNER_TEMP/prescription-lifecycle-routes.json" <<'NODE' > .tmp/f012-candidate-evidence/prescription-lifecycle-routes-summary.json
+          for mode in prescription-lifecycle-routes prescription-lifecycle-race; do
+            set +e
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
+            result=$?
+            set -e
+            node --input-type=module - "$RUNNER_TEMP/$mode.json" <<'NODE' > ".tmp/f012-candidate-evidence/$mode-summary.json"
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
           const run = JSON.parse(readFileSync(process.argv[2], 'utf8'));
@@ -290,7 +291,8 @@ jobs:
             sourceArchiveSha256: run.prescribingRoutes?.sourceSha256,
           }, null, 2));
           NODE
-          test "$result" -eq 0 || exit "$result"
+            test "$result" -eq 0 || exit "$result"
+          done
       - name: Verify the real Clinic native TOTP entry when affected
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

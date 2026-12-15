@@ -122,6 +122,7 @@ async function runInstalledReviewerCurrentness() {
   const revokedSigningReview = routeFlag === '--signing-revoked-reviewer';
   const signingCases = routeFlag === '--signing-service' || revokedSigningReview;
   const prescriptionLifecycleRoutes = routeFlag === '--prescription-lifecycle-routes';
+  const prescriptionLifecycleRace = routeFlag === '--prescription-lifecycle-race';
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
@@ -319,28 +320,71 @@ async function runInstalledReviewerCurrentness() {
       routeFailure = source ? code + ' ' + source[1] + ':' + source[2] : code;
     });
     const signingPredecessor =
-      signingCases && mechanismContext === 'W-NA'
+      (signingCases && mechanismContext === 'W-NA') || prescriptionLifecycleRoutes
         ? {
             root: randomUUID(),
             revision: randomUUID(),
+            encounter: prescriptionLifecycleRoutes ? randomUUID() : encounter,
           }
         : undefined;
     if (signingPredecessor) {
-      const { root, revision: signedRevision } = signingPredecessor;
+      const { root, revision: signedRevision, encounter: previousEncounter } = signingPredecessor;
+      const envelope = prescriptionLifecycleRoutes
+        ? createLocalFeature012PayloadProtection('synthetic-us1-v1', payloadKey).seal(
+            {
+              field: 'prescription_revision',
+              resourceId: signedRevision,
+              resourceVersion: 1,
+              retentionClass: 'PRESCRIPTION_DISPENSE',
+            },
+            encodeFeature012Canonical(revision),
+          )
+        : undefined;
       await fixtureWriter(async (tx) => {
+        if (prescriptionLifecycleRoutes) {
+          const appointmentId = randomUUID();
+          const [created] = await tx`INSERT INTO clinical.appointments
+            (id, patient_person_id, facility_id, doctor_person_id, schedule_id, starts_at, ends_at,
+              timezone_name, civil_date, local_start, fee_minor_units, currency_code, payment_method,
+              status, created_by_person_id, updated_by_person_id)
+            SELECT ${appointmentId}::uuid, appointment.patient_person_id, appointment.facility_id,
+              appointment.doctor_person_id, appointment.schedule_id, times.starts_at,
+              times.starts_at + (appointment.ends_at - appointment.starts_at), appointment.timezone_name,
+              appointment.civil_date + 7, appointment.local_start, appointment.fee_minor_units,
+              appointment.currency_code, appointment.payment_method, 'confirmed',
+              appointment.created_by_person_id, appointment.updated_by_person_id
+            FROM clinical.encounters source JOIN clinical.appointments appointment ON appointment.id = source.appointment_id
+            CROSS JOIN LATERAL (SELECT ((appointment.civil_date + 7) + appointment.local_start)
+              AT TIME ZONE appointment.timezone_name AS starts_at) times
+            WHERE source.id = ${encounter}::uuid RETURNING id`;
+          assert.ok(created);
+          await tx`UPDATE clinical.appointments SET status = 'checked_in' WHERE id = ${appointmentId}::uuid`;
+          await tx`SET LOCAL shifaa.clinic_internal_transition = 'f010_create_encounter'`;
+          await tx`UPDATE clinical.appointments SET status = 'in_consultation' WHERE id = ${appointmentId}::uuid`;
+          await tx`INSERT INTO clinical.encounters (id, patient_person_id, facility_id, appointment_id,
+            responsible_clinician_id, encounter_type, status, started_at)
+            SELECT ${previousEncounter}::uuid, patient_person_id, facility_id, ${appointmentId}::uuid,
+              responsible_clinician_id, encounter_type, status, started_at
+            FROM clinical.encounters WHERE id = ${encounter}::uuid AND status = 'open'`;
+          await tx`INSERT INTO clinical.encounter_participants (encounter_id, person_id, role_code, started_at)
+            VALUES (${previousEncounter}::uuid, ${prescriber}::uuid, 'responsible_clinician', clock_timestamp())`;
+        }
         // An admitted pre-T038 synthetic history row. It has no P3 producer
         // outturn, so both new drafts can lawfully capture the same zero set.
         await tx`INSERT INTO clinical.prescriptions (id, patient_id, encounter_id, facility_id,
           prescriber_user_id, prescriber_person_id, status, substitution_allowed, expires_at,
           current_revision_id, signed_revision_id)
-          VALUES (${root}::uuid,${patientId}::uuid,${encounter}::uuid,${facilityId}::uuid,
-            ${prescriberAuth.subject}::uuid,${prescriber}::uuid,'signed',false,clock_timestamp() + interval '1 day',
+          VALUES (${root}::uuid,${patientId}::uuid,${previousEncounter}::uuid,${facilityId}::uuid,
+            ${prescriberAuth.subject}::uuid,${prescriber}::uuid,'signed',false,
+            COALESCE(${envelope ? revision.expiresAt : null}::timestamptz, clock_timestamp() + interval '1 day'),
             ${signedRevision}::uuid,${signedRevision}::uuid)`;
         await tx`INSERT INTO clinical.prescription_revisions (id,prescription_id,prescription_version,actor_user_id,
           actor_person_id,content_digest,payload_contract_id,payload_key_ref,payload_nonce,payload_ciphertext,payload_auth_tag)
           VALUES (${signedRevision}::uuid,${root}::uuid,1,${prescriberAuth.subject}::uuid,${prescriber}::uuid,
-            decode(repeat('01',32),'hex'),'F012_PAYLOAD_AES_256_GCM_V1','synthetic-t039-predecessor',
-            decode(repeat('02',12),'hex'),decode('03','hex'),decode(repeat('04',16),'hex'))`;
+            decode(${envelope ? digest(revision) : '01'.repeat(32)},'hex'),
+            'F012_PAYLOAD_AES_256_GCM_V1',${envelope?.keyRef ?? 'synthetic-t039-predecessor'},
+            ${Buffer.from(envelope?.nonce ?? Buffer.alloc(12, 2))},
+            ${Buffer.from(envelope?.ciphertext ?? [3])},${Buffer.from(envelope?.authTag ?? Buffer.alloc(16, 4))})`;
         await tx`INSERT INTO clinical.f012_correction_permissions (deployment_id,admission_epoch,incoming_encounter_id,
           predecessor_prescription_id,patient_id,facility_id,prescribing_person_id,valid_from,valid_until,authority_ref)
           VALUES (${deploymentId}::uuid,${admissionEpoch}::uuid,${encounter}::uuid,${root}::uuid,
@@ -354,7 +398,7 @@ async function runInstalledReviewerCurrentness() {
       'accept-language': 'en-EG',
       'idempotency-key': randomUUID(),
     });
-    async function createReviewDraft() {
+    async function createReviewDraft(includePredecessor = true) {
       assert.ok(app);
       const created = await app.inject({
         method: 'POST',
@@ -362,12 +406,13 @@ async function runInstalledReviewerCurrentness() {
         payload: {
           ...revision,
           mechanismScenarioRef: scenario,
-          ...(signingPredecessor && {
-            replacementIntent: {
-              predecessorPrescriptionRef: signingPredecessor.root,
-              expectedPredecessorVersion: 1,
-            },
-          }),
+          ...(includePredecessor &&
+            signingPredecessor && {
+              replacementIntent: {
+                predecessorPrescriptionRef: signingPredecessor.root,
+                expectedPredecessorVersion: 1,
+              },
+            }),
         },
         headers: headers(),
       });
@@ -803,7 +848,7 @@ async function runInstalledReviewerCurrentness() {
         await repository.close();
       }
     }
-    async function runT040PrescriptionLifecycleRoutes() {
+    async function runT040PrescriptionLifecycleRoutes(normalRequestId: string) {
       assert.ok(app);
       const route = async (
         method: 'GET' | 'POST',
@@ -874,11 +919,32 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(signedRead.statusCode, 200);
       assert.equal(signedRead.json().prescriptionRef, originalId);
       assert.equal(signedRead.json().status, 'signed');
+      assert.ok(signingPredecessor);
+      const predecessorPath = `/v1/prescriptions/${signingPredecessor.root}`;
+      assert.equal(signedRead.json().predecessorRef, signingPredecessor.root);
+      const predecessor = await route('GET', predecessorPath, prescriberAuth!.token);
+      assert.equal(predecessor.statusCode, 200);
+      assert.equal(predecessor.json().successorRef, originalId);
+      await fixtureWriter(
+        (tx) => tx`
+        UPDATE clinical.encounter_participants SET ended_at = clock_timestamp()
+        WHERE encounter_id = ${signingPredecessor.encounter}::uuid AND person_id = ${prescriber}::uuid
+      `,
+      );
+      const hiddenLink = await route(
+        'GET',
+        `/v1/prescriptions/${originalId}`,
+        prescriberAuth!.token,
+      );
+      assert.equal(hiddenLink.statusCode, 200);
+      assert.equal(Object.hasOwn(hiddenLink.json(), 'predecessorRef'), false);
+      const hiddenRoot = await route('GET', predecessorPath, prescriberAuth!.token);
+      assert.ok([403, 404].includes(hiddenRoot.statusCode));
       const foreignRead = await route('GET', `/v1/prescriptions/${originalId}`, foreignAuth!.token);
       assert.ok([403, 404].includes(foreignRead.statusCode));
       assert.equal(Object.hasOwn(foreignRead.json(), 'prescription'), false);
 
-      const freshDraft = await createReviewDraft();
+      const freshDraft = await createReviewDraft(false);
       const cancelId = freshDraft.prescription.prescriptionRef as string;
       const cancelKey = randomUUID();
       const cancelBody = { reason: 'Synthetic T040 cancellation scenario' };
@@ -962,13 +1028,178 @@ async function runInstalledReviewerCurrentness() {
         WHERE prescription.id = ${cancelId}::uuid
       `;
       assert.equal(history?.intact, true);
+
+      const signedCancellation = {
+        'idempotency-key': randomUUID(),
+        'if-match': JSON.stringify(String(signed.prescription.version)),
+      };
+      const originalCancelPath = `/v1/prescriptions/${originalId}/cancel`;
+      const unauthorizedCancel = await route(
+        'POST',
+        originalCancelPath,
+        foreignAuth!.token,
+        signedCancellation,
+        cancelBody,
+      );
+      assert.ok([403, 404].includes(unauthorizedCancel.statusCode));
+
+      async function signedHistory() {
+        const [row] = await owner<
+          { records: object; rootStatus: string; normalState: string; cancellations: number }[]
+        >`
+          SELECT jsonb_build_object(
+            'revision', to_jsonb(revision), 'signature', to_jsonb(signature), 'control', to_jsonb(control),
+            'statements', (SELECT jsonb_agg(to_jsonb(statement) ORDER BY statement.id)
+              FROM clinical.medication_statements statement WHERE statement.prescription_id = root.id),
+            'case', to_jsonb(request) - ARRAY['state','version','updated_at'],
+            'lanes', (SELECT jsonb_agg(to_jsonb(lane) ORDER BY lane.id)
+              FROM clinical.override_review_lanes lane WHERE lane.request_id = request.id)
+          ) AS records, root.status AS "rootStatus", request.state AS "normalState",
+          (SELECT count(*)::integer FROM clinical.f012_prescription_cancellations cancel
+            WHERE cancel.prescription_id = root.id) AS cancellations
+          FROM clinical.prescriptions root
+          JOIN clinical.prescription_revisions revision ON revision.id = root.signed_revision_id
+          JOIN clinical.f012_prescription_signatures signature ON signature.signed_revision_id = revision.id
+          JOIN clinical.projection_controls control ON control.signed_revision_id = revision.id
+          JOIN clinical.override_requests request ON request.prescription_id = root.id
+          WHERE root.id = ${originalId}::uuid AND request.id = ${normalRequestId}::uuid
+        `;
+        assert.ok(row);
+        return row;
+      }
+
+      const beforeCancel = await signedHistory();
+      assert.equal(beforeCancel.rootStatus, 'signed');
+      assert.equal(beforeCancel.normalState, 'live');
+      assert.equal(beforeCancel.cancellations, 0);
+      await owner`CREATE FUNCTION f012_s4_fixture.fail_cancel_completion() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = '' AS $fn$
+        BEGIN RAISE EXCEPTION 'Synthetic cancellation receipt fault'; END;
+        $fn$`;
+      await owner`CREATE TRIGGER f012_fixture_fail_cancel_receipt BEFORE UPDATE ON platform.idempotency_records
+        FOR EACH ROW WHEN (NEW.state = 'completed' AND NEW.route_template = '/v1/prescriptions/{prescriptionId}/cancel')
+        EXECUTE FUNCTION f012_s4_fixture.fail_cancel_completion()`;
+      try {
+        const failed = await route(
+          'POST',
+          originalCancelPath,
+          prescriberAuth!.token,
+          signedCancellation,
+          cancelBody,
+        );
+        assert.equal(failed.statusCode, 503);
+        assert.deepEqual(await signedHistory(), beforeCancel);
+      } finally {
+        await owner`DROP TRIGGER f012_fixture_fail_cancel_receipt ON platform.idempotency_records`;
+      }
+
+      const finalCancel = await route(
+        'POST',
+        originalCancelPath,
+        prescriberAuth!.token,
+        signedCancellation,
+        cancelBody,
+      );
+      assert.equal(finalCancel.statusCode, 200, routeFailure ?? finalCancel.body);
+      assert.deepEqual(await signedHistory(), {
+        ...beforeCancel,
+        rootStatus: 'cancelled',
+        normalState: 'cancelled',
+        cancellations: 1,
+      });
+
+      await fixtureWriter(
+        (tx) => tx`
+        UPDATE auth.sessions SET not_after = clock_timestamp() WHERE id = ${prescriberAuth!.session}::uuid
+      `,
+      );
+      const revoked = await route(
+        'POST',
+        originalCancelPath,
+        prescriberAuth!.token,
+        signedCancellation,
+        cancelBody,
+      );
+      assert.ok([403, 404].includes(revoked.statusCode));
+      assert.equal((await signedHistory()).cancellations, 1);
+
       return [
         'direct-sign-route-commits-and-idempotently-replays-approved-prescription',
         'authorized-prescription-read-and-wrong-subject-denial',
         'direct-cancel-route-preserves-immutable-audit-outbox-and-receipt-history',
         'cancel-replay-changed-body-conflict-and-stale-version-conflict',
         'cancelled-prescription-cannot-be-signed-and-api-role-cannot-read-cancellation-evidence',
+        'post-sign-cancellation-retains-signed-history-and-terminalizes-normal-review',
+        'cancellation-receipt-fault-rolls-back-and-the-original-key-can-retry',
+        'cancellation-receipt-disclosure-denied-after-native-authority-loss',
+        'lineage-in-both-directions-requires-independent-care-on-the-related-root',
       ];
+    }
+
+    async function runT040PrescriptionLifecycleRace() {
+      assert.ok(app);
+      const { app: contender } = await buildApp({ config });
+      const originalId = prescription.prescriptionRef as string;
+      const path = `/v1/prescriptions/${originalId}`;
+      const expected = prescription.version as number;
+      const mutationHeaders = () => ({
+        ...headers(),
+        'if-match': JSON.stringify(String(expected)),
+      });
+      try {
+        const [sign, cancel] = await Promise.all([
+          app.inject({
+            method: 'POST',
+            url: path + '/sign',
+            headers: mutationHeaders(),
+            payload: {
+              evidenceRevision,
+              signatureConfirmation: true,
+              simulationConfirmation: true,
+            },
+          }),
+          contender.inject({
+            method: 'POST',
+            url: path + '/cancel',
+            headers: mutationHeaders(),
+            payload: { reason: 'Synthetic competing cancellation' },
+          }),
+        ]);
+        const signed = sign.statusCode === 200;
+        const cancelled = cancel.statusCode === 200;
+        assert.notEqual(signed, cancelled, 'Exactly one signed or cancelled');
+        assert.equal(signed ? cancel.statusCode : sign.statusCode, 409);
+        const [effect] = await owner<
+          {
+            status: string;
+            version: number;
+            signatures: number;
+            cancellations: number;
+            outbox: number;
+            receipts: number;
+          }[]
+        >`
+          SELECT root.status, root.version,
+            (SELECT count(*)::integer FROM clinical.f012_prescription_signatures signature WHERE signature.prescription_id = root.id) signatures,
+            (SELECT count(*)::integer FROM clinical.f012_prescription_cancellations cancellation WHERE cancellation.prescription_id = root.id) cancellations,
+            (SELECT count(*)::integer FROM platform.outbox_events outbox WHERE outbox.aggregate_id = root.id AND outbox.aggregate_version = root.version) outbox,
+            (SELECT count(*)::integer FROM platform.idempotency_records receipt WHERE receipt.resource_id = root.id
+              AND receipt.state = 'completed' AND receipt.route_template IN (
+                '/v1/prescriptions/{prescriptionId}/sign', '/v1/prescriptions/{prescriptionId}/cancel'
+              )) receipts
+          FROM clinical.prescriptions root WHERE root.id = ${originalId}::uuid`;
+        assert.deepEqual(effect, {
+          status: signed ? 'signed' : 'cancelled',
+          version: expected + 1,
+          signatures: Number(signed),
+          cancellations: Number(cancelled),
+          outbox: 1,
+          receipts: 1,
+        });
+        return ['independent-api-connections-serialize-sign-and-cancel'];
+      } finally {
+        await contender.close();
+      }
     }
 
     const routeActors = {
@@ -2035,6 +2266,9 @@ async function runInstalledReviewerCurrentness() {
       } finally {
         await repository.close();
       }
+      if (prescriptionLifecycleRace) {
+        return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRace() };
+      }
       if (signingCases) return { signingCases: await runT039SigningService() };
       return cases;
     }
@@ -3054,7 +3288,7 @@ async function runInstalledReviewerCurrentness() {
     assert.equal(decisionStored?.intact, true);
     cases.push('normal-approve-commits-synthetic-signature-and-immutable-claim-binding');
     if (prescriptionLifecycleRoutes) {
-      return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRoutes() };
+      return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRoutes(request) };
     }
     if (signingCases) return { signingCases: await runT039SigningService() };
     const terminal = {

@@ -6472,10 +6472,12 @@ const signingModes = new Set([
   '--signing-revoked-reviewer',
 ]);
 const lifecycleRouteMode = '--prescription-lifecycle-routes';
+const lifecycleRaceMode = '--prescription-lifecycle-race';
+const lifecycleModes = new Set([lifecycleRouteMode, lifecycleRaceMode]);
 
 function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, routeCases = false) {
   const signingCases = signingModes.has(process.argv[2]);
-  const lifecycleCases = process.argv[2] === lifecycleRouteMode;
+  const lifecycleCases = lifecycleModes.has(process.argv[2]);
   const revokedReview = process.argv[2] === '--signing-revoked-reviewer';
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
@@ -6547,7 +6549,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
         ...(signingCases
           ? [revokedReview ? '--signing-revoked-reviewer' : '--signing-service']
           : []),
-        ...(lifecycleCases ? [lifecycleRouteMode] : []),
+        ...(lifecycleCases ? [process.argv[2]] : []),
       ],
       routeCases || lifecycleCases ? { timeoutMs: 660_000 } : undefined,
     )
@@ -6597,7 +6599,11 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
   if (lifecycleCases) {
     const cases = result.reviewerCurrentness.prescriptionLifecycleRoutes;
     assert.ok(Array.isArray(cases), 'Missing installed T040 observations');
-    assert.equal(cases.length, 5, 'Expected every installed T040 observation');
+    assert.equal(
+      cases.length,
+      process.argv[2] === lifecycleRaceMode ? 1 : 9,
+      'Expected every installed T040 observation',
+    );
     assert.equal(new Set(cases).size, cases.length, 'Duplicate installed T040 observations');
     result.lifecycleCases = cases;
     return;
@@ -7012,6 +7018,7 @@ async function admit() {
     ['--signing-normal-service', 'N'],
     ['--signing-revoked-reviewer', 'N'],
     [lifecycleRouteMode, 'N'],
+    [lifecycleRaceMode, 'W-NA'],
   ]).get(onlyArgument);
   const reviewerRouteCases = onlyArgument === '--review-route-cases';
   const clinicNative = onlyArgument === '--clinic-native-auth';
@@ -7391,6 +7398,7 @@ async function admit() {
   if (signingModes.has(onlyArgument)) receipt.status = 'PASS_T039_INSTALLED_SIGNING_SERVICE';
   if (onlyArgument === lifecycleRouteMode)
     receipt.status = 'PASS_T040_INSTALLED_PRESCRIPTION_ROUTES';
+  if (onlyArgument === lifecycleRaceMode) receipt.status = 'PASS_T040_INSTALLED_PRESCRIPTION_RACE';
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
@@ -7590,12 +7598,11 @@ async function runNativeAdmission({
     return;
   }
   if (prescribingRoutes) {
-    stage =
-      process.argv[2] === lifecycleRouteMode
-        ? 'T040 installed prescription routes on admitted PostgreSQL and native Auth'
-        : reviewerCurrentness
-          ? 'T034 installed S4 on admitted PostgreSQL and native Auth'
-          : 'T027 App routes on admitted PostgreSQL and native Auth';
+    stage = lifecycleModes.has(process.argv[2])
+      ? 'T040 installed prescription routes on admitted PostgreSQL and native Auth'
+      : reviewerCurrentness
+        ? 'T034 installed S4 on admitted PostgreSQL and native Auth'
+        : 'T027 App routes on admitted PostgreSQL and native Auth';
     await runPrescribingRoutes(
       db,
       auth,
