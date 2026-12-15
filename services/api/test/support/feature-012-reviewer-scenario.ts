@@ -121,6 +121,7 @@ async function runInstalledReviewerCurrentness() {
   const routeCases = routeFlag === '--review-route-cases';
   const revokedSigningReview = routeFlag === '--signing-revoked-reviewer';
   const signingCases = routeFlag === '--signing-service' || revokedSigningReview;
+  const prescriptionLifecycleRoutes = routeFlag === '--prescription-lifecycle-routes';
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
@@ -801,6 +802,173 @@ async function runInstalledReviewerCurrentness() {
       } finally {
         await repository.close();
       }
+    }
+    async function runT040PrescriptionLifecycleRoutes() {
+      assert.ok(app);
+      const route = async (
+        method: 'GET' | 'POST',
+        urlPath: string,
+        token: string,
+        extra: Record<string, string> = {},
+        payload?: unknown,
+      ) =>
+        app!.inject({
+          method,
+          url: urlPath,
+          ...(payload === undefined ? {} : { payload }),
+          headers: {
+            authorization: 'Bearer ' + token,
+            'x-purpose': 'care',
+            'accept-language': 'en-EG',
+            ...extra,
+          },
+        });
+      const signBody = {
+        evidenceRevision,
+        signatureConfirmation: true,
+        simulationConfirmation: true,
+      };
+      const signKey = randomUUID();
+      const originalId = prescription.prescriptionRef as string;
+      const signedResponse = await route(
+        'POST',
+        `/v1/prescriptions/${originalId}/sign`,
+        prescriberAuth!.token,
+        { 'idempotency-key': signKey, 'if-match': JSON.stringify(String(prescription.version)) },
+        signBody,
+      );
+      assert.equal(signedResponse.statusCode, 200, routeFailure ?? signedResponse.body);
+      const signed = signedResponse.json();
+      assert.equal(signed.prescription.status, 'signed');
+      const [signHistory] = await owner<{ intact: boolean }[]>`
+        SELECT prescription.status = 'signed'
+          AND prescription.signed_revision_id = signature.signed_revision_id
+          AND signature.prescription_id = prescription.id
+          AND signature.signed_revision_id = ${signed.signedRevisionRef}::uuid
+          AND (SELECT count(*) FROM clinical.f012_prescription_signatures row
+            WHERE row.prescription_id = prescription.id) = 1
+          AND (SELECT count(*) FROM clinical.projection_controls control
+            WHERE control.prescription_id = prescription.id AND control.signed_revision_id = signature.signed_revision_id) = 1
+          AND (SELECT count(*) FROM platform.idempotency_records receipt
+            WHERE receipt.resource_id = prescription.id AND receipt.state = 'completed'
+              AND receipt.route_template = '/v1/prescriptions/{prescriptionId}/sign') >= 1 AS intact
+        FROM clinical.prescriptions prescription
+        JOIN clinical.f012_prescription_signatures signature ON signature.prescription_id = prescription.id
+        WHERE prescription.id = ${originalId}::uuid
+      `;
+      assert.equal(signHistory?.intact, true);
+      const signReplay = await route(
+        'POST',
+        `/v1/prescriptions/${originalId}/sign`,
+        prescriberAuth!.token,
+        { 'idempotency-key': signKey, 'if-match': JSON.stringify(String(prescription.version)) },
+        signBody,
+      );
+      assert.equal(signReplay.statusCode, 200);
+      assert.deepEqual(signReplay.json(), signed);
+      const signedRead = await route(
+        'GET',
+        `/v1/prescriptions/${originalId}`,
+        prescriberAuth!.token,
+      );
+      assert.equal(signedRead.statusCode, 200);
+      assert.equal(signedRead.json().prescriptionRef, originalId);
+      assert.equal(signedRead.json().status, 'signed');
+      const foreignRead = await route('GET', `/v1/prescriptions/${originalId}`, foreignAuth!.token);
+      assert.ok([403, 404].includes(foreignRead.statusCode));
+      assert.equal(Object.hasOwn(foreignRead.json(), 'prescription'), false);
+
+      const freshDraft = await createReviewDraft();
+      const cancelId = freshDraft.prescription.prescriptionRef as string;
+      const cancelKey = randomUUID();
+      const cancelBody = { reason: 'Synthetic T040 cancellation scenario' };
+      const cancelHeaders = {
+        'idempotency-key': cancelKey,
+        'if-match': JSON.stringify(String(freshDraft.prescription.version)),
+      };
+      const cancelledResponse = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        cancelHeaders,
+        cancelBody,
+      );
+      assert.equal(cancelledResponse.statusCode, 200, routeFailure ?? cancelledResponse.body);
+      const cancelled = cancelledResponse.json();
+      assert.equal(cancelled.prescription.status, 'cancelled');
+      const cancelReplay = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        cancelHeaders,
+        cancelBody,
+      );
+      assert.equal(cancelReplay.statusCode, 200);
+      assert.deepEqual(cancelReplay.json(), cancelled);
+      const reusedKey = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        cancelHeaders,
+        { reason: 'Synthetic changed reason' },
+      );
+      assert.equal(reusedKey.statusCode, 409);
+      const staleVersion = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        {
+          'idempotency-key': randomUUID(),
+          'if-match': JSON.stringify(String(freshDraft.prescription.version)),
+        },
+        cancelBody,
+      );
+      assert.equal(staleVersion.statusCode, 409);
+      const cancelRead = await route('GET', `/v1/prescriptions/${cancelId}`, prescriberAuth!.token);
+      assert.equal(cancelRead.statusCode, 200);
+      assert.equal(cancelRead.json().status, 'cancelled');
+      const signAfterCancel = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/sign`,
+        prescriberAuth!.token,
+        {
+          'idempotency-key': randomUUID(),
+          'if-match': JSON.stringify(String(cancelled.prescription.version)),
+        },
+        signBody,
+      );
+      assert.ok([403, 409].includes(signAfterCancel.statusCode));
+
+      await assert.rejects(
+        api`SELECT count(*) FROM clinical.f012_prescription_cancellations WHERE prescription_id = ${cancelId}::uuid`,
+        { code: '42501' },
+      );
+      const [history] = await owner<{ intact: boolean }[]>`
+        SELECT prescription.status = 'cancelled'
+          AND prescription.version = ${cancelled.prescription.version}
+          AND cancellation.prescription_id = prescription.id
+          AND cancellation.cancelled_version = prescription.version
+          AND cancellation.reason_contract_id = 'F012_PAYLOAD_AES_256_GCM_V1'
+          AND octet_length(cancellation.reason_ciphertext) > 0
+          AND event.action_code = 'prescription.cancelled'
+          AND outbox.payload = '{}'::jsonb
+          AND receipt.state = 'completed'
+          AND receipt.resource_id = prescription.id AS intact
+        FROM clinical.prescriptions prescription
+        JOIN clinical.f012_prescription_cancellations cancellation ON cancellation.prescription_id = prescription.id
+        JOIN audit.events event ON event.id = cancellation.id AND event.resource_id = prescription.id
+        JOIN platform.outbox_events outbox ON outbox.id = cancellation.outbox_id
+        JOIN platform.idempotency_records receipt ON receipt.id = cancellation.receipt_id
+        WHERE prescription.id = ${cancelId}::uuid
+      `;
+      assert.equal(history?.intact, true);
+      return [
+        'direct-sign-route-commits-and-idempotently-replays-approved-prescription',
+        'authorized-prescription-read-and-wrong-subject-denial',
+        'direct-cancel-route-preserves-immutable-audit-outbox-and-receipt-history',
+        'cancel-replay-changed-body-conflict-and-stale-version-conflict',
+        'cancelled-prescription-cannot-be-signed-and-api-role-cannot-read-cancellation-evidence',
+      ];
     }
 
     const routeActors = {
@@ -2885,6 +3053,9 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.equal(decisionStored?.intact, true);
     cases.push('normal-approve-commits-synthetic-signature-and-immutable-claim-binding');
+    if (prescriptionLifecycleRoutes) {
+      return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRoutes() };
+    }
     if (signingCases) return { signingCases: await runT039SigningService() };
     const terminal = {
       ...expected,

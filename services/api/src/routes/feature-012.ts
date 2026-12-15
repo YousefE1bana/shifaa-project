@@ -321,7 +321,7 @@ export async function registerFeature012LifecycleRoutes(
               'A current care purpose is required.',
             );
 
-          const resourceId = request.params[parameter];
+          const resourceId = request.params[parameter]?.toLowerCase();
           const language = request.headers['accept-language'] ?? 'ar-EG';
           const suppliedRequestId = request.headers['x-request-id'];
           const key = request.headers['idempotency-key'];

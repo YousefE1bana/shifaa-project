@@ -11,11 +11,18 @@ on:
       - 'supabase/migrations/20261112001205_f012_review.sql'
       - 'supabase/migrations/*_f012_signing.sql'
       - 'supabase/migrations/*_f012_signing_effects.sql'
+      - 'supabase/migrations/*_f012_cancel_effects.sql'
+      - 'supabase/migrations/*_f012_prescription_care_read.sql'
+      - 'services/api/src/adapters/postgres/feature-012-cancellation.ts'
+      - 'services/api/src/adapters/postgres/feature-012-prescription-read.ts'
+      - 'services/api/src/modules/feature-012/prescribing-runtime.ts'
+      - 'services/api/src/modules/feature-012/prescriptions.ts'
       - 'services/api/src/adapters/postgres/feature-012-signing.ts'
       - 'services/api/src/modules/feature-012/signing.ts'
       - 'services/api/src/modules/feature-012/signing.test.ts'
       - 'infra/db/tests/feature-012-prescribing-schema.sql'
       - 'infra/db/tests/feature-012-signing-schema.sql'
+      - 'infra/db/tests/feature-012-prescription-lifecycle-schema.sql'
       - 'infra/db/tests/feature-012-review-schema.sql'
       - 'supabase/migrations/20261112001217_f012_reviewer_authorization.sql'
       - 'supabase/migrations/*_f012_review_*.sql'
@@ -92,7 +99,7 @@ jobs:
           NODE
             test "$result" -eq 0 || exit "$result"
           done
-      - name: Verify T023, T032 and T038 schemas on fresh and existing installations
+      - name: Verify prescribing, review, signing and lifecycle schemas on fresh and existing installations
         run: |
           for mode in prescribing-schema prescribing-schema-upgrade review-schema review-schema-upgrade; do
             set +e
@@ -121,6 +128,11 @@ jobs:
               sqlExit: r.signingSchema.exit,
               sha256: r.signingSchema.sha256,
               passed: r.signingSchema.cases.filter(({ result }) => result === 'pass').length,
+            },
+            lifecycle: r.prescriptionLifecycleSchema && {
+              sqlExit: r.prescriptionLifecycleSchema.exit,
+              sha256: r.prescriptionLifecycleSchema.sha256,
+              cases: r.prescriptionLifecycleSchema.cases,
             },
             race: race && {
               distinctBackends: race.holderPid !== race.contenderPid,
@@ -253,6 +265,32 @@ jobs:
           NODE
             test "$result" -eq 0 || exit "$result"
           done
+      - name: Verify installed prescription lifecycle routes when affected
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_cancel_effects.sql' 'supabase/migrations/*_f012_prescription_care_read.sql' services/api/src/adapters/postgres/feature-012-cancellation.ts services/api/src/adapters/postgres/feature-012-prescription-read.ts services/api/src/modules/feature-012/prescribing-runtime.ts services/api/src/modules/feature-012/prescriptions.ts services/api/src/routes/feature-012.ts services/api/test/support/feature-012-reviewer-scenario.ts; then
+            exit 0
+          fi
+          set +e
+          node tools/verify-feature-012-harness.mjs --prescription-lifecycle-routes > "$RUNNER_TEMP/prescription-lifecycle-routes.json"
+          result=$?
+          set -e
+          node --input-type=module - "$RUNNER_TEMP/prescription-lifecycle-routes.json" <<'NODE' > .tmp/f012-candidate-evidence/prescription-lifecycle-routes-summary.json
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const run = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          assert.equal(run.base, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request.head.sha);
+          console.log(JSON.stringify({
+            testedHead: run.base,
+            status: run.status,
+            stage: run.stage,
+            preserved: run.preservation?.matches,
+            cases: run.prescribingRoutes?.lifecycleCases,
+            sourceArchiveSha256: run.prescribingRoutes?.sourceSha256,
+          }, null, 2));
+          NODE
+          test "$result" -eq 0 || exit "$result"
       - name: Verify the real Clinic native TOTP entry when affected
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

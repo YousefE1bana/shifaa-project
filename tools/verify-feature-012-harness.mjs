@@ -6471,9 +6471,11 @@ const signingModes = new Set([
   '--signing-normal-service',
   '--signing-revoked-reviewer',
 ]);
+const lifecycleRouteMode = '--prescription-lifecycle-routes';
 
 function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, routeCases = false) {
   const signingCases = signingModes.has(process.argv[2]);
+  const lifecycleCases = process.argv[2] === lifecycleRouteMode;
   const revokedReview = process.argv[2] === '--signing-revoked-reviewer';
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
@@ -6545,8 +6547,9 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
         ...(signingCases
           ? [revokedReview ? '--signing-revoked-reviewer' : '--signing-service']
           : []),
+        ...(lifecycleCases ? [lifecycleRouteMode] : []),
       ],
-      routeCases ? { timeoutMs: 660_000 } : undefined,
+      routeCases || lifecycleCases ? { timeoutMs: 660_000 } : undefined,
     )
       .toString()
       .trim()
@@ -6589,6 +6592,14 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
       'Every installed T039 observation',
     );
     assert.equal(new Set(result.signingCases).size, result.signingCases.length);
+    return;
+  }
+  if (lifecycleCases) {
+    const cases = result.reviewerCurrentness.prescriptionLifecycleRoutes;
+    assert.ok(Array.isArray(cases), 'Missing installed T040 observations');
+    assert.equal(cases.length, 5, 'Expected every installed T040 observation');
+    assert.equal(new Set(cases).size, cases.length, 'Duplicate installed T040 observations');
+    result.lifecycleCases = cases;
     return;
   }
   assert.equal(
@@ -6738,6 +6749,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
     // fresh run installs every migration before provisioning any fixture.
     if (upgrade) for (const path of signingAndLifecyclePaths) applyMigration(path);
     runSigningSchema(db);
+    runPrescriptionLifecycleSchema(db);
   }
 }
 
@@ -6762,6 +6774,29 @@ function runSigningSchema(db) {
   assert.ok(observed.stdout.split(/\r?\n/).includes('T038_COMPLETE'));
   assert.equal(cases.length, 24, 'Expected every T038 signing schema observation');
   assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
+}
+
+function runPrescriptionLifecycleSchema(db) {
+  const path = 'infra/db/tests/feature-012-prescription-lifecycle-schema.sql';
+  const bytes = readFileSync(safeSource(root, path));
+  const observed = observedSql(db, bytes);
+  const cases = [...observed.stdout.matchAll(/^T040\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm)].map(
+    ([, name, result]) => ({ name, result }),
+  );
+  receipt.prescriptionLifecycleSchema = {
+    path,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...observed,
+    cases,
+  };
+  assert.equal(observed.exit, 0, observed.stderr);
+  assert.ok(observed.stdout.split(/\r?\n/).includes('T040_SCHEMA_COMPLETE'));
+  assert.equal(cases.length, 6, 'Expected every T040 schema observation');
+  assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
+  assert.deepEqual(
+    cases.filter(({ result }) => result !== 'pass'),
+    [],
+  );
 }
 
 function runReviewerAuthorizationBoundary(db) {
@@ -6976,6 +7011,7 @@ async function admit() {
     ['--signing-service', 'W-NA'],
     ['--signing-normal-service', 'N'],
     ['--signing-revoked-reviewer', 'N'],
+    [lifecycleRouteMode, 'N'],
   ]).get(onlyArgument);
   const reviewerRouteCases = onlyArgument === '--review-route-cases';
   const clinicNative = onlyArgument === '--clinic-native-auth';
@@ -7353,6 +7389,8 @@ async function admit() {
   }
   if (reviewerRouteCases) receipt.status = 'PASS_T036_INSTALLED_REVIEW_ROUTE_CASES';
   if (signingModes.has(onlyArgument)) receipt.status = 'PASS_T039_INSTALLED_SIGNING_SERVICE';
+  if (onlyArgument === lifecycleRouteMode)
+    receipt.status = 'PASS_T040_INSTALLED_PRESCRIPTION_ROUTES';
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
@@ -7552,9 +7590,12 @@ async function runNativeAdmission({
     return;
   }
   if (prescribingRoutes) {
-    stage = reviewerCurrentness
-      ? 'T034 installed S4 on admitted PostgreSQL and native Auth'
-      : 'T027 App routes on admitted PostgreSQL and native Auth';
+    stage =
+      onlyArgument === lifecycleRouteMode
+        ? 'T040 installed prescription routes on admitted PostgreSQL and native Auth'
+        : reviewerCurrentness
+          ? 'T034 installed S4 on admitted PostgreSQL and native Auth'
+          : 'T027 App routes on admitted PostgreSQL and native Auth';
     await runPrescribingRoutes(
       db,
       auth,
