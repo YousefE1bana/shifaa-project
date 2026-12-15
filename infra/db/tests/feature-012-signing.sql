@@ -66,6 +66,10 @@ FROM pg_class
 WHERE oid IN ('clinical.prescriptions'::regclass, 'clinical.prescription_revisions'::regclass,
   'clinical.prescription_items'::regclass, 'audit.signature_evidence'::regclass,
   :'f_statement_table'::regclass, :'f_control_table'::regclass);
+SELECT format(
+  'SELECT pg_temp.t037_require(''prescribed-statement-target-exists'', count(*) = 1) FROM %s WHERE id = %L',
+  :'f_statement_table'::regclass, :'f_statement'::uuid)
+\gexec
 
 SET SESSION AUTHORIZATION shifaa_api;
 SELECT platform.f012_lock_admission_v1(:'f_deployment', :'f_epoch', false);
@@ -89,6 +93,9 @@ SELECT pg_temp.t037_require('api-cannot-fabricate-signature-directly',
   pg_temp.t037_insert_denied('audit.signature_evidence'::regclass));
 SELECT pg_temp.t037_require('api-cannot-emit-prescribed-statement-directly',
   pg_temp.t037_insert_denied(:'f_statement_table'::regclass));
+SELECT pg_temp.t037_require('api-cannot-rewrite-prescribed-statement-directly',
+  pg_temp.t037_blocked(format('UPDATE %s SET id = id WHERE id = %L',
+    :'f_statement_table'::regclass, :'f_statement'::uuid)));
 SELECT pg_temp.t037_require('api-cannot-create-projection-root-directly',
   pg_temp.t037_insert_denied(:'f_control_table'::regclass));
 SELECT pg_temp.t037_require('api-cannot-supersede-signed-prescription-directly',
