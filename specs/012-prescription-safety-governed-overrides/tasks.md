@@ -302,9 +302,10 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Depends on: `T005, T007, T036`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t041.json` — Both locales show minimal discover data, held assignment/expiry/current lane and explicit independent decision; denied/released/revoked/conflict/uncertain states block action; no medication-history browsing or dispense controls; AC-05, AC-06, AC-08, AC-15.
 
-- [ ] T042 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-I18N-001, NFR-A11Y-001] Extend Clinic warnings/normal request/current review status and separate sign/cancel controls with approved safety anatomy and correction/rejection/expiry recovery — `apps/clinic/src/app/prescriptions/PrescriptionWorkspace.tsx`
+- [x] T042 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-I18N-001, NFR-A11Y-001] Extend Clinic warnings/normal request/current review status and separate sign/cancel controls with approved safety anatomy and correction/rejection/expiry recovery — `apps/clinic/src/app/prescriptions/PrescriptionWorkspace.tsx`
   - Depends on: `T028, T036, T039, T040`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t042.json` — No acknowledgement clears contraindication; required W-M/W-NA/N fields exact, no invented monitoring advice; fresh linked request after rejection/expiry, current-source refresh before action, historical non-use warnings; AC-02, AC-04, AC-05, AC-15.
+  - [Protected integration and engineering acceptance](evidence/implementation/t042-integration.md) records the installed and browser results, protected CI and primary reconciliation.
 
 - [ ] T043 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-I18N-001, NFR-A11Y-001] Test both Clinic and Pharmacy normal flows in Arabic/English with keyboard, focus return, disclosure minimization and held-assignment/conflict/rejection recovery — `apps/pharmacy/test/feature-012-review.test.tsx`, `apps/clinic/test/feature-012-normal-review.test.tsx`, `tests/e2e/feature-012-normal-review.spec.ts`
   - Depends on: `T041, T042`
