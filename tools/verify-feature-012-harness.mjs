@@ -6466,8 +6466,15 @@ async function runPrescribingRoutes(
   });
 }
 
+const signingModes = new Set([
+  '--signing-service',
+  '--signing-normal-service',
+  '--signing-revoked-reviewer',
+]);
+
 function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, routeCases = false) {
-  const signingCases = ['--signing-service', '--signing-normal-service'].includes(process.argv[2]);
+  const signingCases = signingModes.has(process.argv[2]);
+  const revokedReview = process.argv[2] === '--signing-revoked-reviewer';
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
   const installed = observedSql(db, bytes);
@@ -6535,7 +6542,9 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
         ...command.slice(0, -1),
         context,
         ...(routeCases ? ['--review-route-cases'] : []),
-        ...(signingCases ? ['--signing-service'] : []),
+        ...(signingCases
+          ? [revokedReview ? '--signing-revoked-reviewer' : '--signing-service']
+          : []),
       ],
       routeCases ? { timeoutMs: 660_000 } : undefined,
     )
@@ -6576,7 +6585,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
     result.signingCases = result.reviewerCurrentness.signingCases;
     assert.equal(
       result.signingCases?.length,
-      mechanismContext === 'W-NA' ? 9 : 8,
+      revokedReview ? 2 : mechanismContext === 'W-NA' ? 10 : 9,
       'Every installed T039 observation',
     );
     assert.equal(new Set(result.signingCases).size, result.signingCases.length);
@@ -6962,6 +6971,7 @@ async function admit() {
     ['--review-warning-no-monitoring', 'W-NA'],
     ['--signing-service', 'W-NA'],
     ['--signing-normal-service', 'N'],
+    ['--signing-revoked-reviewer', 'N'],
   ]).get(onlyArgument);
   const reviewerRouteCases = onlyArgument === '--review-route-cases';
   const clinicNative = onlyArgument === '--clinic-native-auth';
@@ -7338,8 +7348,7 @@ async function admit() {
         : 'PASS_T035_INSTALLED_WARNING_EFFECTS';
   }
   if (reviewerRouteCases) receipt.status = 'PASS_T036_INSTALLED_REVIEW_ROUTE_CASES';
-  if (['--signing-service', '--signing-normal-service'].includes(onlyArgument))
-    receipt.status = 'PASS_T039_INSTALLED_SIGNING_SERVICE';
+  if (signingModes.has(onlyArgument)) receipt.status = 'PASS_T039_INSTALLED_SIGNING_SERVICE';
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {

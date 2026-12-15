@@ -232,7 +232,7 @@ jobs:
           if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_signing*.sql' services/api/src/modules/feature-012/signing.ts services/api/src/adapters/postgres/feature-012-signing.ts services/api/test/support/feature-012-reviewer-scenario.ts; then
             exit 0
           fi
-          for mode in signing-service signing-normal-service; do
+          for mode in signing-service signing-normal-service signing-revoked-reviewer; do
             set +e
             node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
             result=$?

@@ -119,7 +119,8 @@ async function runInstalledReviewerCurrentness() {
   assert.equal(process.cwd(), '/tmp/f012-core-api');
   const [system, instanceId, mechanismContext = 'N', routeFlag] = process.argv.slice(2);
   const routeCases = routeFlag === '--review-route-cases';
-  const signingCases = routeFlag === '--signing-service';
+  const revokedSigningReview = routeFlag === '--signing-revoked-reviewer';
+  const signingCases = routeFlag === '--signing-service' || revokedSigningReview;
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
@@ -509,6 +510,28 @@ async function runInstalledReviewerCurrentness() {
       };
       try {
         const before = await read();
+        await assert.rejects(api`SELECT count(*) FROM clinical.f012_signing_commits`, {
+          code: '42501',
+        });
+        observed.push('api-role-cannot-read-signing-commit-rows-directly');
+        if (revokedSigningReview) {
+          await owner.begin(async (tx) => {
+            const generation = await rosterWriter(tx);
+            const [revoked] = await tx`UPDATE clinical.f012_reviewer_designations designation
+              SET revoked_at = clock_timestamp(), revocation_ref = ${prescriber}::uuid,
+                revocation_manifest_digest = repeat('c', 64)
+              FROM clinical.f012_reviewer_roster_versions roster
+              WHERE designation.roster_version_id = roster.id AND roster.revision = 3
+                AND designation.person_id = ${reviewer}::uuid AND designation.revoked_at IS NULL
+              RETURNING designation.id`;
+            assert.ok(revoked);
+            await rosterWriter(tx, generation);
+          });
+          await assert.rejects(signing.signPrescription(request, body, ifMatch), { status: 403 });
+          assert.deepEqual(await read(), before);
+          observed.push('revoked-reviewer-designation-denies-reliance-without-effect');
+          return observed;
+        }
         await assert.rejects(signing.signPrescription(request, body, '"2147483646"'), {
           code: 'version-conflict',
         });
