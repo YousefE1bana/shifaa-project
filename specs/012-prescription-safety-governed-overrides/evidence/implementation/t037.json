@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "task": "T037",
+  "issue": 548,
+  "base": "fbbecc459832deb0bc7d11216efe32d5cbbdd974",
+  "handoffBaseline": "fa5c571fc5988be0a7e8cc42b3e5e785f0b44465",
+  "authoredSource": "97bcb5b9004ee8ed7979cddd60273042e7c6779b",
+  "status": "TESTS_AUTHORED_INTEGRATION_PENDING",
+  "acceptanceCriteria": ["AC-02", "AC-05", "AC-09", "AC-10", "AC-12", "AC-13"],
+  "artifacts": [
+    {
+      "path": "services/api/test/feature-012-signing.integration.test.ts",
+      "sha256": "58c1ff7628ee2bef12700b8fc6ad47f9c9cffaf776e00d0c6b1dd2c07e48ca76",
+      "authoredCases": 7,
+      "scope": "Sign denial and root-write rollback, original-person correction, atomic P2/P3 and initial control root, exact receipt replay, no-release visibility, competing sign sessions, cancel-first and lineage privacy."
+    },
+    {
+      "path": "infra/db/tests/feature-012-signing.sql",
+      "sha256": "83c9239fed08cac4a26f8795c46bf16af6e92bb41b870ae4112c65e72399e05a",
+      "authoredAssertions": 16,
+      "scope": "Prove fixture provenance and forced RLS, deny direct signature, signed-history, prescribed-statement and projection-root changes, and enforce cross-facility signed-record denial under actual non-owner session roles."
+    }
+  ],
+  "verification": {
+    "typescript": {
+      "source": "ec5e07dc116c0720407ddf2be28b7ff7b0df76d7",
+      "command": "pnpm --filter @shifaa/api typecheck",
+      "exit": 0
+    },
+    "focusedVitest": {
+      "source": "ec5e07dc116c0720407ddf2be28b7ff7b0df76d7",
+      "command": "pnpm exec vitest run --maxWorkers=1 services/api/test/feature-012-signing.integration.test.ts services/api/src/routes/feature-012.contract.test.ts",
+      "exit": 0,
+      "passed": 1,
+      "skipped": 50,
+      "skipScope": "Seven installed signing cases and 43 pre-existing route contract cases require admitted runtime drivers."
+    },
+    "explicitOptIn": {
+      "source": "ec5e07dc116c0720407ddf2be28b7ff7b0df76d7",
+      "command": "F012_T037_INSTALLED=1 pnpm exec vitest run --maxWorkers=1 services/api/test/feature-012-signing.integration.test.ts",
+      "exit": 1,
+      "failed": 7,
+      "observed": "T037 requires the admitted loopback fixture runner",
+      "meaning": "Expected fixture-boundary RED. No request reached a runtime sign or cancel endpoint."
+    },
+    "directSqlRuntime": {
+      "status": "UNEXECUTED",
+      "reason": "Requires committed disposable signed fixtures, exact installed P3 and projection-control relations, and the owning harness. T037 authors the assertions before T038 to T040 implementation."
+    }
+  },
+  "limits": [
+    "The API runner must dispatch against the actual installed app with genuine native authority and use separate committed SQL readback. The root fault and competing-session observations require runtime evidence independent of HTTP status.",
+    "No installed signing, cancellation, P2/P3, disclosure or RLS pass is claimed. T044 owns the integrated US2 checkpoint.",
+    "Issue #658 remains open. Clinical assessment remains not_fully_checked. Clinical and production readiness remain NOT_APPROVED."
+  ]
+}
