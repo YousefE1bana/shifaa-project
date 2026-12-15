@@ -980,7 +980,7 @@ async function runInstalledReviewerCurrentness() {
                         JOIN platform.outbox_events event ON event.id=obligation.outbox_event_id
                         WHERE obligation.case_id IN (${currentIssueId}::uuid, ${currentRequestId ?? randomUUID()}::uuid)) AS outbox,
                       (SELECT count(*)::int FROM platform.idempotency_records
-                        WHERE route = ANY(${reviewRoutes}::text[])) AS receipts
+                        WHERE route_template = ANY(${reviewRoutes}::text[])) AS receipts
                   `;
                   value = counts;
                   break;
@@ -1046,11 +1046,11 @@ async function runInstalledReviewerCurrentness() {
                   if (tick.milliseconds > 100) await delay(1010 - tick.milliseconds);
                   const [fixture] = await owner<{ changed: string }[]>`
                     UPDATE auth.mfa_amr_claims
-                    SET created_at = date_trunc('second', clock_timestamp())
+                    SET updated_at = date_trunc('second', clock_timestamp())
                       - ${Math.trunc(target / 1000)}::bigint * interval '1 second'
                     WHERE session_id = ${routeActors.reviewer.session}::uuid
                       AND authentication_method = 'totp'
-                    RETURNING created_at::text AS changed
+                    RETURNING updated_at::text AS changed
                   `;
                   assert.ok(fixture, 'The admitted Auth AMR row must identify this session');
                   const refreshed = await refreshReviewFixtureSession(

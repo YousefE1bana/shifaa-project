@@ -6493,13 +6493,12 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
   assert.equal(approvalHash, 'bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5');
   result.sourceSha256 = stageLinkedCoreApi(probe, [
     entry,
+    'services/api/test/support/feature-012-review-route-authority.ts',
+    'services/api/test/support/feature-012-review-native-fixture.ts',
     ...(routeCases
       ? [
           'services/api/test/feature-012-normal-review.integration.test.ts',
           'services/api/test/support/feature-012-review-routes-scenario.ts',
-          'services/api/test/support/feature-012-review-route-authority.ts',
-          'services/api/test/support/feature-012-review-native-fixture.ts',
-          'services/api/test/support/feature-012-review-native-fixture.ts',
           'tools/feature-012-harness-probe.cjs',
         ]
       : []),

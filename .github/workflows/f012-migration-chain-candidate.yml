@@ -23,6 +23,7 @@ on:
       - 'services/api/test/support/feature-012-reviewer-scenario.ts'
       - 'services/api/test/support/feature-012-review-routes-scenario.ts'
       - 'services/api/test/support/feature-012-review-route-authority.ts'
+      - 'services/api/test/support/feature-012-review-native-fixture.ts'
       - 'services/api/test/feature-012-normal-review.integration.test.ts'
       - 'services/api/test/support/feature-012-draft-scenario.ts'
       - 'supabase/migrations/20261112001210_f012_receipt_executor_isolation.sql'
@@ -176,7 +177,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          review_routes=(services/api/src/routes/feature-012.ts services/api/src/modules/feature-012/review-runtime.ts services/api/test/feature-012-normal-review.integration.test.ts services/api/test/support/feature-012-review-routes-scenario.ts services/api/test/support/feature-012-review-route-authority.ts)
+          review_routes=(services/api/src/routes/feature-012.ts services/api/src/modules/feature-012/review-runtime.ts services/api/test/feature-012-normal-review.integration.test.ts services/api/test/support/feature-012-review-routes-scenario.ts services/api/test/support/feature-012-review-route-authority.ts services/api/test/support/feature-012-review-native-fixture.ts)
           if git diff --quiet "$BASE_SHA" HEAD -- supabase/migrations/20261112001217_f012_reviewer_authorization.sql 'supabase/migrations/*_f012_review_*.sql' 'services/api/src/adapters/postgres/feature-012-review-*.ts' services/api/src/modules/feature-012/reviews.ts 'infra/db/tests/feature-012-reviewer-*.sql' services/api/src/adapters/postgres/feature-012-review.ts 'services/api/src/modules/feature-012/reviewer-authorization*.ts' services/api/test/support/feature-012-reviewer-scenario.ts services/api/test/support/feature-012-draft-scenario.ts "${review_routes[@]}"; then
             exit 0
           fi
