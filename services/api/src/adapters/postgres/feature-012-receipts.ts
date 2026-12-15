@@ -182,9 +182,10 @@ async function retainWorkforce(
   await continuity.retain(tx, context, 'workforce_sensitive');
 }
 
-export function postgresFeature012ReviewRead(
+export function postgresFeature012WorkforceRead(
   repository: PostgresIdentityRepository,
   continuity: PostgresIdentityContinuityService,
+  role: 'CLN' | 'PHA',
 ) {
   return async <T>(
     context: ServerVerifiedNativeContext,
@@ -199,7 +200,7 @@ export function postgresFeature012ReviewRead(
                           set_config('statement_timeout', ${statementBudget(5_000)}, true),
                           set_config('lock_timeout', '2000', true)`;
           await retainSourceCapture(tx, context);
-          await retainWorkforce(tx, continuity, context, 'PHA');
+          await retainWorkforce(tx, continuity, context, role);
           const response = await read(tx);
           await continuity.retain(tx, context, 'workforce_sensitive');
           return response;

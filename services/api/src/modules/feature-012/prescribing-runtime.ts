@@ -6,18 +6,43 @@ import { encodeFeature012Canonical, type PrescribingFixtureInput } from '@shifaa
 import type { ContinuityAuthPort } from '@shifaa/auth';
 import type { TransactionSql } from 'postgres';
 
-import { createPostgresFeature012Coordinator } from '../../adapters/postgres/feature-012-receipts.js';
+import {
+  postgresCancellationStore,
+  resolveCancellationScope,
+} from '../../adapters/postgres/feature-012-cancellation.js';
+import {
+  readCarePrescription,
+  resolveCareReadFacility,
+} from '../../adapters/postgres/feature-012-prescription-read.js';
 import { postgresPrescribingStore } from '../../adapters/postgres/feature-012-prescriptions.js';
+import {
+  createPostgresFeature012Coordinator,
+  postgresFeature012WorkforceRead,
+} from '../../adapters/postgres/feature-012-receipts.js';
+import {
+  postgresSigningStore,
+  resolveSigningScope,
+} from '../../adapters/postgres/feature-012-signing.js';
 import { retainSourceCapture } from '../../adapters/postgres/feature-012-source-fence.js';
 import type { PostgresIdentityContinuityService } from '../../adapters/postgres/identity-continuity-service.js';
 import type { PostgresIdentityRepository } from '../../adapters/postgres/identity-repository.js';
 import { PostgresIdempotencyStore } from '../../adapters/postgres/idempotency-store.js';
 import type { ApiConfig } from '../../config.js';
 import { ApiPolicyError, deny } from '../identity-onboarding/errors.js';
-import type { Feature012PrescribingRoutes } from '../../routes/feature-012.js';
+import type {
+  Feature012LifecycleAction,
+  Feature012LifecycleRoutes,
+  Feature012PrescribingAction,
+  Feature012PrescribingRoutes,
+} from '../../routes/feature-012.js';
 import { verifyNativeAuthorityContext } from './native-authority.js';
 import { createLocalFeature012PayloadProtection } from './protection.js';
-import { createPrescriptionService } from './prescriptions.js';
+import {
+  createCancellationService,
+  createPrescriptionService,
+  type PrescribingScope,
+} from './prescriptions.js';
+import { createSigningService } from './signing.js';
 import type { PrescribingEvidenceReader, PrescribingSource } from './evidence.js';
 
 export type PrescribingFixtureEvidence = (
@@ -61,7 +86,7 @@ export function postgresPrescribingRoutes(input: {
   repository: PostgresIdentityRepository;
   continuity: PostgresIdentityContinuityService;
   fixtureEvidence?: PrescribingFixtureEvidence;
-}): Feature012PrescribingRoutes {
+}): Feature012PrescribingRoutes & { lifecycle: Feature012LifecycleRoutes } {
   const { config, auth, repository, continuity, fixtureEvidence } = input;
   const admission = config.f012WriterAdmission;
   const profile = config.f012Us1Synthetic;
@@ -94,61 +119,97 @@ export function postgresPrescribingRoutes(input: {
       : store,
     approvedFixtures: readApprovedFixtures(),
   });
+  const { signPrescription } = createSigningService({
+    coordinator,
+    store: postgresSigningStore(protection),
+  });
+  const cancelPrescription = createCancellationService({
+    coordinator,
+    store: postgresCancellationStore(protection),
+  });
+  const readCare = postgresFeature012WorkforceRead(repository, continuity, 'CLN');
+  const instanceId = profile.instanceId;
+  const deployment = admission;
 
-  return {
-    service,
-    async resolveScope(token, action, resourceId) {
-      const claims = await auth.verifyAccessToken(token);
-      if (!claims) throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
-      if (claims.aal !== 2) {
-        throw new ApiPolicyError('mfa-required', 403, 'Complete the required verification.');
-      }
-      const basis = await repository.transaction(() =>
-        repository.withExistingRawTransaction(async (tx) => {
-          await retainSourceCapture(tx, admission);
-          const [actor] = await tx<{ personId: string | null }[]>`
+  async function resolveWith<T extends { facilityId: string }>(
+    token: string,
+    action: Feature012PrescribingAction | Feature012LifecycleAction,
+    resourceId: string,
+    resolve: (tx: TransactionSql) => Promise<T | undefined>,
+  ) {
+    const claims = await auth.verifyAccessToken(token);
+    if (!claims) throw new ApiPolicyError('authentication-required', 401, 'Sign in to continue.');
+    if (claims.aal !== 2) {
+      throw new ApiPolicyError('mfa-required', 403, 'Complete the required verification.');
+    }
+    const basis = await repository.transaction(() =>
+      repository.withExistingRawTransaction(async (tx) => {
+        await retainSourceCapture(tx, deployment);
+        const [actor] = await tx<{ personId: string | null }[]>`
           SELECT platform.resolve_person_id(${claims.subjectId}::uuid) AS "personId"
         `;
-          if (!actor?.personId) deny();
-          await tx`SELECT set_config('shifaa.person_id', ${actor.personId}, true),
+        if (!actor?.personId) deny();
+        await tx`SELECT set_config('shifaa.person_id', ${actor.personId}, true),
           set_config('shifaa.principal', ${claims.subjectId}, true),
+          set_config('shifaa.session_id', ${claims.sessionId}, true),
           set_config('shifaa.actor_role', 'CLN', true), set_config('shifaa.aal', '2', true),
           set_config('shifaa.purposes', 'care', true), set_config('shifaa.case_id', ${resourceId}, true),
           set_config('shifaa.action', ${action}, true)`;
-          const [scope] = await tx<
-            {
-              encounterId: string;
-              patientId: string;
-              managedPatientId: string;
-              facilityId: string;
-            }[]
-          >`
+        const scope = await resolve(tx);
+        if (!scope) deny();
+        return { ...scope, personId: actor.personId };
+      }),
+    );
+    const { personId, facilityId, ...scope } = basis;
+    // Use the claims already verified for this exact token. The coordinator
+    // independently retains the provider session on its mutation connection.
+    const context = await verifyNativeAuthorityContext(
+      { verifyAccessToken: async () => claims },
+      token,
+      {
+        ...deployment,
+        instanceId,
+        personId,
+        facilityId,
+        purpose: 'care',
+        action,
+        caseId: resourceId,
+      },
+      'workforce_sensitive',
+    );
+    return { ...scope, context };
+  }
+
+  return {
+    service,
+    resolveScope(token, action, resourceId) {
+      return resolveWith(token, action, resourceId, async (tx) => {
+        const [scope] = await tx<(Omit<PrescribingScope, 'context'> & { facilityId: string })[]>`
           SELECT * FROM clinical.f012_resolve_prescribing_scope_v1(
-            ${admission.deploymentId}::uuid, ${admission.admissionEpoch}::uuid
+            ${deployment.deploymentId}::uuid, ${deployment.admissionEpoch}::uuid
           )
         `;
-          if (!scope) deny();
-          return { ...scope, personId: actor.personId };
-        }),
-      );
-      const { personId, facilityId, ...scope } = basis;
-      // Use the claims already verified for this exact token. The coordinator
-      // independently retains the provider session on its mutation connection.
-      const context = await verifyNativeAuthorityContext(
-        { verifyAccessToken: async () => claims },
-        token,
-        {
-          ...admission,
-          instanceId: profile.instanceId,
-          personId,
-          facilityId,
-          purpose: 'care',
-          action,
-          caseId: resourceId,
-        },
-        'workforce_sensitive',
-      );
-      return { ...scope, context };
+        return scope;
+      });
+    },
+    lifecycle: {
+      resolveScope(token, action, resourceId) {
+        const resolve =
+          action === 'signPrescription' ? resolveSigningScope : resolveCancellationScope;
+        return resolveWith(token, action, resourceId, (tx) => resolve(tx, deployment));
+      },
+      async resolveReadContext(token, resourceId) {
+        const { context } = await resolveWith(token, 'getPrescription', resourceId, async (tx) => {
+          const facilityId = await resolveCareReadFacility(tx, deployment);
+          return facilityId ? { facilityId } : undefined;
+        });
+        return context;
+      },
+      getPrescription(context) {
+        return readCare(context, (tx) => readCarePrescription(tx, context, protection));
+      },
+      signPrescription,
+      cancelPrescription,
     },
   };
 }

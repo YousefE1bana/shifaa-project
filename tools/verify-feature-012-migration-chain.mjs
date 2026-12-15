@@ -137,6 +137,14 @@ const additions = new Map([
     `${directory}/20261112001232_f012_signing_effects.sql`,
     '2852c6b7fe7f1fcc555280b0a42e9e9cba0fcf152a4e26f4af4a3058d716cb61',
   ],
+  [
+    `${directory}/20261112001233_f012_cancel_effects.sql`,
+    '4beb000ab8bf0e601dc32ada30595ec51ca281592b3e45ce6d40f7e9dc57a7dd',
+  ],
+  [
+    `${directory}/20261112001234_f012_prescription_care_read.sql`,
+    'd3c4077ec5f50c333c2c14f0f19f385978c44e0492b31821e3f0d955f5e41eee',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
