@@ -248,7 +248,7 @@ FROM pg_class WHERE oid IN ('clinical.f012_prescription_signatures'::regclass,
 SET SESSION AUTHORIZATION authenticated;
 SELECT pg_temp.t038_check('patient-client-cannot-read-unreleased-projections', bool_and(
   pg_temp.t038_rejected(format('SELECT count(*) FROM %s', rel), '42501')))
-FROM unnest(ARRAY['clinical.medication_statements','clinical.projection_controls']::regclass[]) rel;
+FROM unnest(ARRAY['clinical.medication_statements','clinical.projection_controls']) rel;
 RESET SESSION AUTHORIZATION;
 
 SELECT 'T038_COMPLETE';

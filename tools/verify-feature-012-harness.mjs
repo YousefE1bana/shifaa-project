@@ -6713,7 +6713,10 @@ function runSigningSchema(db) {
   const path = 'infra/db/tests/feature-012-signing-schema.sql';
   const bytes = readFileSync(safeSource(root, path));
   assert.match(db.system, /^\d+$/);
-  const observed = observedSql(db, Buffer.concat([Buffer.from(`\\set f_system ${db.system}\n`), bytes]));
+  const observed = observedSql(
+    db,
+    Buffer.concat([Buffer.from(`\\set f_system ${db.system}\n`), bytes]),
+  );
   const cases = [...observed.stdout.matchAll(/^T038\|([a-z0-9_-]+)\|(pass)\r?$/gm)].map(
     ([, name, result]) => ({ name, result }),
   );
