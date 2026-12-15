@@ -6574,7 +6574,11 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
   );
   if (signingCases) {
     result.signingCases = result.reviewerCurrentness.signingCases;
-    assert.equal(result.signingCases?.length, 6, 'Every installed T039 observation');
+    assert.equal(
+      result.signingCases?.length,
+      mechanismContext === 'W-NA' ? 9 : 8,
+      'Every installed T039 observation',
+    );
     assert.equal(new Set(result.signingCases).size, result.signingCases.length);
     return;
   }
