@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "task": "T039",
+  "issue": 550,
+  "status": "LOCAL_CANDIDATE_VERIFIED_INTEGRATION_PENDING",
+  "base": "76599033d7b45942309bf66bf2a148be58bf8f63",
+  "source": "74632885745a412e241d71c35b24b3512069e713",
+  "acceptanceCriteria": ["AC-02", "AC-05", "AC-09", "AC-10", "AC-12", "AC-13"],
+  "migration": {
+    "path": "supabase/migrations/20261112001232_f012_signing_effects.sql",
+    "sha256": "2852c6b7fe7f1fcc555280b0a42e9e9cba0fcf152a4e26f4af4a3058d716cb61"
+  },
+  "verification": {
+    "sourceInventory": "SOURCE_INVENTORY_PASS",
+    "apiTypecheck": "PASS",
+    "focusedTests": {
+      "passed": 59,
+      "failed": 0,
+      "skipped": 0
+    },
+    "verifierAndMetadataTests": {
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    "disposable": {
+      "runner": "tools/verify-feature-012-harness.mjs",
+      "sourceArchiveSha256": "ae48bcbaeb84931ad8c18e23da023d094cfb1e6aafdec78b155f923666a2d98d",
+      "runs": [
+        {
+          "mode": "signing-service",
+          "context": "W-NA",
+          "passed": 10,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "41a7b8dfe5430264015cedc34246230787e9b850bf74a7d144651c3939d160bc"
+        },
+        {
+          "mode": "signing-normal-service",
+          "context": "N",
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "94139d3f3d0150624c81a0e61b45a94e1509687c13568a957203bcd6aeccbefd"
+        },
+        {
+          "mode": "signing-revoked-reviewer",
+          "context": "N after accepted designation revocation",
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "89606dc7486618c6e0a4a3bece6ef4ad35072b7b6751a85c923631d3fc456899"
+        },
+        {
+          "mode": "prescribing-schema",
+          "migrations": 30,
+          "prescribingAssertions": 48,
+          "signingSchemaAssertions": 24,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "b52cf96722014ab1bc5ea62743b29ba3eae32ac56dd5168dd8a50fb2152471e9"
+        },
+        {
+          "mode": "prescribing-schema-upgrade",
+          "migrations": 30,
+          "prescribingAssertions": 48,
+          "signingSchemaAssertions": 24,
+          "failed": 0,
+          "skipped": 0,
+          "receiptSha256": "26fa7657eee3c6aec6017ae00576a333c7e49cd3491114dad1acf9f8be1383e2"
+        }
+      ],
+      "retainedResourceInventoriesMatched": true,
+      "observed": [
+        "Native prescriber runs separately from warning acknowledgement or independent reviewer approval. Actual SQL currentness and reviewer checks deny absent, expired or revoked authority.",
+        "Two independently connected calls competed to sign separate replacements. Exactly one created a successor and version-one projection control. The rejected draft and historical signed revision were preserved.",
+        "Injected faults at projection-control creation and canonical receipt completion rolled back the signing bundle and source advance.",
+        "The original key replayed identical protected bytes. A changed request conflicted, and later loss of native authority denied disclosure."
+      ]
+    }
+  },
+  "priorAttempts": [
+    {
+      "source": "ff5d2a487cb82f67627799da235af36ecafbcc48",
+      "mode": "signing-service",
+      "finding": "Byte comparison used incompatible JavaScript container types after the positive operation and replay.",
+      "receiptSha256": "db632a7908d69e09254812f4322648990a7a91e67affbed7be08f24fc3552712"
+    },
+    {
+      "source": "0c3966780cfdba5a6db36e1d3521e338a6673875",
+      "mode": "signing-normal-service",
+      "finding": "Actual-role sign reliance hit 42501 within the designation lookup. The correction grants the private fence executor its existing scalar context accessor.",
+      "receiptSha256": "c3766f63d768f866d1c14bf6742a6fa1ddf9a00f3866a51a48bebac5bd8ed271"
+    }
+  ],
+  "limits": [
+    "Positive signing used exact admitted synthetic source facts. The default source-facts provider remains fail-closed when authoritative proof is absent.",
+    "The product sign and cancellation endpoints and route-level T037 execution belong to T040 and the integrated T044 checkpoint.",
+    "Sign-time patient projection release is denied until T058. The tests grant no clinical or production readiness."
+  ],
+  "assurance": {
+    "independentSpecialistIssue": 658,
+    "state": "OPEN",
+    "clinicalAssessment": "not_fully_checked",
+    "clinicalReadiness": "NOT_APPROVED",
+    "productionReadiness": "NOT_APPROVED"
+  }
+}
