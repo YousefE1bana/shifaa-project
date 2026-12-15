@@ -269,9 +269,10 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t035.json` — Exact closed selectors/actions, request/assignment/roster CAS, person independence and no caller assignee; current holder terminal decision recovery only while authorized; stale evidence or failed audit/outbox/receipt commits nothing; AC-04, AC-05, AC-06, AC-08, AC-09, AC-10, AC-12.
   - [Protected integration and engineering acceptance](evidence/implementation/t035-integration.md). T036 retains public routes and execution of the 26 authored installed route cases.
 
-- [ ] T036 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-API-001, NFR-API-002] Compose warning/request/review/R1/R2 route branches, generated DTOs, current cursor scope and privacy-preserving RFC9457 failures — `services/api/src/routes/feature-012.ts`
+- [x] T036 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, NFR-API-001, NFR-API-002] Compose warning/request/review/R1/R2 route branches, generated DTOs, current cursor scope and privacy-preserving RFC9457 failures — `services/api/src/routes/feature-012.ts`
   - Depends on: `T005, T027, T035`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t036.json` — Exact five review-related operation IDs plus earlier draft IDs only; no public S4/admin/reviewer browse endpoint, invalid discover/detail mixed queries rejected, cursor cannot cross reader/facility/lane/filter/authority; AC-04, AC-05, AC-06, AC-08, AC-16.
+  - [Protected integration and engineering acceptance](evidence/implementation/t036-integration.md) records all 26 installed cases passing, hosted proofs, the comprehensive baseline comparison and primary reconciliation.
 
 - [ ] T037 [P] [US2] [FR-SAFE-001, FR-SAFE-005, FR-SAFE-006, FR-SAFE-011, NFR-DATA-001, NFR-SEC-005] Author separate signing/cancellation/P2/P3 and direct-RLS tests, including failed signing, competing successors, cancel-first, original-prescriber correction authority immutable per-item prescribed identity and unconditional no-release projection-control root initialization — `services/api/test/feature-012-signing.integration.test.ts`, `infra/db/tests/feature-012-signing.sql`
   - Depends on: `T031, T035`
