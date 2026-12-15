@@ -283,7 +283,8 @@ $fn$;
 REVOKE ALL ON FUNCTION clinical.f012_signing_designation_v1(uuid, uuid, uuid, uuid, uuid,
   uuid, integer, integer, timestamptz, timestamptz) FROM PUBLIC, anon, authenticated, service_role, shifaa_worker,
   shifaa_api;
-GRANT EXECUTE ON FUNCTION clinical.f012_signing_context_v1() TO shifaa_f012_fence_executor;
+GRANT EXECUTE ON FUNCTION clinical.f012_signing_context_v1(), platform.context_person_id()
+  TO shifaa_f012_fence_executor;
 GRANT CREATE ON SCHEMA clinical TO shifaa_f012_fence_executor;
 ALTER FUNCTION clinical.f012_signing_designation_v1(uuid, uuid, uuid, uuid, uuid,
   uuid, integer, integer, timestamptz, timestamptz) OWNER TO shifaa_f012_fence_executor;

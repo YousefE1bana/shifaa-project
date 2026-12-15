@@ -135,7 +135,7 @@ const additions = new Map([
   ],
   [
     `${directory}/20261112001232_f012_signing_effects.sql`,
-    '412d7ef1544254b352f192146b327580a84cc1c164f9e90b5e7cf7be34ed7c5b',
+    '2852c6b7fe7f1fcc555280b0a42e9e9cba0fcf152a4e26f4af4a3058d716cb61',
   ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
