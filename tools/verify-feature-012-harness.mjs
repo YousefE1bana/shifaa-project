@@ -6570,11 +6570,11 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
   assert.equal(
     result.reviewerCurrentness.failure,
     undefined,
-    'Installed T034 reviewer probe failed',
+    signingCases ? 'Installed T039 signing probe failed' : 'Installed T034 reviewer probe failed',
   );
   if (signingCases) {
     result.signingCases = result.reviewerCurrentness.signingCases;
-    assert.equal(result.signingCases?.length, 5, 'Every installed T039 observation');
+    assert.equal(result.signingCases?.length, 6, 'Every installed T039 observation');
     assert.equal(new Set(result.signingCases).size, result.signingCases.length);
     return;
   }

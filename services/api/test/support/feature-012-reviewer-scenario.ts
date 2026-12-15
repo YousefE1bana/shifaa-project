@@ -472,6 +472,15 @@ async function runInstalledReviewerCurrentness() {
         observed.push('stale-aggregate-cas-leaves-signing-bundle-unwritten');
 
         await fixtureWriter(
+          (tx) => tx`DELETE FROM f012_s4_fixture.captured
+          WHERE snapshot = ${routeCapture.id}::uuid`,
+        );
+        await assert.rejects(signing.signPrescription(request, body, ifMatch), { status: 503 });
+        assert.deepEqual(await read(), before);
+        observed.push('missing-authoritative-source-facts-are-unavailable');
+        await admitCapturedFacts();
+
+        await fixtureWriter(
           (tx) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = '-infinity'
           WHERE producer = 'f012_prescribed_statements'`,
         );
@@ -527,7 +536,7 @@ async function runInstalledReviewerCurrentness() {
           ifMatch,
         );
         assert.equal(replay.requestId, signed.requestId);
-        assert.deepEqual(replay.body, signed.body);
+        assert.ok(Buffer.from(replay.body).equals(Buffer.from(signed.body)));
         await assert.rejects(
           signing.signPrescription(request, { ...body, evidenceRevision: 'f'.repeat(64) }, ifMatch),
           { code: 'idempotency-key-reused' },
