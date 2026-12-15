@@ -155,6 +155,23 @@ function sourcesFor(captured: CapturedPrescribingEvidence): Feature012SafetyResu
   }));
 }
 
+export function projectPrescriptionItems(
+  items: DraftContent['items'],
+): Feature012PrescriptionC['items'] {
+  return items.map(({ item }) => ({
+    itemRef: item.itemId,
+    productCoding: item.productCoding,
+    ingredientCoding: item.ingredientCoding,
+    strength: item.strength,
+    formCoding: item.formCoding,
+    routeCoding: item.routeCoding,
+    dose: item.dose,
+    frequency: item.frequency,
+    duration: item.duration,
+    quantity: item.quantity,
+  }));
+}
+
 function projectDraft(
   draft: SavedPrescription,
   captured: CapturedPrescribingEvidence,
@@ -164,18 +181,7 @@ function projectDraft(
     status: draft.status,
     version: draft.version,
     expiresAt: draft.content.expiresAt,
-    items: draft.content.items.map(({ item }) => ({
-      itemRef: item.itemId,
-      productCoding: item.productCoding,
-      ingredientCoding: item.ingredientCoding,
-      strength: item.strength,
-      formCoding: item.formCoding,
-      routeCoding: item.routeCoding,
-      dose: item.dose,
-      frequency: item.frequency,
-      duration: item.duration,
-      quantity: item.quantity,
-    })),
+    items: projectPrescriptionItems(draft.content.items),
     source: {
       sourceId: 'f012_prescription',
       sourceRevision: draft.revisionId,

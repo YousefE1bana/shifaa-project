@@ -10,6 +10,10 @@ on:
       - 'supabase/migrations/20261112001204_f012_prescribing.sql'
       - 'supabase/migrations/20261112001205_f012_review.sql'
       - 'supabase/migrations/*_f012_signing.sql'
+      - 'supabase/migrations/*_f012_signing_effects.sql'
+      - 'services/api/src/adapters/postgres/feature-012-signing.ts'
+      - 'services/api/src/modules/feature-012/signing.ts'
+      - 'services/api/src/modules/feature-012/signing.test.ts'
       - 'infra/db/tests/feature-012-prescribing-schema.sql'
       - 'infra/db/tests/feature-012-signing-schema.sql'
       - 'infra/db/tests/feature-012-review-schema.sql'
@@ -217,6 +221,34 @@ jobs:
             routeCaseCounts,
             fixtureSha256: reviewerFixture?.sha256,
             sourceArchiveSha256: sourceSha256,
+          }, null, 2));
+          NODE
+            test "$result" -eq 0 || exit "$result"
+          done
+      - name: Verify installed warning and normal signing when affected
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_signing*.sql' services/api/src/modules/feature-012/signing.ts services/api/src/adapters/postgres/feature-012-signing.ts services/api/test/support/feature-012-reviewer-scenario.ts; then
+            exit 0
+          fi
+          for mode in signing-service signing-normal-service signing-revoked-reviewer; do
+            set +e
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
+            result=$?
+            set -e
+            node --input-type=module - "$RUNNER_TEMP/$mode.json" <<'NODE' > ".tmp/f012-candidate-evidence/$mode-summary.json"
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const run = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          assert.equal(run.base, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request.head.sha);
+          console.log(JSON.stringify({
+            testedHead: run.base,
+            status: run.status,
+            stage: run.stage,
+            preserved: run.preservation?.matches,
+            cases: run.prescribingRoutes?.signingCases,
+            sourceArchiveSha256: run.prescribingRoutes?.sourceSha256,
           }, null, 2));
           NODE
             test "$result" -eq 0 || exit "$result"
