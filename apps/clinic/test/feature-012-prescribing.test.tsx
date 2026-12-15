@@ -45,6 +45,17 @@ test('required dependency outage and uncertain outcome remain distinct in both l
 for (const { request, route } of [
   { request: { kind: 'check', body: {} }, route: '/safety-checks' },
   { request: { kind: 'cancel', body: { reason: 'Synthetic correction' } }, route: '/cancel' },
+  {
+    request: {
+      kind: 'sign',
+      body: {
+        evidenceRevision: 'a'.repeat(64),
+        signatureConfirmation: true,
+        simulationConfirmation: true,
+      },
+    },
+    route: '/sign',
+  },
 ] as const)
   test(`recovering the original ${request.kind} request keeps the same key, action, body and version`, async () => {
     const key = '00000000-0000-4000-8000-000000000009';

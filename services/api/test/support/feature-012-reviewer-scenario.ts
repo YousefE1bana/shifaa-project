@@ -1196,6 +1196,7 @@ async function runInstalledReviewerCurrentness() {
       assert.equal((await signedHistory()).cancellations, 1);
 
       return [
+        'prescriber-read-reflects-first-request-and-current-pending-review',
         'prescriber-read-minimizes-recorded-approval-and-withholds-it-from-foreign-actor',
         'signed-read-omits-prescriber-safety-actions',
         'direct-sign-route-commits-and-idempotently-replays-approved-prescription',
@@ -2416,6 +2417,7 @@ async function runInstalledReviewerCurrentness() {
       },
       'workforce_sensitive',
     );
+    if (prescriptionLifecycleRoutes) await assertPrescriberSafetyAction('review_required');
     const reviewerProtection = createLocalFeature012PayloadProtection(
       'synthetic-reviewer-effects',
       randomBytes(32),
@@ -2584,6 +2586,7 @@ async function runInstalledReviewerCurrentness() {
       const installed = await service.requestContraindicatedOverride(parameters, body);
       assert.equal(installed.status, 201);
       request = installed.targetId;
+      if (prescriptionLifecycleRoutes) await assertPrescriberSafetyAction('review_pending');
       const replay = await service.requestContraindicatedOverride(
         { ...parameters, requestId: randomUUID() },
         body,

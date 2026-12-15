@@ -309,6 +309,31 @@ async function browserSteps(
     await expect(recheck).toHaveCount(0);
     cases.push(trial);
 
+    trial = 'current-care-review-blocks-signing-with-incomplete-evidence-in-both-locales';
+    const review = page.getByRole('region', { name: c.reviewTitle });
+    const [careRead] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          /^\/v1\/prescriptions\/[^/]+$/.test(new URL(response.url()).pathname) &&
+          response.request().method() === 'GET',
+      ),
+      review.getByRole('button', { name: c.refreshReview }).click(),
+    ]);
+    assert.equal(careRead.status(), 200);
+    assert.equal(Object.hasOwn(await careRead.json(), 'prescriberActions'), false);
+    await expect(review.getByText(c.reviewUnavailable)).toBeVisible();
+    await expect(page.getByRole('button', { name: c.sign, exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'العربية', exact: true }).click();
+    const ar = prescribingCopy['ar-EG'];
+    await expect(page.locator('main[lang="ar-EG"]')).toHaveAttribute('dir', 'rtl');
+    await expect(
+      page.getByRole('region', { name: ar.reviewTitle }).getByText(ar.reviewUnavailable),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: ar.sign, exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'English', exact: true }).click();
+    await expect(page.locator('main[lang="en-EG"]')).toHaveAttribute('dir', 'ltr');
+    cases.push(trial);
+
     trial = 'aal1-denial';
     await rpc({ op: 'aal1' });
     cases.push('native-aal1-prescribing-denied');

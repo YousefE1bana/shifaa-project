@@ -6601,7 +6601,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
     assert.ok(Array.isArray(cases), 'Missing installed T040 observations');
     assert.equal(
       cases.length,
-      process.argv[2] === lifecycleRaceMode ? 1 : 12,
+      process.argv[2] === lifecycleRaceMode ? 1 : 13,
       'Expected every installed prescription lifecycle observation',
     );
     assert.equal(new Set(cases).size, cases.length, 'Duplicate installed T040 observations');
