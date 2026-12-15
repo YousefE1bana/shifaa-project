@@ -9,7 +9,9 @@ on:
       - 'supabase/migrations/20261112001203_f012_roster.sql'
       - 'supabase/migrations/20261112001204_f012_prescribing.sql'
       - 'supabase/migrations/20261112001205_f012_review.sql'
+      - 'supabase/migrations/*_f012_signing.sql'
       - 'infra/db/tests/feature-012-prescribing-schema.sql'
+      - 'infra/db/tests/feature-012-signing-schema.sql'
       - 'infra/db/tests/feature-012-review-schema.sql'
       - 'supabase/migrations/20261112001217_f012_reviewer_authorization.sql'
       - 'supabase/migrations/*_f012_review_*.sql'
@@ -86,7 +88,7 @@ jobs:
           NODE
             test "$result" -eq 0 || exit "$result"
           done
-      - name: Verify T023 and T032 schemas on fresh and existing installations
+      - name: Verify T023, T032 and T038 schemas on fresh and existing installations
         run: |
           for mode in prescribing-schema prescribing-schema-upgrade review-schema review-schema-upgrade; do
             set +e
@@ -111,6 +113,11 @@ jobs:
             sqlSha256: proof?.assertions?.sha256,
             passed: cases.filter(({ result }) => result === 'pass').length,
             failed: cases.filter(({ result }) => result === 'fail').map(({ name }) => name),
+            signing: r.signingSchema && {
+              sqlExit: r.signingSchema.exit,
+              sha256: r.signingSchema.sha256,
+              passed: r.signingSchema.cases.filter(({ result }) => result === 'pass').length,
+            },
             race: race && {
               distinctBackends: race.holderPid !== race.contenderPid,
               winnerExit: race.holderExit,

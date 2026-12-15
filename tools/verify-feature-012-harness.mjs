@@ -6619,6 +6619,9 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
     path.endsWith('_f012_reviewer_authorization.sql'),
   );
   assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
+  const signing = additivePaths.find((path) => path.endsWith('_f012_signing.sql'));
+  assert.ok(signing, 'T038 migration is outside the candidate inventory');
+  const predecessorPaths = additivePaths.filter((path) => path !== signing);
   const reviewSuccessors = additivePaths.filter((path) =>
     /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection|route_scope)\.sql$/.test(
       path,
@@ -6629,7 +6632,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   const paths =
     upgrade && review
       ? [
-          ...additivePaths.filter(
+          ...predecessorPaths.filter(
             (path) =>
               path !== reviewMigration &&
               path !== reviewerAuthority &&
@@ -6638,10 +6641,11 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
           reviewMigration,
           reviewerAuthority,
           ...reviewSuccessors,
+          signing,
         ]
       : upgrade
         ? [
-            ...additivePaths.filter(
+            ...predecessorPaths.filter(
               (path) =>
                 path !== migration &&
                 path !== reviewMigration &&
@@ -6650,7 +6654,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
                 !unsigned(path),
             ),
             migration,
-            ...additivePaths.filter(unsigned),
+            ...predecessorPaths.filter(unsigned),
             reviewMigration,
             reviewerAuthority,
             ...reviewSuccessors,
@@ -6658,7 +6662,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
         : additivePaths;
   const proof = review ? 'reviewSchema' : 'prescribingSchema';
   const result = (receipt[proof] = { upgrade, migrations: [] });
-  for (const path of paths) {
+  function applyMigration(path) {
     const bytes = readCandidateMigration(root, path);
     const observed = observedSql(db, bytes);
     result.migrations.push({
@@ -6668,6 +6672,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
     });
     assert.equal(observed.exit, 0, path);
   }
+  for (const path of paths) applyMigration(path);
   seedWriterAdmission(db);
   const path = `infra/db/tests/feature-012-${review ? 'review' : 'prescribing'}-schema.sql`;
   const bytes = readFileSync(safeSource(root, path));
@@ -6696,7 +6701,35 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   if (review) {
     await runReviewClaimRace(db, result);
     runReviewerAuthorizationBoundary(db);
+  } else {
+    // Upgrade installs signing on top of the committed T023 fixture. A
+    // fresh run installs every migration before provisioning any fixture.
+    if (upgrade) applyMigration(signing);
+    runSigningSchema(db);
   }
+}
+
+function runSigningSchema(db) {
+  const path = 'infra/db/tests/feature-012-signing-schema.sql';
+  const bytes = readFileSync(safeSource(root, path));
+  assert.match(db.system, /^\d+$/);
+  const observed = observedSql(
+    db,
+    Buffer.concat([Buffer.from(`\\set f_system ${db.system}\n`), bytes]),
+  );
+  const cases = [...observed.stdout.matchAll(/^T038\|([a-z0-9_-]+)\|(pass)\r?$/gm)].map(
+    ([, name, result]) => ({ name, result }),
+  );
+  receipt.signingSchema = {
+    path,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    ...observed,
+    cases,
+  };
+  assert.equal(observed.exit, 0, observed.stderr);
+  assert.ok(observed.stdout.split(/\r?\n/).includes('T038_COMPLETE'));
+  assert.equal(cases.length, 24, 'Expected every T038 signing schema observation');
+  assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
 }
 
 function runReviewerAuthorizationBoundary(db) {
