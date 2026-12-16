@@ -1,12 +1,13 @@
 # T041 synthetic decision attestation proposal
 
-Status is proposed. Product Owner approval of the decision contract change is
-pending. [Issue #552](https://github.com/YousefE1bana/shifaa-project/issues/552)
+The Product Owner approved this amendment in the T041 implementation
+conversation on 2026-12-16. Implementation acceptance remains subject to
+the verification below. [Issue #552](https://github.com/YousefE1bana/shifaa-project/issues/552)
 
-## Current behavior
+## Pre-amendment behavior
 
-The `decideOverride` request requires `signatureDigest`. The service seals that
-value with the comment and does not compare it with a digest of the decision.
+The original `decideOverride` request required `signatureDigest`. The service
+sealed that value with the comment without comparing it with a digest of the decision.
 The SQL writer independently checks the server-calculated reliance digest and
 stores it in `audit.signature_evidence.artifact_digest`. Reliance binds the
 clinical evidence digest, request and request payload digest, lane, assignment

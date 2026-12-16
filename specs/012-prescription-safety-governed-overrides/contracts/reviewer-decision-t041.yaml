@@ -1,0 +1,5 @@
+decisionRequest:
+  removeRequiredProperty: signatureDigest
+  attestation: F012_SYNTHETIC_REVIEW_DECISION_V1
+  producer: Core API after retained native authority and case verification
+  scope: Normal synthetic Pharmacy review

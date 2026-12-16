@@ -101,8 +101,33 @@ export async function applyNormalReviewDecision(
     !currentAssignment
   )
     deny();
-  const comment = sealReviewDecisionPayload(protection, effect.ref, effect.body);
   const { requestVersion, assignmentVersion, rosterRevision, decision } = effect.body;
+  const comment = sealReviewDecisionPayload(protection, effect.ref, {
+    contract: 'F012_SYNTHETIC_REVIEW_DECISION_V1',
+    decisionRef: effect.ref,
+    signatureRef: effect.signatureRef,
+    deploymentId: native.deploymentId,
+    admissionEpoch: native.admissionEpoch,
+    authInstanceId: native.instanceId,
+    personId: native.personId,
+    subjectId: native.subjectId,
+    sessionId: native.sessionId,
+    totpAt: native.totpAt,
+    facilityId: effect.reviewCase.facilityId,
+    overrideRef: effect.reviewCase.overrideId,
+    lane: effect.reviewCase.lane,
+    assignmentId: currentAssignment.id,
+    designationId: currentAssignment.designationId,
+    designationVersion: currentAssignment.designationVersion,
+    requestVersion,
+    assignmentVersion,
+    rosterRevision,
+    evidenceRevision: effect.evidenceRevision,
+    relianceDigest: effect.relianceDigest,
+    decision,
+    comment: effect.body.comment,
+    simulationConfirmation: effect.body.simulationConfirmation,
+  });
   const [row] = await tx<ReviewApplied[]>`
     SELECT clinical.f012_apply_review_decision_v1(
       ${native.deploymentId}::uuid, ${native.admissionEpoch}::uuid, ${native.instanceId}::uuid,

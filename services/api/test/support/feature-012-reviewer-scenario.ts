@@ -1518,7 +1518,6 @@ async function runInstalledReviewerCurrentness() {
               lane: 'pharmacist',
               decision: 'approve',
               comment: 'synthetic decision',
-              signatureDigest: digest(['synthetic route signature']),
               requestVersion: state.requestVersion,
               assignmentVersion: state.assignmentVersion,
               rosterRevision: await latestRosterRevision(),
@@ -3310,7 +3309,6 @@ async function runInstalledReviewerCurrentness() {
         decision: 'approve',
         comment: 'synthetic review decision',
         simulationConfirmation: true,
-        signatureDigest: digest(['synthetic assertion']),
       },
       relianceDigest: relianceDigest({
         clinicalEvidenceDigest: evidenceRevision,

@@ -11,10 +11,11 @@ type Result = Awaited<ReturnType<Feature012Client['getOverrideReviewCases']>>;
 type List = Extract<Result, { data: unknown }>;
 type Case = List['data'][number];
 type TransitionBody = Parameters<Feature012Client['transitionOverrideReviewAssignment']>[1];
+type DecisionBody = Parameters<Feature012Client['decideOverride']>[1];
 type PendingTransition = {
   subject: string;
   overrideRef: string;
-  body: TransitionBody;
+  body: TransitionBody | DecisionBody;
   key: string;
   requestId: string;
 };
@@ -78,7 +79,11 @@ const copy = {
     detail: 'Open assigned detail',
     close: 'Close detail',
     assessment: 'Overall assessment: not fully checked',
-    decision: 'Review decisions are unavailable.',
+    decision: 'Record an independent synthetic review decision',
+    comment: 'Review rationale',
+    confirm: 'I confirm this synthetic review decision.',
+    approve: 'Approve review',
+    reject: 'Reject review',
     receipt: 'Transition recorded. Refresh to see the current assignment.',
     more: 'More cases',
     offline: 'Offline. Actions are unavailable.',
@@ -120,7 +125,11 @@ const copy = {
     detail: 'فتح تفاصيل الحالة المسندة',
     close: 'إغلاق التفاصيل',
     assessment: 'التقييم العام: لم يُفحص بالكامل',
-    decision: 'قرارات المراجعة غير متاحة حالياً.',
+    decision: 'تسجيل قرار مراجعة اصطناعي مستقل',
+    comment: 'مبررات المراجعة',
+    confirm: 'أؤكد قرار المراجعة الاصطناعي هذا.',
+    approve: 'الموافقة على المراجعة',
+    reject: 'رفض المراجعة',
     receipt: 'تم تسجيل الإجراء. حدّث لعرض الإسناد الحالي.',
     more: 'المزيد من الحالات',
     offline: 'لا يوجد اتصال. الإجراءات غير متاحة.',
@@ -330,14 +339,35 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
     setDetail(undefined);
     setList(undefined);
     try {
+      const options = {
+        version: original.body.requestVersion,
+        idempotencyKey: original.key,
+        requestId: original.requestId,
+      };
+      if ('decision' in original.body) {
+        const result = await client().decideOverride(original.overrideRef, original.body, options);
+        if (
+          !checkFeature012WireSchema(feature012Schemas.DecisionResult, result) ||
+          result.overrideRef !== original.overrideRef ||
+          result.lane !== original.body.lane ||
+          result.decision !== original.body.decision ||
+          result.evidenceRevision !== original.body.evidenceRevision ||
+          result.requestVersion !== original.body.requestVersion + 1 ||
+          result.assignmentVersion !== original.body.assignmentVersion + 1 ||
+          result.receipt.resourceVersion !== result.requestVersion
+        )
+          throw new Error('Unexpected decision receipt');
+        setPending(undefined);
+        if (current === generation.current)
+          setReceipt(
+            `${c[result.decision]} · ${c.receipt} ${result.decisionRef} · ${result.decidedAt}`,
+          );
+        return;
+      }
       const result = await client().transitionOverrideReviewAssignment(
         original.overrideRef,
         original.body,
-        {
-          version: original.body.requestVersion,
-          idempotencyKey: original.key,
-          requestId: original.requestId,
-        },
+        options,
       );
       if (
         !checkFeature012WireSchema(feature012Schemas.AssignmentResult, result) ||
@@ -362,6 +392,43 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
       if (current === generation.current) setBusy(false);
       running.current = false;
     }
+  }
+
+  function submitDecision(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const subject = sessionSubject(token);
+    if (!subject || !detail || !usable(detail.case) || detail.case.state !== 'held_own') return;
+    const form = new FormData(event.currentTarget);
+    const comment = form.get('comment');
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const decision = submitter instanceof HTMLButtonElement ? submitter.value : undefined;
+    if (
+      (decision !== 'approve' && decision !== 'reject') ||
+      !detail.case.allowedActions.includes(decision) ||
+      typeof comment !== 'string' ||
+      !comment.trim() ||
+      form.get('confirm') !== 'on'
+    )
+      return;
+    void sendTransition(
+      {
+        subject,
+        overrideRef: detail.case.overrideRef,
+        key: crypto.randomUUID(),
+        requestId: crypto.randomUUID(),
+        body: {
+          lane: 'pharmacist',
+          decision,
+          comment,
+          simulationConfirmation: true,
+          requestVersion: detail.case.requestVersion,
+          assignmentVersion: detail.case.assignmentVersion,
+          rosterRevision: detail.rosterRevision,
+          evidenceRevision: detail.case.evidenceRevision,
+        },
+      },
+      false,
+    );
   }
   async function openDetail(item: Case, trigger: HTMLButtonElement) {
     if (
@@ -600,7 +667,6 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
                 {c.detailLabel}
               </h2>
               <p>{c.assessment}</p>
-              <p>{c.decision}</p>
               <dl>
                 <dt>{c.item}</dt>
                 {detail.items.map(({ itemRef, productCoding }) => (
@@ -631,6 +697,31 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
                   <bdi>{detail.monitoringPlan}</bdi>
                 </dd>
               </dl>
+              {detail.case.allowedActions.some(
+                (action) => action === 'approve' || action === 'reject',
+              ) && (
+                <form onSubmit={submitDecision}>
+                  <fieldset disabled={!usable(detail.case)}>
+                    <legend>{c.decision}</legend>
+                    <label>
+                      {c.comment}
+                      <textarea name="comment" required maxLength={4000} />
+                    </label>
+                    <label>
+                      <input type="checkbox" name="confirm" required />
+                      {c.confirm}
+                    </label>
+                    {(['approve', 'reject'] as const).map(
+                      (decision) =>
+                        detail.case.allowedActions.includes(decision) && (
+                          <button key={decision} type="submit" value={decision}>
+                            {c[decision]}
+                          </button>
+                        ),
+                    )}
+                  </fieldset>
+                </form>
+              )}
               <button onClick={() => setDetail(undefined)}>{c.close}</button>
             </section>
           )}

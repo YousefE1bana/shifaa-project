@@ -1,11 +1,10 @@
+import { createHash } from 'node:crypto';
 import type {
   Feature012AcknowledgeRequest,
-  Feature012DecisionRequest,
   Feature012NormalOverrideRequest,
 } from '@shifaa/contracts/feature-012';
 import { encodeFeature012Canonical, type Feature012CanonicalValue } from '@shifaa/core/feature-012';
 import type { Feature012PayloadProtection } from '../../modules/feature-012/protection.js';
-import type { ReviewEffect } from '../../modules/feature-012/reviews.js';
 import { ApiPolicyError } from '../../modules/identity-onboarding/errors.js';
 
 type ReviewField =
@@ -142,23 +141,13 @@ export function sealWarningPayload(
 export function sealReviewDecisionPayload(
   protection: Feature012PayloadProtection,
   id: string,
-  { comment, signatureDigest }: Pick<Feature012DecisionRequest, 'comment' | 'signatureDigest'>,
+  attestation: Feature012CanonicalValue,
 ) {
-  return seal(protection, id, 'review_decision_comment', { comment, signatureDigest });
-}
-
-export function sealReviewEffectPayload(
-  protection: Feature012PayloadProtection,
-  effect: ReviewEffect,
-) {
-  switch (effect.action) {
-    case 'acknowledgeWarning':
-      return sealWarningPayload(protection, effect.ref, effect.body);
-    case 'requestContraindicatedOverride':
-      return sealNormalOverridePayload(protection, effect.ref, effect.body);
-    case 'decideOverride':
-      return { comment: sealReviewDecisionPayload(protection, effect.ref, effect.body) };
-    case 'transitionOverrideReviewAssignment':
-      return null;
+  const bytes = encodeFeature012Canonical(attestation);
+  try {
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    return seal(protection, id, 'review_decision_comment', { attestation, digest });
+  } finally {
+    bytes.fill(0);
   }
 }

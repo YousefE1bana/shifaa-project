@@ -1866,7 +1866,6 @@ export const Feature012DecisionRequestSchema = Type.Object(
     lane: Type.Union([Type.Literal('pharmacist'), Type.Literal('second_physician')]),
     decision: Type.Union([Type.Literal('approve'), Type.Literal('reject')]),
     comment: Type.String({ minLength: 1, maxLength: 4000 }),
-    signatureDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
     requestVersion: Type.Integer({ minimum: 1, maximum: 2147483647 }),
     assignmentVersion: Type.Integer({ minimum: 1, maximum: 2147483647 }),
     rosterRevision: Type.Integer({ minimum: 1, maximum: 2147483647 }),
