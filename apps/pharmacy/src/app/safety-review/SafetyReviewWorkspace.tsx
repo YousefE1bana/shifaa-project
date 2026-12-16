@@ -3,6 +3,7 @@
 import { IdentityOnboardingClient } from '@shifaa/api-client';
 import { IdentityContinuityClient } from '@shifaa/api-client/identity-continuity';
 import { Feature012ApiError, Feature012Client } from '@shifaa/api-client/feature-012';
+import { checkFeature012WireSchema, feature012Schemas } from '@shifaa/contracts/feature-012';
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 
 type Locale = 'ar-EG' | 'en-EG';
@@ -72,6 +73,7 @@ const copy = {
     expires: 'Expires',
     assignmentExpires: 'Assignment expires',
     claim: 'Claim',
+    takeover: 'Take over invalid assignment',
     release: 'Release my assignment',
     detail: 'Open assigned detail',
     close: 'Close detail',
@@ -113,6 +115,7 @@ const copy = {
     expires: 'انتهاء الطلب',
     assignmentExpires: 'انتهاء الإسناد',
     claim: 'استلام',
+    takeover: 'استلام المهمة بعد بطلان الإسناد',
     release: 'ترك إسنادي',
     detail: 'فتح تفاصيل الحالة المسندة',
     close: 'إغلاق التفاصيل',
@@ -150,6 +153,19 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
   const [online, setOnline] = useState(true);
   const generation = useRef(0);
   const running = useRef(false);
+  const detailTrigger = useRef<HTMLButtonElement | null>(null);
+  const detailHeading = useRef<HTMLHeadingElement | null>(null);
+  const refreshButton = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (detail) {
+      detailHeading.current?.focus();
+    } else if (detailTrigger.current && !busy) {
+      const trigger = detailTrigger.current;
+      detailTrigger.current = null;
+      if (trigger.isConnected && !trigger.disabled) trigger.focus();
+      else refreshButton.current?.focus();
+    }
+  }, [detail, busy]);
   useEffect(() => {
     const update = () => {
       setNow(Date.now());
@@ -243,7 +259,12 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
         scope: nextScope,
         ...(cursor ? { cursor } : {}),
       });
-      if (!('data' in result)) throw new Error('Unexpected response');
+      if (
+        !('data' in result) ||
+        !checkFeature012WireSchema(feature012Schemas.DiscoverResult, result) ||
+        result.data.some((item) => item.lane !== 'pharmacist' || item.pathway !== 'normal')
+      )
+        throw new Error('Unexpected discovery response');
       if (current === generation.current)
         setList((previous) =>
           cursor && previous && previous.meta.rosterRevision === result.meta.rosterRevision
@@ -271,7 +292,7 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
         (!!item.assignmentExpiresAt && Date.parse(item.assignmentExpiresAt) > now))
     );
   }
-  async function transition(item: Case, action: 'claim' | 'release_own') {
+  async function transition(item: Case, action: TransitionBody['action']) {
     const subject = sessionSubject(token);
     if (
       !subject ||
@@ -318,6 +339,15 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
           requestId: original.requestId,
         },
       );
+      if (
+        !checkFeature012WireSchema(feature012Schemas.AssignmentResult, result) ||
+        result.transition !== original.body.action ||
+        result.evidenceRevision !== original.body.evidenceRevision ||
+        result.requestVersion !== original.body.requestVersion + 1 ||
+        result.assignmentVersion !== original.body.assignmentVersion + 1 ||
+        result.receipt.resourceVersion !== result.requestVersion
+      )
+        throw new Error('Unexpected assignment receipt');
       setPending(undefined);
       if (current === generation.current) {
         setReceipt(`${c.receipt} ${result.assignmentRef} · ${result.expiresAt}`);
@@ -333,7 +363,7 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
       running.current = false;
     }
   }
-  async function openDetail(item: Case) {
+  async function openDetail(item: Case, trigger: HTMLButtonElement) {
     if (
       running.current ||
       !usable(item) ||
@@ -342,6 +372,7 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
     )
       return;
     running.current = true;
+    detailTrigger.current = trigger;
     const current = ++generation.current;
     setBusy(true);
     setError('');
@@ -355,9 +386,25 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
         assignmentVersion: item.assignmentVersion,
         evidenceRevision: item.evidenceRevision,
       });
-      if ('data' in result) throw new Error('Unexpected response');
+      if (
+        'data' in result ||
+        !checkFeature012WireSchema(feature012Schemas.DetailResult, result) ||
+        result.case.overrideRef !== item.overrideRef ||
+        result.case.originatingFacilityRef !== item.originatingFacilityRef ||
+        result.case.lane !== 'pharmacist' ||
+        result.case.pathway !== 'normal' ||
+        result.case.state !== 'held_own' ||
+        result.case.requestVersion !== item.requestVersion ||
+        result.case.assignmentVersion !== item.assignmentVersion ||
+        result.case.evidenceRevision !== item.evidenceRevision ||
+        result.issue.evidenceRevision !== item.evidenceRevision ||
+        result.case.expiresAt !== item.expiresAt ||
+        result.case.assignmentExpiresAt !== item.assignmentExpiresAt
+      )
+        throw new Error('Unexpected assigned detail');
       if (
         current === generation.current &&
+        navigator.onLine &&
         Date.parse(item.expiresAt) > Date.now() &&
         item.assignmentExpiresAt &&
         Date.parse(item.assignmentExpiresAt) > Date.now()
@@ -476,7 +523,12 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
             >
               {c.own}
             </button>
-            <button type="button" disabled={busy || !online} onClick={() => void discover()}>
+            <button
+              ref={refreshButton}
+              type="button"
+              disabled={busy || !online}
+              onClick={() => void discover()}
+            >
               {c.refresh}
             </button>
           </nav>
@@ -508,6 +560,14 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
                   {c.claim}
                 </button>
               )}
+              {item.allowedActions.includes('takeover_invalid') && (
+                <button
+                  disabled={!usable(item)}
+                  onClick={() => void transition(item, 'takeover_invalid')}
+                >
+                  {c.takeover}
+                </button>
+              )}
               {item.allowedActions.includes('release_own') && (
                 <button
                   disabled={!usable(item) || item.state !== 'held_own'}
@@ -519,7 +579,7 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
               {item.allowedActions.includes('detail') && (
                 <button
                   disabled={!usable(item) || item.state !== 'held_own'}
-                  onClick={() => void openDetail(item)}
+                  onClick={(event) => void openDetail(item, event.currentTarget)}
                 >
                   {c.detail}
                 </button>
@@ -536,7 +596,9 @@ export default function SafetyReviewWorkspace({ initialLocale }: { initialLocale
           )}
           {detail && (
             <section aria-label={c.detailLabel}>
-              <h2>{c.detailLabel}</h2>
+              <h2 ref={detailHeading} tabIndex={-1}>
+                {c.detailLabel}
+              </h2>
               <p>{c.assessment}</p>
               <p>{c.decision}</p>
               <dl>
