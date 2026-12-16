@@ -1,0 +1,7 @@
+# F012 T043 bilingual workflow verification acceptance
+
+The [implementation record](t043.json) records 16 local Edge passes across Arabic RTL, English LTR and four viewport sizes. Hosted Chromium also passed all eight Clinic and eight Pharmacy cases. Browser responses were synthetic. The record links predecessor installed verification for the cross-account self-review denial. Integrated US2 acceptance remains in T044. This evidence carries no human visual approval, native assistive-technology acceptance or clinical approval.
+
+[PR #724](https://github.com/YousefE1bana/shifaa-project/pull/724) passed all 14 checks on `02c71cd2c334953caba9b36ad9128c294c676882`, including six required checks and metadata validation. No review threads were unresolved. [Hosted results](https://github.com/YousefE1bana/shifaa-project/actions/runs/49875971261/job/153698551899)
+
+The squash `a2e5ba021cc7d0b9399ae1fb7299458fd44d5c5b` has sole parent `e277c870ca84c67940cab4dc236be6d4a43c25b8` and matches the published tree `b69903d2e88d894acd82bf91d7d6d5e80df9db1e`. Primary reconciliation returned `SYNCED` after a clean fast-forward from the parent to the squash. The primary branch was `main` with upstream `refs/remotes/origin/main` before and after. The helper verified local preservation and exact local/remote equality. The private reconciliation receipt SHA-256 is `9b1043bd92b4b8005f202230ba2c3f3256a4f3300f48c0c66db20b4a6aa19d1f`.
