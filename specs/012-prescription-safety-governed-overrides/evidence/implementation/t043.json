@@ -1,0 +1,27 @@
+{
+  "task": "T043",
+  "issue": 554,
+  "status": "candidate",
+  "source": "49ce0570baee040f8153824a3859bc288827ae44",
+  "base": "e277c870ca84c67940cab4dc236be6d4a43c25b8",
+  "browser": "Microsoft Edge",
+  "locales": ["ar-EG", "en-EG"],
+  "viewports": ["360x800", "412x915", "768x1024", "1440x900"],
+  "clinic": {
+    "passed": 8,
+    "failed": 0,
+    "skipped": 0,
+    "coverage": "Warning variants, original-key warning recovery, independent request, rejection and linked successor, blocked signing while pending, separate keyboard-confirmed signing and receipt focus."
+  },
+  "pharmacy": {
+    "passed": 8,
+    "failed": 0,
+    "skipped": 0,
+    "coverage": "Held assignment, minimized discovery, version conflict clears details and returns focus to refresh, keyboard detail open and close with focus return, English approval and Arabic rejection, explicit confirmation, and original-key recovery."
+  },
+  "installedPredecessor": "PR #722 candidate run 49851769772 passed the 26 native Auth/PostgreSQL route cases, including denial of requester review via a second account. This candidate changes test and CI files only.",
+  "limitations": [
+    "Browser cases substitute synthetic HTTP responses.",
+    "No new native assistive-technology, human visual approval, or integrated US2 checkpoint is claimed."
+  ]
+}
