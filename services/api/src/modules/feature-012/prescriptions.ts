@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   checkFeature012WireSchema,
+  Feature012CancelRequestSchema,
   feature012Operations,
   feature012ResponseSchemas,
+  type Feature012CancelRequest,
+  type Feature012CancelResult,
   type Feature012CreatePrescription,
   type Feature012PrescriptionC,
   type Feature012PrescriptionMutation,
@@ -34,7 +37,10 @@ import {
   type PrescribingEvidenceReader,
   type PrescribingSource,
 } from './evidence.js';
-import type { ServerVerifiedNativeContext } from './native-authority.js';
+import {
+  assertNativeAuthorityProfile,
+  type ServerVerifiedNativeContext,
+} from './native-authority.js';
 
 type Command =
   | { action: 'createPrescription'; body: Feature012CreatePrescription }
@@ -56,6 +62,171 @@ export type PrescribingRequest = PrescribingScope & {
   readonly requestId: string;
   readonly language: 'ar-EG' | 'en-EG';
 };
+
+type CancellationIdentity = {
+  cancellationId: string;
+  version: number;
+  cancelledAt: string;
+};
+
+export interface CancellationStore<Tx, Target extends { id: string; version: number }> {
+  lock(tx: Tx, request: PrescribingRequest, replay: boolean): Promise<Target>;
+  apply(
+    tx: Tx,
+    request: PrescribingRequest,
+    target: Target,
+    expected: number,
+    reason: string,
+  ): Promise<CancellationIdentity & { prescription: Feature012PrescriptionC }>;
+  authorize(
+    tx: Tx,
+    request: PrescribingRequest,
+    expected: number,
+    phase: 'committing' | 'replay',
+  ): Promise<CancellationIdentity>;
+}
+
+export function createCancellationService<Tx, Target extends { id: string; version: number }>({
+  store,
+  coordinator,
+}: {
+  store: CancellationStore<Tx, Target>;
+  coordinator: {
+    execute(mutation: Feature012Mutation<Tx, PrescribingSource>): Promise<Feature012Receipt>;
+  };
+}) {
+  const action = 'cancelPrescription';
+  const operation = feature012Operations.find((entry) => entry.operationId === action);
+  if (!operation || operation.method !== 'POST') throw new Error('Missing cancellation operation');
+  const method = operation.method;
+  const route = '/v1' + operation.path;
+
+  function unavailable(): never {
+    throw new ApiPolicyError('vendor-unavailable', 503, 'Cancellation state is unavailable.');
+  }
+
+  return async (
+    request: PrescribingRequest,
+    body: Feature012CancelRequest,
+    ifMatch: string,
+  ): Promise<Feature012Receipt> => {
+    const { context, resourceId } = request;
+    assertNativeAuthorityProfile(context, 'workforce_sensitive');
+    if (
+      context.action !== action ||
+      context.caseId !== resourceId ||
+      !context.facilityId ||
+      context.aal !== 2 ||
+      context.totpAt === null ||
+      context.purpose !== 'care'
+    )
+      deny();
+    if (!checkFeature012WireSchema(Feature012CancelRequestSchema, body)) {
+      throw new ApiPolicyError(
+        'validation-failed',
+        400,
+        'A valid cancellation reason is required.',
+      );
+    }
+
+    const expected = expectedVersion(ifMatch);
+    let target: Target | undefined;
+    let applied: CancellationIdentity | undefined;
+    let original: CancellationIdentity | undefined;
+
+    return coordinator.execute({
+      context,
+      request: { method, route, resourceId, key: request.key, action, body, ifMatch },
+      sources: [],
+      async retainF011() {},
+      async retainAggregates(tx, replay) {
+        applied = undefined;
+        original = undefined;
+        if (replay && replay.targetId !== resourceId) deny();
+        target = await store.lock(tx, request, !!replay);
+        if (target.id !== resourceId) deny();
+      },
+      async retainAuthority() {},
+      async retainProjection() {},
+      async capture() {
+        return [];
+      },
+      async requireCurrent(tx, phase) {
+        if (phase === 'effect') {
+          if (target?.version !== expected || expected === 2_147_483_647) {
+            throw new ApiPolicyError('version-conflict', 409, 'Refresh the current prescription.');
+          }
+          return;
+        }
+        const current = await store.authorize(
+          tx,
+          request,
+          expected,
+          phase === 'receipt' ? 'committing' : 'replay',
+        );
+        if (phase === 'replay') {
+          original = current;
+        } else if (
+          !applied ||
+          applied.cancellationId !== current.cancellationId ||
+          applied.version !== current.version ||
+          applied.cancelledAt !== current.cancelledAt
+        ) {
+          unavailable();
+        }
+      },
+      async authorizeReplay(_tx, receipt) {
+        if (
+          !original ||
+          receipt.targetId !== resourceId ||
+          receipt.targetVersion !== original.version ||
+          receipt.binding.admissionEpoch !== context.admissionEpoch
+        )
+          deny();
+      },
+      async apply(tx) {
+        if (!target) unavailable();
+        const result = await store.apply(tx, request, target, expected, body.reason);
+        applied = result;
+        if (
+          result.version !== expected + 1 ||
+          result.prescription.version !== result.version ||
+          result.prescription.prescriptionRef !== resourceId ||
+          result.prescription.status !== 'cancelled'
+        )
+          unavailable();
+        const response: Feature012CancelResult = {
+          prescription: result.prescription,
+          cancellationRef: result.cancellationId,
+          receipt: {
+            receiptId: randomUUID(),
+            requestId: request.requestId,
+            committedAt: result.cancelledAt,
+            resourceVersion: result.version,
+            simulationOnly: true,
+          },
+        };
+        if (!checkFeature012WireSchema(feature012ResponseSchemas.cancelPrescription, response))
+          unavailable();
+        return {
+          targetId: resourceId,
+          targetVersion: result.version,
+          status: 200,
+          requestId: request.requestId,
+          language: request.language,
+          etag: `"${result.version}"`,
+          body: encodeFeature012Canonical(response),
+          evidenceDigest: null,
+          assignmentId: null,
+          rosterRevision: null,
+        };
+      },
+      // The constrained SQL transition writes audit and outbox in this transaction.
+      async appendAudit() {},
+      async appendOutbox() {},
+    });
+  };
+}
 
 type DraftContent = Pick<
   Feature012CreatePrescription,
@@ -155,6 +326,23 @@ function sourcesFor(captured: CapturedPrescribingEvidence): Feature012SafetyResu
   }));
 }
 
+export function projectPrescriptionItems(
+  items: DraftContent['items'],
+): Feature012PrescriptionC['items'] {
+  return items.map(({ item }) => ({
+    itemRef: item.itemId,
+    productCoding: item.productCoding,
+    ingredientCoding: item.ingredientCoding,
+    strength: item.strength,
+    formCoding: item.formCoding,
+    routeCoding: item.routeCoding,
+    dose: item.dose,
+    frequency: item.frequency,
+    duration: item.duration,
+    quantity: item.quantity,
+  }));
+}
+
 function projectDraft(
   draft: SavedPrescription,
   captured: CapturedPrescribingEvidence,
@@ -164,18 +352,7 @@ function projectDraft(
     status: draft.status,
     version: draft.version,
     expiresAt: draft.content.expiresAt,
-    items: draft.content.items.map(({ item }) => ({
-      itemRef: item.itemId,
-      productCoding: item.productCoding,
-      ingredientCoding: item.ingredientCoding,
-      strength: item.strength,
-      formCoding: item.formCoding,
-      routeCoding: item.routeCoding,
-      dose: item.dose,
-      frequency: item.frequency,
-      duration: item.duration,
-      quantity: item.quantity,
-    })),
+    items: projectPrescriptionItems(draft.content.items),
     source: {
       sourceId: 'f012_prescription',
       sourceRevision: draft.revisionId,

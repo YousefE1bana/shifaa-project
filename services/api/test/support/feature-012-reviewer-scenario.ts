@@ -4,7 +4,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { feature012Operations } from '@shifaa/contracts/feature-012';
+import {
+  feature012Operations,
+  type Feature012PrescriptionCareRead,
+} from '@shifaa/contracts/feature-012';
 import {
   encodeFeature012Canonical,
   normalOverridePayloadDigest,
@@ -22,6 +25,7 @@ import {
 } from '../../src/adapters/postgres/feature-012-review-effects.js';
 import { createPostgresReviewService } from '../../src/adapters/postgres/feature-012-review-store.js';
 import { createPostgresFeature012Coordinator } from '../../src/adapters/postgres/feature-012-receipts.js';
+import { createPostgresSigningService } from '../../src/adapters/postgres/feature-012-signing.js';
 import { PostgresIdempotencyStore } from '../../src/adapters/postgres/idempotency-store.js';
 import { PostgresIdentityContinuityService } from '../../src/adapters/postgres/identity-continuity-service.js';
 import { PostgresIdentityRepository } from '../../src/adapters/postgres/identity-repository.js';
@@ -118,6 +122,10 @@ async function runInstalledReviewerCurrentness() {
   assert.equal(process.cwd(), '/tmp/f012-core-api');
   const [system, instanceId, mechanismContext = 'N', routeFlag] = process.argv.slice(2);
   const routeCases = routeFlag === '--review-route-cases';
+  const revokedSigningReview = routeFlag === '--signing-revoked-reviewer';
+  const signingCases = routeFlag === '--signing-service' || revokedSigningReview;
+  const prescriptionLifecycleRoutes = routeFlag === '--prescription-lifecycle-routes';
+  const prescriptionLifecycleRace = routeFlag === '--prescription-lifecycle-race';
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
@@ -314,23 +322,111 @@ async function runInstalledReviewerCurrentness() {
           : error.name;
       routeFailure = source ? code + ' ' + source[1] + ':' + source[2] : code;
     });
-    const created = await app.inject({
-      method: 'POST',
-      url: '/v1/encounters/' + encounter + '/prescriptions',
-      payload: { ...revision, mechanismScenarioRef: scenario },
-      headers: {
-        authorization: 'Bearer ' + prescriberAuth.token,
-        'x-purpose': 'care',
-        'accept-language': 'en-EG',
-        'idempotency-key': randomUUID(),
-      },
+    const signingPredecessor =
+      (signingCases && mechanismContext === 'W-NA') || prescriptionLifecycleRoutes
+        ? {
+            root: randomUUID(),
+            revision: randomUUID(),
+            encounter: prescriptionLifecycleRoutes ? randomUUID() : encounter,
+          }
+        : undefined;
+    if (signingPredecessor) {
+      const { root, revision: signedRevision, encounter: previousEncounter } = signingPredecessor;
+      const envelope = prescriptionLifecycleRoutes
+        ? createLocalFeature012PayloadProtection('synthetic-us1-v1', payloadKey).seal(
+            {
+              field: 'prescription_revision',
+              resourceId: signedRevision,
+              resourceVersion: 1,
+              retentionClass: 'PRESCRIPTION_DISPENSE',
+            },
+            encodeFeature012Canonical(revision),
+          )
+        : undefined;
+      await fixtureWriter(async (tx) => {
+        if (prescriptionLifecycleRoutes) {
+          const appointmentId = randomUUID();
+          const [created] = await tx`INSERT INTO clinical.appointments
+            (id, patient_person_id, facility_id, doctor_person_id, schedule_id, starts_at, ends_at,
+              timezone_name, civil_date, local_start, fee_minor_units, currency_code, payment_method,
+              status, created_by_person_id, updated_by_person_id)
+            SELECT ${appointmentId}::uuid, appointment.patient_person_id, appointment.facility_id,
+              appointment.doctor_person_id, appointment.schedule_id, times.starts_at,
+              times.starts_at + (appointment.ends_at - appointment.starts_at), appointment.timezone_name,
+              appointment.civil_date + 7, appointment.local_start, appointment.fee_minor_units,
+              appointment.currency_code, appointment.payment_method, 'confirmed',
+              appointment.created_by_person_id, appointment.updated_by_person_id
+            FROM clinical.encounters source JOIN clinical.appointments appointment ON appointment.id = source.appointment_id
+            CROSS JOIN LATERAL (SELECT ((appointment.civil_date + 7) + appointment.local_start)
+              AT TIME ZONE appointment.timezone_name AS starts_at) times
+            WHERE source.id = ${encounter}::uuid RETURNING id`;
+          assert.ok(created);
+          await tx`UPDATE clinical.appointments SET status = 'checked_in' WHERE id = ${appointmentId}::uuid`;
+          await tx`SET LOCAL shifaa.clinic_internal_transition = 'f010_create_encounter'`;
+          await tx`UPDATE clinical.appointments SET status = 'in_consultation' WHERE id = ${appointmentId}::uuid`;
+          await tx`INSERT INTO clinical.encounters (id, patient_person_id, facility_id, appointment_id,
+            responsible_clinician_id, encounter_type, status, started_at)
+            SELECT ${previousEncounter}::uuid, patient_person_id, facility_id, ${appointmentId}::uuid,
+              responsible_clinician_id, encounter_type, status, started_at
+            FROM clinical.encounters WHERE id = ${encounter}::uuid AND status = 'open'`;
+          await tx`INSERT INTO clinical.encounter_participants (encounter_id, person_id, role_code, started_at)
+            VALUES (${previousEncounter}::uuid, ${prescriber}::uuid, 'responsible_clinician', clock_timestamp())`;
+        }
+        // An admitted pre-T038 synthetic history row. It has no P3 producer
+        // outturn, so both new drafts can lawfully capture the same zero set.
+        await tx`INSERT INTO clinical.prescriptions (id, patient_id, encounter_id, facility_id,
+          prescriber_user_id, prescriber_person_id, status, substitution_allowed, expires_at,
+          current_revision_id, signed_revision_id)
+          VALUES (${root}::uuid,${patientId}::uuid,${previousEncounter}::uuid,${facilityId}::uuid,
+            ${prescriberAuth.subject}::uuid,${prescriber}::uuid,'signed',false,
+            COALESCE(${envelope ? revision.expiresAt : null}::timestamptz, clock_timestamp() + interval '1 day'),
+            ${signedRevision}::uuid,${signedRevision}::uuid)`;
+        await tx`INSERT INTO clinical.prescription_revisions (id,prescription_id,prescription_version,actor_user_id,
+          actor_person_id,content_digest,payload_contract_id,payload_key_ref,payload_nonce,payload_ciphertext,payload_auth_tag)
+          VALUES (${signedRevision}::uuid,${root}::uuid,1,${prescriberAuth.subject}::uuid,${prescriber}::uuid,
+            decode(${envelope ? digest(revision) : '01'.repeat(32)},'hex'),
+            'F012_PAYLOAD_AES_256_GCM_V1',${envelope?.keyRef ?? 'synthetic-t039-predecessor'},
+            ${Buffer.from(envelope?.nonce ?? Buffer.alloc(12, 2))},
+            ${Buffer.from(envelope?.ciphertext ?? [3])},${Buffer.from(envelope?.authTag ?? Buffer.alloc(16, 4))})`;
+        await tx`INSERT INTO clinical.f012_correction_permissions (deployment_id,admission_epoch,incoming_encounter_id,
+          predecessor_prescription_id,patient_id,facility_id,prescribing_person_id,valid_from,valid_until,authority_ref)
+          VALUES (${deploymentId}::uuid,${admissionEpoch}::uuid,${encounter}::uuid,${root}::uuid,
+            ${patientId}::uuid,${facilityId}::uuid,${prescriber}::uuid,clock_timestamp() - interval '1 minute',
+            clock_timestamp() + interval '1 hour','installed-synthetic-t039')`;
+      });
+    }
+    const headers = () => ({
+      authorization: 'Bearer ' + prescriberAuth!.token,
+      'x-purpose': 'care',
+      'accept-language': 'en-EG',
+      'idempotency-key': randomUUID(),
     });
-    assert.equal(
-      created.statusCode,
-      201,
-      'The existing unsigned path must persist the approved mechanism capture',
-    );
-    const { prescription, safetyResult } = created.json();
+    async function createReviewDraft(includePredecessor = true) {
+      assert.ok(app);
+      const created = await app.inject({
+        method: 'POST',
+        url: '/v1/encounters/' + encounter + '/prescriptions',
+        payload: {
+          ...revision,
+          mechanismScenarioRef: scenario,
+          ...(includePredecessor &&
+            signingPredecessor && {
+              replacementIntent: {
+                predecessorPrescriptionRef: signingPredecessor.root,
+                expectedPredecessorVersion: 1,
+              },
+            }),
+        },
+        headers: headers(),
+      });
+      assert.equal(
+        created.statusCode,
+        201,
+        'The existing unsigned path must persist the approved mechanism capture',
+      );
+      return created.json();
+    }
+    const { prescription, safetyResult } = await createReviewDraft();
     assert.equal(safetyResult.mechanismOutcome, 'mechanism_complete');
     assert.equal(safetyResult.overallAssessment, 'not_fully_checked');
     const [stored] = await owner<
@@ -382,15 +478,825 @@ async function runInstalledReviewerCurrentness() {
       stored.check_digest,
       digest([stored.revision, evidenceRevision, 'mechanism_complete']),
     );
-    async function admitCapturedFacts() {
+    async function admitCapturedFacts(snapshotId = stored!.id) {
       await fixtureWriter(async (tx) => {
         for (const d of captured.declarations) {
           await tx`INSERT INTO f012_s4_fixture.captured VALUES (
-            ${stored!.id}::uuid, ${d.deploymentId}::uuid, ${d.admissionEpoch}::uuid, decode(${captured.sourceSetDigest},'hex'),
+            ${snapshotId}::uuid, ${d.deploymentId}::uuid, ${d.admissionEpoch}::uuid, decode(${captured.sourceSetDigest},'hex'),
             ${captured.sourceSetRevision}, ${d.source.producer}, ${d.source.scope}, ${d.contractVersion},
             ${d.generation}::bigint, ${d.sourceRevision}, ${d.eligibilityDigest})`;
         }
       });
+    }
+
+    async function runT039SigningService() {
+      const root = prescription.prescriptionRef as string;
+      const native = await verifyNativeAuthorityContext(
+        auth,
+        prescriberAuth!.token,
+        {
+          deploymentId,
+          admissionEpoch,
+          instanceId: instanceId!,
+          personId: prescriber,
+          facilityId,
+          caseId: root,
+          action: 'signPrescription',
+          purpose: 'care',
+        },
+        'workforce_sensitive',
+      );
+      const repository = new PostgresIdentityRepository(url);
+      const signing = createPostgresSigningService({
+        repository,
+        continuity: new PostgresIdentityContinuityService(repository, randomBytes(32), 'ci'),
+        idempotency: new PostgresIdempotencyStore(repository, randomBytes(32)),
+        protection: createLocalFeature012PayloadProtection('synthetic-us1-v1', payloadKey),
+      });
+      const request = {
+        context: native,
+        resourceId: root,
+        encounterId: encounter,
+        patientId,
+        managedPatientId,
+        key: randomUUID(),
+        requestId: randomUUID(),
+        language: 'en-EG' as const,
+      };
+      const body = {
+        evidenceRevision,
+        signatureConfirmation: true,
+        simulationConfirmation: true,
+      } as const;
+      const ifMatch = JSON.stringify(String(prescription.version));
+      const observed: string[] = [];
+      const read = async (targetId = root) => {
+        const [state] = await owner`
+          SELECT root.status, root.version, root.signed_revision_id,
+            (SELECT count(*)::integer FROM clinical.f012_prescription_signatures
+              WHERE prescription_id = root.id) AS signatures,
+            (SELECT count(*)::integer FROM clinical.medication_statements statement
+              WHERE statement.prescription_id = root.id AND statement.source_id = 'F012-sign'
+              AND statement.medication_status = 'prescribed') AS prescribed,
+            (SELECT count(*)::integer FROM clinical.projection_controls control
+              WHERE control.prescription_id = root.id AND control.version = 1) AS controls,
+            (SELECT count(*)::integer FROM audit.events WHERE resource_id = root.id
+              AND action_code = 'prescription.signed') AS audit,
+            (SELECT count(*)::integer FROM clinical.f012_signing_commits committed
+              JOIN platform.outbox_events outbox ON outbox.id = committed.outbox_id
+              JOIN platform.idempotency_records receipt ON receipt.id = committed.receipt_id
+              WHERE committed.prescription_id = root.id AND outbox.aggregate_id = root.id
+                AND outbox.payload = '{}'::jsonb AND receipt.resource_id = root.id
+                AND receipt.state = 'completed' AND receipt.response_body->>'contractId' = 'F012_PAYLOAD_AES_256_GCM_V1')
+              AS completed_bundle,
+            (SELECT generation::text FROM clinical.safety_source_generations
+              WHERE deployment_id = ${deploymentId}::uuid AND admission_epoch = ${admissionEpoch}::uuid
+              AND producer_key = 'f012_prescribed_statements' AND scope_key = ${patientId}) AS generation
+          FROM clinical.prescriptions root WHERE root.id = ${targetId}::uuid
+        `;
+        assert.ok(state);
+        return state;
+      };
+      try {
+        const before = await read();
+        await assert.rejects(api`SELECT count(*) FROM clinical.f012_signing_commits`, {
+          code: '42501',
+        });
+        observed.push('api-role-cannot-read-signing-commit-rows-directly');
+        if (revokedSigningReview) {
+          await owner.begin(async (tx) => {
+            const generation = await rosterWriter(tx);
+            const [revoked] = await tx`UPDATE clinical.f012_reviewer_designations designation
+              SET revoked_at = clock_timestamp(), revocation_ref = ${prescriber}::uuid,
+                revocation_manifest_digest = repeat('c', 64)
+              FROM clinical.f012_reviewer_roster_versions roster
+              WHERE designation.roster_version_id = roster.id AND roster.revision = 3
+                AND designation.person_id = ${reviewer}::uuid AND designation.revoked_at IS NULL
+              RETURNING designation.id`;
+            assert.ok(revoked);
+            await rosterWriter(tx, generation);
+          });
+          await assert.rejects(signing.signPrescription(request, body, ifMatch), { status: 403 });
+          assert.deepEqual(await read(), before);
+          observed.push('revoked-reviewer-designation-denies-reliance-without-effect');
+          return observed;
+        }
+        await assert.rejects(signing.signPrescription(request, body, '"2147483646"'), {
+          code: 'version-conflict',
+        });
+        assert.deepEqual(await read(), before);
+        observed.push('stale-aggregate-cas-leaves-signing-bundle-unwritten');
+
+        await fixtureWriter(
+          (tx) => tx`DELETE FROM f012_s4_fixture.captured
+          WHERE snapshot = ${routeCapture.id}::uuid`,
+        );
+        await assert.rejects(signing.signPrescription(request, body, ifMatch), { status: 503 });
+        assert.deepEqual(await read(), before);
+        observed.push('missing-authoritative-source-facts-are-unavailable');
+        await admitCapturedFacts();
+
+        await fixtureWriter(
+          (tx) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = '-infinity'
+          WHERE producer = 'f012_prescribed_statements'`,
+        );
+        try {
+          await assert.rejects(signing.signPrescription(request, body, ifMatch), { status: 409 });
+          assert.deepEqual(await read(), before);
+          observed.push('current-source-cutoff-denies-sign');
+        } finally {
+          await fixtureWriter(
+            (tx) => tx`UPDATE f012_s4_fixture.heads SET eligible_until = 'infinity'
+            WHERE producer = 'f012_prescribed_statements'`,
+          );
+        }
+
+        // Inspect the real non-owner SQL guard under native admission before
+        // injecting a write fault. Failure output keeps only routine and line.
+        try {
+          await api.begin(async (tx) => {
+            await retainSourceWriter(tx, subject);
+            await tx`SELECT set_config('shifaa.person_id', ${native.personId}, true),
+              set_config('shifaa.principal', ${native.subjectId}, true),
+              set_config('shifaa.session_id', ${native.sessionId}, true),
+              set_config('shifaa.actor_role', 'CLN', true),
+              set_config('shifaa.aal', '2', true),
+              set_config('shifaa.purposes', 'care', true),
+              set_config('shifaa.facility_id', ${facilityId}, true),
+              set_config('shifaa.case_id', ${root}, true),
+              set_config('shifaa.action', 'signPrescription', true)`;
+            assert.ok(native.totpAt);
+            await tx`SELECT clinical.f012_inspect_signing_v1(
+              ${deploymentId}::uuid, ${admissionEpoch}::uuid, ${instanceId!}::uuid,
+              ${native.subjectId}::uuid, ${native.sessionId}::uuid, ${prescriber}::uuid,
+              ${native.expiresAt}::bigint, ${native.totpAt}::bigint, ${facilityId}::uuid, ${root}::uuid,
+              ${prescription.version}::integer, ${evidenceRevision}::text, 'effect')`;
+          });
+        } catch (error) {
+          if (error instanceof postgres.PostgresError) {
+            const at = error.where?.match(
+              /PL\/pgSQL function ([a-z_][a-z_0-9.]+)\([^\n]+ line (\d+)/,
+            );
+            throw new assert.AssertionError({
+              message:
+                'Signing SQL preflight ' + error.code + (at ? ' at ' + at[1] + ':' + at[2] : ''),
+            });
+          }
+          throw error;
+        }
+
+        await owner`CREATE FUNCTION f012_s4_fixture.fail_signing_write() RETURNS trigger
+          LANGUAGE plpgsql SET search_path = '' AS $fn$
+          BEGIN RAISE EXCEPTION 'Synthetic signing fault: %', TG_ARGV[0]; END;
+          $fn$`;
+        await owner`CREATE TRIGGER f012_fixture_fail_projection_control
+          BEFORE INSERT ON clinical.projection_controls FOR EACH ROW
+          EXECUTE FUNCTION f012_s4_fixture.fail_signing_write('projection root')`;
+        try {
+          await assert.rejects(
+            signing.signPrescription(request, body, ifMatch),
+            /Synthetic signing fault: projection root/,
+          );
+          assert.deepEqual(await read(), before);
+          observed.push('projection-root-fault-rolls-back-signature-and-derived-effects');
+        } finally {
+          await owner`DROP TRIGGER f012_fixture_fail_projection_control ON clinical.projection_controls`;
+        }
+        await owner`CREATE TRIGGER f012_fixture_fail_signing_receipt
+          BEFORE UPDATE ON platform.idempotency_records FOR EACH ROW
+          WHEN (NEW.state = 'completed' AND NEW.route_template = '/v1/prescriptions/{prescriptionId}/sign')
+          EXECUTE FUNCTION f012_s4_fixture.fail_signing_write('receipt')`;
+        try {
+          await assert.rejects(
+            signing.signPrescription(request, body, ifMatch),
+            /Synthetic signing fault: receipt/,
+          );
+          assert.deepEqual(await read(), before);
+          observed.push('receipt-fault-rolls-back-signature-audit-outbox-and-generation');
+        } finally {
+          await owner`DROP TRIGGER f012_fixture_fail_signing_receipt ON platform.idempotency_records`;
+        }
+
+        let winningService = signing;
+        let winningRequest = request;
+        let winningRevision = routeCapture.revision;
+        let signed: Awaited<ReturnType<typeof signing.signPrescription>>;
+        const contenderRepository = new PostgresIdentityRepository(url);
+        try {
+          if (signingPredecessor) {
+            const competitor = await createReviewDraft();
+            const competitorId: string = competitor.prescription.prescriptionRef;
+            assert.equal(competitor.prescription.version, prescription.version);
+            const [second] = await owner<
+              { id: string; revision: string; item: string; exact: boolean; checkDigest: string }[]
+            >`
+              SELECT snapshot.id, snapshot.prescription_revision_id AS revision, item.item_id AS item,
+                snapshot.source_set_digest = decode(${captured.sourceSetDigest}, 'hex')
+                  AND snapshot.source_set_revision = ${captured.sourceSetRevision} AS exact,
+                encode(checked.check_digest, 'hex') AS "checkDigest"
+              FROM clinical.prescription_safety_checks checked
+              JOIN clinical.f012_evidence_snapshots snapshot ON snapshot.id = checked.evidence_snapshot_id
+              JOIN clinical.prescription_items item ON item.prescription_revision_id = snapshot.prescription_revision_id
+              WHERE checked.id = ${competitor.safetyResult.checkRef}::uuid AND checked.prescription_id = ${competitorId}::uuid
+            `;
+            assert.ok(second?.exact);
+            assert.equal(
+              second.checkDigest,
+              digest([second.revision, evidenceRevision, 'mechanism_complete']),
+            );
+            const competingIssue = randomUUID();
+            await fixtureWriter(
+              (tx) => tx`INSERT INTO clinical.detected_issues
+              (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category,
+                issue_status, source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
+              VALUES (${competingIssue}::uuid,${competitorId}::uuid,${second.revision}::uuid,${second.item}::uuid,
+                ${competitor.safetyResult.checkRef}::uuid,'warning','open',${captured.sourceSetRevision},
+                decode(${evidenceRevision},'hex'),'W-NA',${mechanism.approvalRef})`,
+            );
+            await admitCapturedFacts(second.id);
+            assert.ok(app);
+            const ack = await app.inject({
+              method: 'POST',
+              url: '/v1/detected-issues/' + competingIssue + '/acknowledgements',
+              headers: headers(),
+              payload: {
+                context: 'W-NA',
+                evidenceRevision,
+                structuredReason: 'synthetic reason',
+                justification: 'synthetic competing correction acknowledgement',
+              },
+            });
+            assert.equal(ack.statusCode, 201);
+            const competitorNative = await verifyNativeAuthorityContext(
+              auth,
+              prescriberAuth!.token,
+              {
+                deploymentId,
+                admissionEpoch,
+                instanceId: instanceId!,
+                personId: prescriber,
+                facilityId,
+                caseId: competitorId,
+                action: 'signPrescription',
+                purpose: 'care',
+              },
+              'workforce_sensitive',
+            );
+            const other = createPostgresSigningService({
+              repository: contenderRepository,
+              continuity: new PostgresIdentityContinuityService(
+                contenderRepository,
+                randomBytes(32),
+                'ci',
+              ),
+              idempotency: new PostgresIdempotencyStore(contenderRepository, randomBytes(32)),
+              protection: createLocalFeature012PayloadProtection('synthetic-us1-v1', payloadKey),
+            });
+            const competingRequest = {
+              ...request,
+              context: competitorNative,
+              resourceId: competitorId,
+              requestId: randomUUID(),
+              key: randomUUID(),
+            };
+            const [first, secondOutcome] = await Promise.allSettled([
+              signing.signPrescription(request, body, ifMatch),
+              other.signPrescription(competingRequest, body, ifMatch),
+            ]);
+            const winner = first.status === 'fulfilled' ? first : secondOutcome;
+            const loser = first.status === 'fulfilled' ? secondOutcome : first;
+            assert.equal(winner.status, 'fulfilled');
+            assert.equal(loser.status, 'rejected');
+            assert.equal(loser.reason.code, 'version-conflict');
+            signed = winner.value;
+            const losingId = signed.targetId === root ? competitorId : root;
+            if (signed.targetId === competitorId) {
+              winningRequest = competingRequest;
+              winningService = other;
+              winningRevision = second.revision;
+            }
+            const [history] = await owner`
+              SELECT predecessor.status = 'superseded' AND predecessor.version = 2
+                AND predecessor.signed_revision_id = ${signingPredecessor.revision}::uuid
+                AND successor.supersedes_prescription_id = predecessor.id
+                AND competing.signed_revision_id IS NULL AND competing.version = 1
+                AND (SELECT count(*) FROM clinical.prescriptions WHERE supersedes_prescription_id = predecessor.id) = 1
+                AND (SELECT count(*) FROM platform.outbox_events
+                  WHERE aggregate_id = predecessor.id AND aggregate_version = 2 AND payload = '{}'::jsonb) = 1 AS intact
+              FROM clinical.prescriptions predecessor, clinical.prescriptions successor, clinical.prescriptions competing
+              WHERE (predecessor.id, successor.id, competing.id) =
+                (${signingPredecessor.root}::uuid,${signed.targetId}::uuid,${losingId}::uuid)
+            `;
+            assert.equal(history?.['intact'], true);
+            const losingDraft = await read(losingId);
+            assert.equal(
+              losingDraft['signatures'] +
+                losingDraft['prescribed'] +
+                losingDraft['controls'] +
+                losingDraft['audit'] +
+                losingDraft['completed_bundle'],
+              0,
+            );
+            observed.push('competing-successors-commit-one-p2-link-and-preserve-the-loser');
+          } else {
+            signed = await signing.signPrescription(request, body, ifMatch);
+          }
+          assert.equal(signed.status, 200);
+          assert.equal(signed.targetVersion, prescription.version + 1);
+          const saved = await read(signed.targetId);
+          assert.deepEqual(saved, {
+            status: 'signed',
+            version: prescription.version + 1,
+            signed_revision_id: winningRevision,
+            signatures: 1,
+            prescribed: revision.items.length,
+            controls: 1,
+            audit: 1,
+            completed_bundle: 1,
+            generation: String(BigInt(before['generation'] as string) + 1n),
+          });
+          observed.push('guarded-sign-commits-exact-atomic-no-release-bundle');
+
+          const replay = await winningService.signPrescription(
+            { ...winningRequest, requestId: randomUUID() },
+            body,
+            ifMatch,
+          );
+          assert.equal(replay.requestId, signed.requestId);
+          assert.ok(Buffer.from(replay.body).equals(Buffer.from(signed.body)));
+          await assert.rejects(
+            winningService.signPrescription(
+              winningRequest,
+              { ...body, evidenceRevision: 'f'.repeat(64) },
+              ifMatch,
+            ),
+            { code: 'idempotency-key-reused' },
+          );
+          assert.deepEqual(await read(signed.targetId), saved);
+          observed.push('original-key-replays-protected-receipt-and-changed-body-conflicts');
+          await fixtureWriter(
+            (tx) => tx`UPDATE auth.sessions SET not_after = clock_timestamp()
+            WHERE id = ${native.sessionId}::uuid`,
+          );
+          await assert.rejects(winningService.signPrescription(winningRequest, body, ifMatch), {
+            status: 403,
+          });
+          assert.deepEqual(await read(signed.targetId), saved);
+          observed.push('original-key-disclosure-denied-after-native-authority-loss');
+          return observed;
+        } finally {
+          await contenderRepository.close();
+        }
+      } finally {
+        await repository.close();
+      }
+    }
+    async function assertPrescriberSafetyAction(
+      state: string,
+      expected = { issueId, evidenceRevision },
+      replacementRequestRef?: string,
+    ) {
+      const response = await app!.inject({
+        method: 'GET',
+        url: '/v1/prescriptions/' + prescription.prescriptionRef,
+        headers: {
+          authorization: 'Bearer ' + prescriberAuth!.token,
+          'x-purpose': 'care',
+          'accept-language': 'ar-EG',
+        },
+      });
+      assert.equal(response.statusCode, 200, 'Prescriber safety status read must succeed');
+      assert.equal(response.headers['cache-control'], 'private, no-store');
+      assert.equal(response.headers['content-language'], 'ar-EG');
+      const care: Feature012PrescriptionCareRead = response.json();
+      const status = care.prescriberActions;
+      assert.ok(Array.isArray(status), 'Expected evidence-bound prescriber status');
+      const action = status.find((entry) => entry.issueRef === expected.issueId);
+      assert.ok(action, 'Expected exact current issue');
+      assert.equal(action.state, state);
+      assert.equal(action.context, mechanismContext);
+      assert.equal(action.evidenceRevision, expected.evidenceRevision);
+      assert.ok(
+        care.items.some((item) => item.itemRef === action.itemRef),
+        'Issue must refer to an item in the current care read',
+      );
+      assert.equal(action.replacementRequestRef === replacementRequestRef, true);
+      assert.ok(
+        Object.keys(action).every((key) =>
+          [
+            'issueRef',
+            'itemRef',
+            'state',
+            'context',
+            'evidenceRevision',
+            'requestExpiresAt',
+            'replacementRequestRef',
+          ].includes(key),
+        ),
+        'Prescriber status contains only approved fields',
+      );
+    }
+
+    async function runT040PrescriptionLifecycleRoutes(normalRequestId: string) {
+      assert.ok(app);
+      const route = async (
+        method: 'GET' | 'POST',
+        urlPath: string,
+        token: string,
+        extra: Record<string, string> = {},
+        payload?: unknown,
+      ) =>
+        app!.inject({
+          method,
+          url: urlPath,
+          ...(payload === undefined ? {} : { payload }),
+          headers: {
+            authorization: 'Bearer ' + token,
+            'x-purpose': 'care',
+            'accept-language': 'en-EG',
+            ...extra,
+          },
+        });
+      const signBody = {
+        evidenceRevision,
+        signatureConfirmation: true,
+        simulationConfirmation: true,
+      };
+      const signKey = randomUUID();
+      const originalId = prescription.prescriptionRef as string;
+      await assertPrescriberSafetyAction('approval_recorded');
+      const foreignDraft = await route(
+        'GET',
+        `/v1/prescriptions/${originalId}`,
+        foreignAuth!.token,
+      );
+      assert.ok([403, 404].includes(foreignDraft.statusCode));
+      assert.equal(Object.hasOwn(foreignDraft.json(), 'prescriberActions'), false);
+      await assert.rejects(api`SELECT decision_state FROM clinical.override_review_lanes LIMIT 1`, {
+        code: '42501',
+      });
+      const signedResponse = await route(
+        'POST',
+        `/v1/prescriptions/${originalId}/sign`,
+        prescriberAuth!.token,
+        { 'idempotency-key': signKey, 'if-match': JSON.stringify(String(prescription.version)) },
+        signBody,
+      );
+      assert.equal(signedResponse.statusCode, 200, routeFailure ?? signedResponse.body);
+      const signed = signedResponse.json();
+      assert.equal(signed.prescription.status, 'signed');
+      const [signHistory] = await owner<{ intact: boolean }[]>`
+        SELECT prescription.status = 'signed'
+          AND prescription.signed_revision_id = signature.signed_revision_id
+          AND signature.prescription_id = prescription.id
+          AND signature.signed_revision_id = ${signed.signedRevisionRef}::uuid
+          AND (SELECT count(*) FROM clinical.f012_prescription_signatures row
+            WHERE row.prescription_id = prescription.id) = 1
+          AND (SELECT count(*) FROM clinical.projection_controls control
+            WHERE control.prescription_id = prescription.id AND control.signed_revision_id = signature.signed_revision_id) = 1
+          AND (SELECT count(*) FROM platform.idempotency_records receipt
+            WHERE receipt.resource_id = prescription.id AND receipt.state = 'completed'
+              AND receipt.route_template = '/v1/prescriptions/{prescriptionId}/sign') >= 1 AS intact
+        FROM clinical.prescriptions prescription
+        JOIN clinical.f012_prescription_signatures signature ON signature.prescription_id = prescription.id
+        WHERE prescription.id = ${originalId}::uuid
+      `;
+      assert.equal(signHistory?.intact, true);
+      const signReplay = await route(
+        'POST',
+        `/v1/prescriptions/${originalId}/sign`,
+        prescriberAuth!.token,
+        { 'idempotency-key': signKey, 'if-match': JSON.stringify(String(prescription.version)) },
+        signBody,
+      );
+      assert.equal(signReplay.statusCode, 200);
+      assert.deepEqual(signReplay.json(), signed);
+      const signedRead = await route(
+        'GET',
+        `/v1/prescriptions/${originalId}`,
+        prescriberAuth!.token,
+      );
+      assert.equal(signedRead.statusCode, 200);
+      assert.equal(signedRead.json().prescriptionRef, originalId);
+      assert.equal(signedRead.json().status, 'signed');
+      assert.equal(Object.hasOwn(signedRead.json(), 'prescriberActions'), false);
+      assert.ok(signingPredecessor);
+      const predecessorPath = `/v1/prescriptions/${signingPredecessor.root}`;
+      assert.equal(signedRead.json().predecessorRef, signingPredecessor.root);
+      const predecessor = await route('GET', predecessorPath, prescriberAuth!.token);
+      assert.equal(predecessor.statusCode, 200);
+      assert.equal(predecessor.json().successorRef, originalId);
+      await fixtureWriter(
+        (tx) => tx`
+        UPDATE clinical.encounter_participants SET ended_at = clock_timestamp()
+        WHERE encounter_id = ${signingPredecessor.encounter}::uuid AND person_id = ${prescriber}::uuid
+      `,
+      );
+      const hiddenLink = await route(
+        'GET',
+        `/v1/prescriptions/${originalId}`,
+        prescriberAuth!.token,
+      );
+      assert.equal(hiddenLink.statusCode, 200);
+      assert.equal(Object.hasOwn(hiddenLink.json(), 'predecessorRef'), false);
+      const hiddenRoot = await route('GET', predecessorPath, prescriberAuth!.token);
+      assert.ok([403, 404].includes(hiddenRoot.statusCode));
+      const foreignRead = await route('GET', `/v1/prescriptions/${originalId}`, foreignAuth!.token);
+      assert.ok([403, 404].includes(foreignRead.statusCode));
+      assert.equal(Object.hasOwn(foreignRead.json(), 'prescription'), false);
+
+      assert.ok(alternateAuth);
+      const [patientBinding] = await owner<{ user_id: string }[]>`
+        SELECT person.user_id FROM identity.patients patient JOIN identity.people person ON person.id = patient.person_id
+        WHERE patient.id = ${managedPatientId}::uuid AND person.id = ${patientId}::uuid
+      `;
+      assert.ok(patientBinding);
+      const displaced = randomUUID();
+      await fixtureWriter(async (tx) => {
+        const alternate = await tx`UPDATE identity.people SET user_id = ${displaced}::uuid
+          WHERE user_id = ${alternateAuth.subject}::uuid AND id <> ${patientId}::uuid RETURNING id`;
+        assert.equal(alternate.length, 1);
+        const patient = await tx`UPDATE identity.people SET user_id = ${alternateAuth.subject}::uuid
+          WHERE id = ${patientId}::uuid RETURNING id`;
+        assert.equal(patient.length, 1);
+      });
+      try {
+        const patientRead = await route(
+          'GET',
+          `/v1/prescriptions/${originalId}`,
+          alternateAuth.token,
+        );
+        assert.ok([403, 404].includes(patientRead.statusCode));
+        assert.equal(Object.hasOwn(patientRead.json(), 'prescriptionRef'), false);
+      } finally {
+        await fixtureWriter(async (tx) => {
+          await tx`UPDATE identity.people SET user_id = ${patientBinding.user_id}::uuid
+            WHERE id = ${patientId}::uuid AND user_id = ${alternateAuth.subject}::uuid`;
+          await tx`UPDATE identity.people SET user_id = ${alternateAuth.subject}::uuid
+            WHERE user_id = ${displaced}::uuid`;
+        });
+      }
+
+      const freshDraft = await createReviewDraft(false);
+      const cancelId = freshDraft.prescription.prescriptionRef as string;
+      const cancelKey = randomUUID();
+      const cancelBody = { reason: 'Synthetic T040 cancellation scenario' };
+      const cancelHeaders = {
+        'idempotency-key': cancelKey,
+        'if-match': JSON.stringify(String(freshDraft.prescription.version)),
+      };
+      const cancelledResponse = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        cancelHeaders,
+        cancelBody,
+      );
+      assert.equal(cancelledResponse.statusCode, 200, routeFailure ?? cancelledResponse.body);
+      const cancelled = cancelledResponse.json();
+      assert.equal(cancelled.prescription.status, 'cancelled');
+      const cancelReplay = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        cancelHeaders,
+        cancelBody,
+      );
+      assert.equal(cancelReplay.statusCode, 200);
+      assert.deepEqual(cancelReplay.json(), cancelled);
+      const reusedKey = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        cancelHeaders,
+        { reason: 'Synthetic changed reason' },
+      );
+      assert.equal(reusedKey.statusCode, 409);
+      const staleVersion = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/cancel`,
+        prescriberAuth!.token,
+        {
+          'idempotency-key': randomUUID(),
+          'if-match': JSON.stringify(String(freshDraft.prescription.version)),
+        },
+        cancelBody,
+      );
+      assert.equal(staleVersion.statusCode, 409);
+      const cancelRead = await route('GET', `/v1/prescriptions/${cancelId}`, prescriberAuth!.token);
+      assert.equal(cancelRead.statusCode, 200);
+      assert.equal(cancelRead.json().status, 'cancelled');
+      const signAfterCancel = await route(
+        'POST',
+        `/v1/prescriptions/${cancelId}/sign`,
+        prescriberAuth!.token,
+        {
+          'idempotency-key': randomUUID(),
+          'if-match': JSON.stringify(String(cancelled.prescription.version)),
+        },
+        signBody,
+      );
+      assert.ok([403, 409].includes(signAfterCancel.statusCode));
+
+      await assert.rejects(
+        api`SELECT count(*) FROM clinical.f012_prescription_cancellations WHERE prescription_id = ${cancelId}::uuid`,
+        { code: '42501' },
+      );
+      const [history] = await owner<{ intact: boolean }[]>`
+        SELECT prescription.status = 'cancelled'
+          AND prescription.version = ${cancelled.prescription.version}
+          AND cancellation.prescription_id = prescription.id
+          AND cancellation.cancelled_version = prescription.version
+          AND cancellation.reason_contract_id = 'F012_PAYLOAD_AES_256_GCM_V1'
+          AND octet_length(cancellation.reason_ciphertext) > 0
+          AND event.action_code = 'prescription.cancelled'
+          AND outbox.payload = '{}'::jsonb
+          AND receipt.state = 'completed'
+          AND receipt.resource_id = prescription.id AS intact
+        FROM clinical.prescriptions prescription
+        JOIN clinical.f012_prescription_cancellations cancellation ON cancellation.prescription_id = prescription.id
+        JOIN audit.events event ON event.id = cancellation.id AND event.resource_id = prescription.id
+        JOIN platform.outbox_events outbox ON outbox.id = cancellation.outbox_id
+        JOIN platform.idempotency_records receipt ON receipt.id = cancellation.receipt_id
+        WHERE prescription.id = ${cancelId}::uuid
+      `;
+      assert.equal(history?.intact, true);
+
+      const signedCancellation = {
+        'idempotency-key': randomUUID(),
+        'if-match': JSON.stringify(String(signed.prescription.version)),
+      };
+      const originalCancelPath = `/v1/prescriptions/${originalId}/cancel`;
+      const unauthorizedCancel = await route(
+        'POST',
+        originalCancelPath,
+        foreignAuth!.token,
+        signedCancellation,
+        cancelBody,
+      );
+      assert.ok([403, 404].includes(unauthorizedCancel.statusCode));
+
+      async function signedHistory() {
+        const [row] = await owner<
+          { records: object; rootStatus: string; normalState: string; cancellations: number }[]
+        >`
+          SELECT jsonb_build_object(
+            'revision', to_jsonb(revision), 'signature', to_jsonb(signature), 'control', to_jsonb(control),
+            'statements', (SELECT jsonb_agg(to_jsonb(statement) ORDER BY statement.id)
+              FROM clinical.medication_statements statement WHERE statement.prescription_id = root.id),
+            'case', to_jsonb(request) - ARRAY['state','version','updated_at'],
+            'lanes', (SELECT jsonb_agg(to_jsonb(lane) ORDER BY lane.id)
+              FROM clinical.override_review_lanes lane WHERE lane.request_id = request.id)
+          ) AS records, root.status AS "rootStatus", request.state AS "normalState",
+          (SELECT count(*)::integer FROM clinical.f012_prescription_cancellations cancel
+            WHERE cancel.prescription_id = root.id) AS cancellations
+          FROM clinical.prescriptions root
+          JOIN clinical.prescription_revisions revision ON revision.id = root.signed_revision_id
+          JOIN clinical.f012_prescription_signatures signature ON signature.signed_revision_id = revision.id
+          JOIN clinical.projection_controls control ON control.signed_revision_id = revision.id
+          JOIN clinical.override_requests request ON request.prescription_id = root.id
+          WHERE root.id = ${originalId}::uuid AND request.id = ${normalRequestId}::uuid
+        `;
+        assert.ok(row);
+        return row;
+      }
+
+      const beforeCancel = await signedHistory();
+      assert.equal(beforeCancel.rootStatus, 'signed');
+      assert.equal(beforeCancel.normalState, 'live');
+      assert.equal(beforeCancel.cancellations, 0);
+      await owner`CREATE FUNCTION f012_s4_fixture.fail_cancel_completion() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = '' AS $fn$
+        BEGIN RAISE EXCEPTION 'Synthetic cancellation receipt fault'; END;
+        $fn$`;
+      await owner`CREATE TRIGGER f012_fixture_fail_cancel_receipt BEFORE UPDATE ON platform.idempotency_records
+        FOR EACH ROW WHEN (NEW.state = 'completed' AND NEW.route_template = '/v1/prescriptions/{prescriptionId}/cancel')
+        EXECUTE FUNCTION f012_s4_fixture.fail_cancel_completion()`;
+      try {
+        const failed = await route(
+          'POST',
+          originalCancelPath,
+          prescriberAuth!.token,
+          signedCancellation,
+          cancelBody,
+        );
+        assert.equal(failed.statusCode, 503);
+        assert.deepEqual(await signedHistory(), beforeCancel);
+      } finally {
+        await owner`DROP TRIGGER f012_fixture_fail_cancel_receipt ON platform.idempotency_records`;
+      }
+
+      const finalCancel = await route(
+        'POST',
+        originalCancelPath,
+        prescriberAuth!.token,
+        signedCancellation,
+        cancelBody,
+      );
+      assert.equal(finalCancel.statusCode, 200, routeFailure ?? finalCancel.body);
+      assert.deepEqual(await signedHistory(), {
+        ...beforeCancel,
+        rootStatus: 'cancelled',
+        normalState: 'cancelled',
+        cancellations: 1,
+      });
+
+      await fixtureWriter(
+        (tx) => tx`
+        UPDATE auth.sessions SET not_after = clock_timestamp() WHERE id = ${prescriberAuth!.session}::uuid
+      `,
+      );
+      const revoked = await route(
+        'POST',
+        originalCancelPath,
+        prescriberAuth!.token,
+        signedCancellation,
+        cancelBody,
+      );
+      assert.ok([403, 404].includes(revoked.statusCode));
+      assert.equal((await signedHistory()).cancellations, 1);
+
+      return [
+        'prescriber-read-reflects-first-request-and-current-pending-review',
+        'prescriber-read-minimizes-recorded-approval-and-withholds-it-from-foreign-actor',
+        'signed-read-omits-prescriber-safety-actions',
+        'direct-sign-route-commits-and-idempotently-replays-approved-prescription',
+        'authorized-prescription-read-and-wrong-subject-denial',
+        'direct-cancel-route-preserves-immutable-audit-outbox-and-receipt-history',
+        'cancel-replay-changed-body-conflict-and-stale-version-conflict',
+        'cancelled-prescription-cannot-be-signed-and-api-role-cannot-read-cancellation-evidence',
+        'post-sign-cancellation-retains-signed-history-and-terminalizes-normal-review',
+        'cancellation-receipt-fault-rolls-back-and-the-original-key-can-retry',
+        'cancellation-receipt-disclosure-denied-after-native-authority-loss',
+        'lineage-in-both-directions-requires-independent-care-on-the-related-root',
+        'native-patient-without-release-cannot-read-signed-prescription',
+      ];
+    }
+
+    async function runT040PrescriptionLifecycleRace() {
+      assert.ok(app);
+      const { app: contender } = await buildApp({ config });
+      const originalId = prescription.prescriptionRef as string;
+      const path = `/v1/prescriptions/${originalId}`;
+      const expected = prescription.version as number;
+      const mutationHeaders = () => ({
+        ...headers(),
+        'if-match': JSON.stringify(String(expected)),
+      });
+      try {
+        const [sign, cancel] = await Promise.all([
+          app.inject({
+            method: 'POST',
+            url: path + '/sign',
+            headers: mutationHeaders(),
+            payload: {
+              evidenceRevision,
+              signatureConfirmation: true,
+              simulationConfirmation: true,
+            },
+          }),
+          contender.inject({
+            method: 'POST',
+            url: path + '/cancel',
+            headers: mutationHeaders(),
+            payload: { reason: 'Synthetic competing cancellation' },
+          }),
+        ]);
+        const signed = sign.statusCode === 200;
+        const cancelled = cancel.statusCode === 200;
+        assert.notEqual(signed, cancelled, 'Exactly one signed or cancelled');
+        assert.equal(signed ? cancel.statusCode : sign.statusCode, 409);
+        const [effect] = await owner<
+          {
+            status: string;
+            version: number;
+            signatures: number;
+            cancellations: number;
+            outbox: number;
+            receipts: number;
+          }[]
+        >`
+          SELECT root.status, root.version,
+            (SELECT count(*)::integer FROM clinical.f012_prescription_signatures signature WHERE signature.prescription_id = root.id) signatures,
+            (SELECT count(*)::integer FROM clinical.f012_prescription_cancellations cancellation WHERE cancellation.prescription_id = root.id) cancellations,
+            (SELECT count(*)::integer FROM platform.outbox_events outbox WHERE outbox.aggregate_id = root.id AND outbox.aggregate_version = root.version) outbox,
+            (SELECT count(*)::integer FROM platform.idempotency_records receipt WHERE receipt.resource_id = root.id
+              AND receipt.state = 'completed' AND receipt.route_template IN (
+                '/v1/prescriptions/{prescriptionId}/sign', '/v1/prescriptions/{prescriptionId}/cancel'
+              )) receipts
+          FROM clinical.prescriptions root WHERE root.id = ${originalId}::uuid`;
+        assert.deepEqual(effect, {
+          status: signed ? 'signed' : 'cancelled',
+          version: expected + 1,
+          signatures: Number(signed),
+          cancellations: Number(cancelled),
+          outbox: 1,
+          receipts: 1,
+        });
+        return ['independent-api-connections-serialize-sign-and-cancel'];
+      } finally {
+        await contender.close();
+      }
     }
 
     const routeActors = {
@@ -1367,7 +2273,11 @@ async function runInstalledReviewerCurrentness() {
         await assert.rejects(attempt(), /Current producer facts required/);
         assert.deepEqual(await counts(), empty);
         cases.push('warning-missing-source-proof-no-effect');
+        await assertPrescriberSafetyAction('unavailable');
+        cases.push('prescriber-warning-unavailable-without-current-source-proof');
         await admitCapturedFacts();
+        await assertPrescriberSafetyAction('warning_required');
+        cases.push('prescriber-warning-shows-authoritative-monitoring-context');
         // The Core API role cannot insert this event outside the effect guard.
         await assert.rejects(
           api`INSERT INTO platform.outbox_events(aggregate_type, aggregate_id,
@@ -1432,6 +2342,8 @@ async function runInstalledReviewerCurrentness() {
             : { ...fields, context: 'W-NA' as const };
         const original = await service.acknowledgeWarning(request, body);
         assert.equal(original.status, 201);
+        await assertPrescriberSafetyAction('acknowledged');
+        cases.push('prescriber-warning-reflects-exact-acknowledgement');
         cases.push('warning-review-service-commits-with-native-postgres-store');
         const replay = await service.acknowledgeWarning(
           { ...request, requestId: randomUUID() },
@@ -1457,6 +2369,32 @@ async function runInstalledReviewerCurrentness() {
       } finally {
         await repository.close();
       }
+      if (prescriptionLifecycleRace) {
+        return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRace() };
+      }
+      if (signingCases) return { signingCases: await runT039SigningService() };
+      const signatureHeaders = {
+        ...headers(),
+        'if-match': JSON.stringify(String(prescription.version)),
+      };
+      const submitSignature = () =>
+        app!.inject({
+          method: 'POST',
+          url: '/v1/prescriptions/' + prescription.prescriptionRef + '/sign',
+          headers: signatureHeaders,
+          payload: { evidenceRevision, signatureConfirmation: true, simulationConfirmation: true },
+        });
+      const signed = await submitSignature();
+      assert.equal(
+        signed.statusCode,
+        200,
+        'Warning acknowledgement must enable the exact guarded sign',
+      );
+      assert.equal(signed.json().prescription.status, 'signed');
+      const replay = await submitSignature();
+      assert.equal(replay.statusCode, 200);
+      assert.equal(replay.payload === signed.payload, true);
+      cases.push('warning-native-sign-route-commits-and-replays-original-receipt');
       return cases;
     }
     cases.push('approved-n-native-prescriber-capture-persisted-and-digests-reconciled');
@@ -1522,6 +2460,7 @@ async function runInstalledReviewerCurrentness() {
       },
       'workforce_sensitive',
     );
+    if (prescriptionLifecycleRoutes) await assertPrescriberSafetyAction('review_required');
     const reviewerProtection = createLocalFeature012PayloadProtection(
       'synthetic-reviewer-effects',
       randomBytes(32),
@@ -1690,6 +2629,7 @@ async function runInstalledReviewerCurrentness() {
       const installed = await service.requestContraindicatedOverride(parameters, body);
       assert.equal(installed.status, 201);
       request = installed.targetId;
+      if (prescriptionLifecycleRoutes) await assertPrescriberSafetyAction('review_pending');
       const replay = await service.requestContraindicatedOverride(
         { ...parameters, requestId: randomUUID() },
         body,
@@ -2474,6 +3414,10 @@ async function runInstalledReviewerCurrentness() {
     `;
     assert.equal(decisionStored?.intact, true);
     cases.push('normal-approve-commits-synthetic-signature-and-immutable-claim-binding');
+    if (prescriptionLifecycleRoutes) {
+      return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRoutes(request) };
+    }
+    if (signingCases) return { signingCases: await runT039SigningService() };
     const terminal = {
       ...expected,
       requestVersion: decisionVersion,
@@ -2737,6 +3681,7 @@ async function runInstalledReviewerCurrentness() {
         );
       }
       const firstCorrection = await captureCorrectedIssue(1);
+      await assertPrescriberSafetyAction('review_required', firstCorrection, request);
       const superseded = await requestSuccessor(firstCorrection, request, 60);
       assert.equal(superseded.status, 201);
       const newerIssue = await captureCorrectedIssue(2);
@@ -2798,6 +3743,7 @@ async function runInstalledReviewerCurrentness() {
       await setPriorContract('wrong');
       try {
         assert.equal((await readIssue(priorNative))?.sourceStatus, 'unavailable');
+        await assertPrescriberSafetyAction('unavailable', checkedIssue);
         await assert.rejects(requestSuccessor(checkedIssue, currentRequest.targetId, 60), {
           code: 'permission-denied',
         });
@@ -2811,6 +3757,8 @@ async function runInstalledReviewerCurrentness() {
         await setPriorContract('1');
       }
       cases.push('normal-same-revision-different-digest-and-unproven-predecessor-deny');
+      await assertPrescriberSafetyAction('review_required', checkedIssue, currentRequest.targetId);
+      cases.push('prescriber-read-links-correction-only-with-proven-prior-invalidation');
       const previous = await requestSuccessor(checkedIssue, currentRequest.targetId, 3);
       assert.equal(previous.status, 201);
       const [sameRevision] = await owner`
@@ -2856,6 +3804,8 @@ async function runInstalledReviewerCurrentness() {
         FROM clinical.override_requests prior WHERE prior.id = ${previous.targetId}::uuid
       `;
       assert.equal(prior?.stillLive, true);
+      await assertPrescriberSafetyAction('review_required', secondCorrection, previous.targetId);
+      cases.push('prescriber-read-links-corrected-evidence-to-clock-expired-predecessor');
       const successor = await requestSuccessor(secondCorrection, previous.targetId, 60);
       assert.equal(successor.status, 201);
       const [storedLineage] = await owner<{ preserved: boolean; linked: boolean }[]>`

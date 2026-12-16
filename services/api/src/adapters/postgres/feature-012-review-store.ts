@@ -11,7 +11,7 @@ import {
 import { ApiPolicyError, deny } from '../../modules/identity-onboarding/errors.js';
 import {
   createPostgresFeature012Coordinator,
-  postgresFeature012ReviewRead,
+  postgresFeature012WorkforceRead,
 } from './feature-012-receipts.js';
 import { PostgresIdempotencyStore } from './idempotency-store.js';
 import type { PostgresIdentityContinuityService } from './identity-continuity-service.js';
@@ -257,7 +257,7 @@ export function createPostgresReviewService({
   return createReviewService({
     store: postgresReviewStore({
       protection,
-      read: postgresFeature012ReviewRead(repository, continuity),
+      read: postgresFeature012WorkforceRead(repository, continuity, 'PHA'),
     }),
     coordinator: {
       execute: (mutation) =>

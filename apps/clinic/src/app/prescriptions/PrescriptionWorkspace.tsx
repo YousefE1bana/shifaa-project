@@ -4,18 +4,22 @@ import { IdentityOnboardingClient } from '@shifaa/api-client';
 
 import { createFeature012Client } from '@shifaa/api-client/feature-012';
 import { IdentityContinuityClient } from '@shifaa/api-client/identity-continuity';
+import type { Feature012PrescriptionCareRead } from '@shifaa/contracts/feature-012';
 import { useSecurityConnection } from '@shifaa/design-system/security/reconciliation';
 import { color } from '@shifaa/design-system/tokens';
 import { feature012Copy } from '@shifaa/i18n';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { useFeature010DocumentLocale } from '../../components/feature-010/useFeature010DocumentLocale';
+import { PrescriberSafetyControls } from './PrescriberSafetyControls';
 import { prescribingCopy, type Locale } from './prescribing-copy';
 import {
   classifyFailure,
   requiresCurrentEvidence,
+  readCurrentCare,
   sameDraft,
   sessionSubject,
   sendOriginal,
+  signingEvidence,
   type Block,
   type DraftInput,
   type Request,
@@ -45,6 +49,7 @@ const palette = {
   '--rx-light-brand': color.brand,
   '--rx-light-inverse': color.inverse,
   '--rx-light-warning': color.warning,
+  '--rx-light-danger': color.danger,
   '--rx-light-focus': color.focus,
 } as CSSProperties;
 
@@ -162,6 +167,30 @@ function SafetyPanel({
               );
             })}
           </ul>
+          <h3>{c.issues}</h3>
+          {result.issues.length === 0 ? (
+            <p>{c.noIssues}</p>
+          ) : (
+            <ul className={styles.sources}>
+              {result.issues.map((issue) => (
+                <li key={issue.issueRef}>
+                  <h3>{c[issue.category]}</h3>
+                  <p>
+                    {c.issueStatus}: {c[issue.status]}
+                  </p>
+                  <p>
+                    {c.sourceVersion}: <bdi dir="ltr">{issue.sourceVersion}</bdi>
+                  </p>
+                  <p>
+                    {c.evidence}: <bdi dir="ltr">{issue.evidenceRevision}</bdi>
+                  </p>
+                  {(historical ||
+                    issue.status === 'invalidated' ||
+                    issue.status === 'resolved_as_history') && <p>{c.historyNonUse}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
         </>
       ) : (
         <p>{c.noSafety}</p>
@@ -317,6 +346,17 @@ function DraftWorkspace({
   const [accessToken, setAccessToken] = useState(token);
   const [accessBlocked, setAccessBlocked] = useState<'denied' | 'step_up' | null>(null);
   const [safety, setSafety] = useState<Safety | null>(null);
+  const [currentCare, setCurrentCare] = useState<Feature012PrescriptionCareRead | null>(null);
+  const [reviewReceipt, setReviewReceipt] = useState<{
+    receiptId: string;
+    committedAt: string;
+  } | null>(null);
+  const [signatureReceipt, setSignatureReceipt] = useState<string | null>(null);
+  const [cancellationReason, setCancellationReason] = useState('');
+  const [cancelledReceipt, setCancelledReceipt] = useState<{
+    cancellationRef: string;
+    committedAt: string;
+  } | null>(null);
   const [block, setBlock] = useState<Block | null>(null);
   const [original, setOriginal] = useState<Request | null>(null);
   const [busy, setBusy] = useState(false);
@@ -344,7 +384,10 @@ function DraftWorkspace({
     ? 'offline'
     : (accessBlocked ?? block ?? (reconciliationRequired ? 'refresh' : null));
   const failure = displayBlock && displayBlock !== 'refresh' ? copy.errors[displayBlock] : null;
-  const editLocked = busy || Boolean(displayBlock);
+  const lifecycleClosed = saved?.draft.status === 'cancelled';
+  const draftClosed = lifecycleClosed || saved?.draft.status === 'signed';
+  const lifecycleLocked = busy || Boolean(displayBlock) || lifecycleClosed;
+  const editLocked = lifecycleLocked || draftClosed;
   const timestamp = Date.parse(expiry);
   const input: DraftInput = {
     items: items.filter((item) => selected.includes(item.caseId)),
@@ -354,18 +397,122 @@ function DraftWorkspace({
   const changed = !saved || !sameDraft(saved.input, input);
   const canSave = changed && input.items.length > 0 && timestamp > Date.now();
 
+  const clientForSession = () =>
+    createFeature012Client({
+      baseUrl,
+      accessToken: () => accessToken,
+      purpose: 'care',
+      acceptLanguage: locale,
+    });
+
+  async function refreshReview() {
+    if (!saved || changed || editLocked || running.current || !navigator.onLine) return;
+    running.current = true;
+    setBusy(true);
+    setCurrentCare(null);
+    try {
+      const current = await readCurrentCare(clientForSession(), saved.draft.prescriptionRef);
+      if (
+        current.version !== saved.draft.version ||
+        !['draft', 'safety_review', 'signature_pending'].includes(current.status)
+      ) {
+        setBlock('conflict');
+        return;
+      }
+      setCurrentCare(current);
+    } catch (error) {
+      const failure = classifyFailure(error);
+      setBlock(failure === 'denied' || failure === 'step_up' ? failure : 'refresh');
+      if (failure === 'denied' || failure === 'step_up') {
+        setSaved(null);
+        setSafety(null);
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+      setOutcomeFocus((value) => value + 1);
+    }
+  }
+
   async function run(request: Request, recovering = false) {
     if (running.current || accessBlocked || !navigator.onLine || !online) return;
     running.current = true;
     setBusy(true);
+    setCurrentCare(null);
+    setReviewReceipt(null);
+    let sent = recovering;
     try {
-      const client = createFeature012Client({
-        baseUrl,
-        accessToken: () => accessToken,
-        purpose: 'care',
-        acceptLanguage: locale,
-      });
+      const client = clientForSession();
+      const isReview = request.kind === 'acknowledge' || request.kind === 'override';
+      if (!recovering && (isReview || request.kind === 'sign' || request.kind === 'cancel')) {
+        if (!saved) return;
+        const current = await readCurrentCare(client, saved.draft.prescriptionRef);
+        if (
+          current.version !== saved.draft.version ||
+          !['draft', 'safety_review', 'signature_pending', 'signed'].includes(current.status) ||
+          (current.status === 'signed' && request.kind !== 'cancel') ||
+          (current.expiresAt !== undefined && Date.parse(current.expiresAt) <= Date.now())
+        ) {
+          setBlock('conflict');
+          return;
+        }
+        if (isReview) {
+          const action = current.prescriberActions?.find(
+            (entry) => entry.issueRef === request.resource,
+          );
+          if (
+            !action ||
+            action.context !== request.body.context ||
+            action.evidenceRevision !== request.body.evidenceRevision ||
+            (request.kind === 'acknowledge'
+              ? action.state !== 'warning_required'
+              : action.state !== 'review_required' ||
+                action.replacementRequestRef !== request.body.predecessorRequestRef)
+          ) {
+            setBlock('refresh');
+            return;
+          }
+        }
+        if (request.kind === 'sign' && signingEvidence(current) !== request.body.evidenceRevision) {
+          setBlock('refresh');
+          return;
+        }
+      }
+      sent = true;
       const response = await sendOriginal(client, request);
+      if (request.kind === 'cancel' || request.kind === 'sign') {
+        if (!('prescription' in response) || 'safetyResult' in response || !saved)
+          throw new Error('Unexpected prescription lifecycle response');
+        setSaved({ ...saved, draft: response.prescription });
+        if ('cancellationRef' in response) {
+          setCancelledReceipt({
+            cancellationRef: response.cancellationRef,
+            committedAt: response.receipt.committedAt,
+          });
+          setCancellationReason('');
+        } else {
+          setSignatureReceipt(response.signatureReceiptRef);
+        }
+        setOriginal(null);
+        setBlock(null);
+        markReconciled();
+        return;
+      }
+      if (isReview) {
+        if (!('acknowledgementRef' in response) && !('overrideRef' in response))
+          throw new Error('Unexpected review response');
+        setReviewReceipt(response.receipt);
+        setOriginal(null);
+        setBlock(null);
+        markReconciled();
+        return;
+      }
+      if (
+        'receipt' in response &&
+        !('safetyResult' in response) &&
+        !('prescriptionVersion' in response)
+      )
+        throw new Error('Unexpected draft response');
       if (request.kind === 'check') {
         if ('prescription' in response || response.prescriptionVersion !== request.version)
           throw new Error('Unexpected check response');
@@ -383,7 +530,7 @@ function DraftWorkspace({
         setSaved({ draft: response.prescription, input: request.body });
         setSafety(response.safetyResult);
       }
-      const result = 'prescription' in response ? response.safetyResult : response;
+      const result = 'safetyResult' in response ? response.safetyResult : response;
       setOriginal(null);
       setBlock(recovering || requiresCurrentEvidence(result) ? 'refresh' : null);
       markReconciled();
@@ -397,8 +544,12 @@ function DraftWorkspace({
         setSelected([]);
         setExpiry('');
         setSubstitution(false);
+        setCancellationReason('');
+        setSignatureReceipt(null);
         setOriginal(null);
         setBlock(failure);
+      } else if (!sent) {
+        setBlock('refresh');
       } else if (recovering || failure === 'uncertain') {
         setOriginal(request);
         setBlock('uncertain');
@@ -416,7 +567,7 @@ function DraftWorkspace({
   const [validationError, setValidationError] = useState(false);
   const bodyStable = !displayBlock || displayBlock === 'refresh';
   const check = () => {
-    if (!saved || !bodyStable) return;
+    if (!saved || !bodyStable || draftClosed) return;
     setValidationError(false);
     void run({
       kind: 'check',
@@ -444,6 +595,18 @@ function DraftWorkspace({
     );
   };
   const actionEnabled = online && !busy;
+  function cancel(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!saved || lifecycleLocked || changed || !cancellationReason.trim()) return;
+    setValidationError(false);
+    void run({
+      kind: 'cancel',
+      body: { reason: cancellationReason },
+      key: crypto.randomUUID(),
+      resource: saved.draft.prescriptionRef,
+      version: saved.draft.version,
+    });
+  }
   async function exitWorkspace() {
     if (running.current || protectOriginal) return;
     running.current = true;
@@ -516,6 +679,7 @@ function DraftWorkspace({
             </button>
           )}
           {displayBlock === 'refresh' &&
+            !draftClosed &&
             (saved ? (
               <button
                 type="button"
@@ -550,8 +714,13 @@ function DraftWorkspace({
             <span>{copy.safety.assessmentLimit}</span>
           </div>
           <div className={styles.grid}>
-            <section className={styles.card} aria-labelledby="rx-draft" ref={outcome} tabIndex={-1}>
-              <h2 id="rx-draft">{c.draft}</h2>
+            <section
+              className={styles.card}
+              aria-labelledby="rx-draft"
+              ref={cancelledReceipt || signatureReceipt ? undefined : outcome}
+              tabIndex={-1}
+            >
+              <h2 id="rx-draft">{saved?.draft.status === 'signed' ? c.signed : c.draft}</h2>
               {saved ? (
                 <>
                   <p>
@@ -632,9 +801,74 @@ function DraftWorkspace({
             <SafetyPanel
               locale={locale}
               result={safety}
-              historical={Boolean(displayBlock)}
-              blocked={Boolean(displayBlock)}
+              historical={Boolean(displayBlock) || changed || draftClosed}
+              blocked={Boolean(displayBlock) || draftClosed}
             />
+            {saved && !draftClosed && (
+              <PrescriberSafetyControls
+                current={displayBlock || changed ? null : currentCare}
+                locale={locale}
+                disabled={editLocked || changed}
+                receipt={displayBlock || changed ? null : reviewReceipt}
+                refresh={() => void refreshReview()}
+                run={(request) => void run(request)}
+              />
+            )}
+            {signatureReceipt && !cancelledReceipt && (
+              <section
+                className={styles.card}
+                aria-labelledby="rx-signed"
+                tabIndex={-1}
+                ref={outcome}
+              >
+                <h2 id="rx-signed">{c.signed}</h2>
+                <p>
+                  {c.receipt} <bdi dir="ltr">{signatureReceipt}</bdi>
+                </p>
+              </section>
+            )}
+            {saved && !lifecycleClosed && (
+              <section className={styles.card} aria-labelledby="rx-cancel">
+                <h2 id="rx-cancel">{c.cancelTitle}</h2>
+                <form onSubmit={cancel}>
+                  <label className={styles.field}>
+                    {c.cancelReason}
+                    <textarea
+                      className={styles.control}
+                      required
+                      maxLength={4000}
+                      value={cancellationReason}
+                      disabled={lifecycleLocked || changed}
+                      onChange={(event) => setCancellationReason(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className={styles.control}
+                    disabled={lifecycleLocked || changed || !cancellationReason.trim()}
+                  >
+                    {c.cancelConfirm}
+                  </button>
+                </form>
+              </section>
+            )}
+            {cancelledReceipt && (
+              <section
+                className={`${styles.card} ${styles.outcome}`}
+                aria-labelledby="rx-cancelled"
+                tabIndex={-1}
+                ref={outcome}
+              >
+                <h2 id="rx-cancelled">{c.cancelled}</h2>
+                <p>
+                  <bdi dir="ltr">{cancelledReceipt.cancellationRef}</bdi>
+                </p>
+                <p>
+                  <Time value={cancelledReceipt.committedAt} locale={locale} />
+                </p>
+                <p>{c.cancelledNext}</p>
+              </section>
+            )}
           </div>
         </>
       )}

@@ -10,8 +10,20 @@ on:
       - 'supabase/migrations/20261112001204_f012_prescribing.sql'
       - 'supabase/migrations/20261112001205_f012_review.sql'
       - 'supabase/migrations/*_f012_signing.sql'
+      - 'supabase/migrations/*_f012_signing_effects.sql'
+      - 'supabase/migrations/*_f012_cancel_effects.sql'
+      - 'supabase/migrations/*_f012_prescription_care_read.sql'
+      - 'supabase/migrations/*_f012_prescriber_safety_read.sql'
+      - 'services/api/src/adapters/postgres/feature-012-cancellation.ts'
+      - 'services/api/src/adapters/postgres/feature-012-prescription-read.ts'
+      - 'services/api/src/modules/feature-012/prescribing-runtime.ts'
+      - 'services/api/src/modules/feature-012/prescriptions.ts'
+      - 'services/api/src/adapters/postgres/feature-012-signing.ts'
+      - 'services/api/src/modules/feature-012/signing.ts'
+      - 'services/api/src/modules/feature-012/signing.test.ts'
       - 'infra/db/tests/feature-012-prescribing-schema.sql'
       - 'infra/db/tests/feature-012-signing-schema.sql'
+      - 'infra/db/tests/feature-012-prescription-lifecycle-schema.sql'
       - 'infra/db/tests/feature-012-review-schema.sql'
       - 'supabase/migrations/20261112001217_f012_reviewer_authorization.sql'
       - 'supabase/migrations/*_f012_review_*.sql'
@@ -40,6 +52,7 @@ on:
       - 'tools/provision-feature-012-roster.mjs'
       - 'tools/verify-feature-012-harness.mjs'
       - 'tools/feature-012-clinic-native-*.mjs'
+      - 'tools/feature-012-clinic-safety-browser.mjs'
       - 'services/api/src/adapters/supabase-auth.ts'
       - 'apps/clinic/src/app/prescriptions/**'
       - 'tools/verify-feature-012-migration-chain.mjs'
@@ -88,7 +101,7 @@ jobs:
           NODE
             test "$result" -eq 0 || exit "$result"
           done
-      - name: Verify T023, T032 and T038 schemas on fresh and existing installations
+      - name: Verify prescribing, review, signing and lifecycle schemas on fresh and existing installations
         run: |
           for mode in prescribing-schema prescribing-schema-upgrade review-schema review-schema-upgrade; do
             set +e
@@ -117,6 +130,11 @@ jobs:
               sqlExit: r.signingSchema.exit,
               sha256: r.signingSchema.sha256,
               passed: r.signingSchema.cases.filter(({ result }) => result === 'pass').length,
+            },
+            lifecycle: r.prescriptionLifecycleSchema && {
+              sqlExit: r.prescriptionLifecycleSchema.exit,
+              sha256: r.prescriptionLifecycleSchema.sha256,
+              cases: r.prescriptionLifecycleSchema.cases,
             },
             race: race && {
               distinctBackends: race.holderPid !== race.contenderPid,
@@ -189,7 +207,7 @@ jobs:
             exit 0
           fi
           modes=(reviewer-authority-native reviewer-currentness)
-          if ! git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_review_*.sql' 'services/api/src/adapters/postgres/feature-012-review-*.ts' services/api/src/modules/feature-012/reviews.ts; then
+          if ! git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_review_*.sql' 'supabase/migrations/*_f012_prescriber_safety_read.sql' 'services/api/src/adapters/postgres/feature-012-review-*.ts' services/api/src/modules/feature-012/reviews.ts; then
             modes+=(review-warning-monitoring review-warning-no-monitoring)
           fi
           if ! git diff --quiet "$BASE_SHA" HEAD -- "${review_routes[@]}"; then
@@ -221,11 +239,67 @@ jobs:
           NODE
             test "$result" -eq 0 || exit "$result"
           done
+      - name: Verify installed warning and normal signing when affected
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_signing*.sql' services/api/src/modules/feature-012/signing.ts services/api/src/adapters/postgres/feature-012-signing.ts services/api/test/support/feature-012-reviewer-scenario.ts; then
+            exit 0
+          fi
+          for mode in signing-service signing-normal-service signing-revoked-reviewer; do
+            set +e
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
+            result=$?
+            set -e
+            node --input-type=module - "$RUNNER_TEMP/$mode.json" <<'NODE' > ".tmp/f012-candidate-evidence/$mode-summary.json"
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const run = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          assert.equal(run.base, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request.head.sha);
+          console.log(JSON.stringify({
+            testedHead: run.base,
+            status: run.status,
+            stage: run.stage,
+            preserved: run.preservation?.matches,
+            cases: run.prescribingRoutes?.signingCases,
+            sourceArchiveSha256: run.prescribingRoutes?.sourceSha256,
+          }, null, 2));
+          NODE
+            test "$result" -eq 0 || exit "$result"
+          done
+      - name: Verify installed prescription lifecycle routes when affected
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_cancel_effects.sql' 'supabase/migrations/*_f012_prescription_care_read.sql' services/api/src/adapters/postgres/feature-012-cancellation.ts services/api/src/adapters/postgres/feature-012-prescription-read.ts services/api/src/modules/feature-012/prescribing-runtime.ts services/api/src/modules/feature-012/prescriptions.ts services/api/src/routes/feature-012.ts services/api/test/support/feature-012-reviewer-scenario.ts; then
+            exit 0
+          fi
+          for mode in prescription-lifecycle-routes prescription-lifecycle-race; do
+            set +e
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$RUNNER_TEMP/$mode.json"
+            result=$?
+            set -e
+            node --input-type=module - "$RUNNER_TEMP/$mode.json" <<'NODE' > ".tmp/f012-candidate-evidence/$mode-summary.json"
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const run = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          assert.equal(run.base, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request.head.sha);
+          console.log(JSON.stringify({
+            testedHead: run.base,
+            status: run.status,
+            stage: run.stage,
+            preserved: run.preservation?.matches,
+            cases: run.prescribingRoutes?.lifecycleCases,
+            sourceArchiveSha256: run.prescribingRoutes?.sourceSha256,
+          }, null, 2));
+          NODE
+            test "$result" -eq 0 || exit "$result"
+          done
       - name: Verify the real Clinic native TOTP entry when affected
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- services/api/src/adapters/supabase-auth.ts services/api/src/config.ts services/api/src/app.ts apps/clinic/src/app/prescriptions tools/feature-012-clinic-native-browser.mjs tools/feature-012-clinic-native-probe.mjs; then
+          if git diff --quiet "$BASE_SHA" HEAD -- services/api/src/adapters/supabase-auth.ts services/api/src/config.ts services/api/src/app.ts apps/clinic/src/app/prescriptions tools/feature-012-clinic-native-browser.mjs tools/feature-012-clinic-safety-browser.mjs tools/feature-012-clinic-native-probe.mjs; then
             exit 0
           fi
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -245,6 +319,7 @@ jobs:
             migrations: proof?.migrations.map(({ path, sha256, exit }) => ({ path, sha256, exit })),
             progress: proof?.browserProgress,
             cases: proof?.browser?.cases,
+            renderedSafetyCases: proof?.browser?.renderedSafetyCases,
             responses: proof?.browser?.calls.map(({ name, status, proof }) => ({ name, status, proof })),
             databaseEffects: proof?.effects,
             apiExit: proof?.browser?.apiExit,
