@@ -6,7 +6,13 @@ import { feature012Copy } from '../packages/i18n/src/feature-012.ts';
 
 // Only this rendered interaction test substitutes responses. The installed
 // F012 scenarios exercise the same contracts against native auth and PostgreSQL.
-export async function exerciseClinicSafetyControls(page, care, origin, observe) {
+export async function exerciseClinicSafetyControls(
+  page,
+  care,
+  origin,
+  observe,
+  normalLocale = 'en-EG',
+) {
   const [item] = care.items;
   assert.ok(item);
   const issueRef = randomUUID();
@@ -208,42 +214,48 @@ export async function exerciseClinicSafetyControls(page, care, origin, observe) 
 
     observe('rendered-normal-request-rejection-and-linked-recovery');
     scenario = { context: 'N', state: 'review_required' };
-    await page.getByRole('button', { name: 'English', exact: true }).click();
-    const normal = await refresh(en);
-    await expect(normal.getByRole('article', { name: en.contraindicated })).toBeVisible();
-    await writeIssue(en, en.alternatives, 'Synthetic alternative', true);
-    await page.getByLabel(en.reviewDuration).selectOption('5');
-    await normal.getByRole('button', { name: en.requestReview, exact: true }).click();
-    await expect(normal.getByText(en.reviewUpdated)).toBeVisible();
-    await refresh(en);
-    await expect(normal.getByText(en.reviewState.review_pending)).toBeVisible();
-    await expect(page.getByRole('button', { name: en.sign, exact: true })).toHaveCount(0);
+    if (normalLocale === 'en-EG')
+      await page.getByRole('button', { name: 'English', exact: true }).click();
+    const copy = prescribingCopy[normalLocale];
+    await expect(page.getByRole('main')).toHaveAttribute(
+      'dir',
+      normalLocale === 'ar-EG' ? 'rtl' : 'ltr',
+    );
+    const normal = await refresh(copy);
+    await expect(normal.getByRole('article', { name: copy.contraindicated })).toBeVisible();
+    await writeIssue(copy, copy.alternatives, 'Synthetic alternative', true);
+    await page.getByLabel(copy.reviewDuration).selectOption('5');
+    await normal.getByRole('button', { name: copy.requestReview, exact: true }).press('Enter');
+    await expect(normal.getByText(copy.reviewUpdated)).toBeVisible();
+    await refresh(copy);
+    await expect(normal.getByText(copy.reviewState.review_pending)).toBeVisible();
+    await expect(page.getByRole('button', { name: copy.sign, exact: true })).toHaveCount(0);
 
     scenario.state = 'rejected';
-    await refresh(en);
-    await expect(normal.getByText(en.reviewState.rejected)).toBeVisible();
-    await expect(normal.getByRole('button', { name: en.requestReview, exact: true })).toHaveCount(
+    await refresh(copy);
+    await expect(normal.getByText(copy.reviewState.rejected)).toBeVisible();
+    await expect(normal.getByRole('button', { name: copy.requestReview, exact: true })).toHaveCount(
       0,
     );
     scenario = { context: 'N', state: 'review_required', replacementRequestRef: review };
-    await refresh(en);
-    await writeIssue(en, en.alternatives, 'Synthetic alternative', true);
-    await page.getByLabel(en.reviewDuration).selectOption('5');
-    await normal.getByRole('button', { name: en.requestSuccessor }).click();
-    await expect(normal.getByText(en.reviewUpdated)).toBeVisible();
+    await refresh(copy);
+    await writeIssue(copy, copy.alternatives, 'Synthetic alternative', true);
+    await page.getByLabel(copy.reviewDuration).selectOption('5');
+    await normal.getByRole('button', { name: copy.requestSuccessor }).press('Enter');
+    await expect(normal.getByText(copy.reviewUpdated)).toBeVisible();
 
     observe('rendered-separate-confirmed-signing-after-recorded-approval');
     scenario.state = 'approval_recorded';
-    await refresh(en);
-    await expect(normal.getByText(en.reviewState.approval_recorded)).toBeVisible();
-    const sign = page.getByRole('region', { name: en.signTitle });
-    await expect(sign.getByLabel(en.signConfirmation)).not.toBeChecked();
-    await expect(sign.getByLabel(en.simulationConfirmation)).not.toBeChecked();
-    await sign.getByLabel(en.signConfirmation).check();
-    await sign.getByLabel(en.simulationConfirmation).check();
-    await sign.getByRole('button', { name: en.sign, exact: true }).click();
+    await refresh(copy);
+    await expect(normal.getByText(copy.reviewState.approval_recorded)).toBeVisible();
+    const sign = page.getByRole('region', { name: copy.signTitle });
+    await expect(sign.getByLabel(copy.signConfirmation)).not.toBeChecked();
+    await expect(sign.getByLabel(copy.simulationConfirmation)).not.toBeChecked();
+    await sign.getByLabel(copy.signConfirmation).check();
+    await sign.getByLabel(copy.simulationConfirmation).check();
+    await sign.getByRole('button', { name: copy.sign, exact: true }).press('Enter');
     await expect(
-      page.getByRole('region', { name: en.signed }).filter({ hasText: en.receipt }),
+      page.getByRole('region', { name: copy.signed }).filter({ hasText: copy.receipt }),
     ).toBeFocused();
     await expect(page.getByText(signature, { exact: true })).toBeVisible();
   } finally {

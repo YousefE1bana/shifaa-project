@@ -8,6 +8,7 @@ import {
 } from '../../apps/clinic/src/app/prescriptions/prescribing-copy';
 import type { DraftInput } from '../../apps/clinic/src/app/prescriptions/prescribing-session';
 import fixtures from '../../specs/012-prescription-safety-governed-overrides/readiness/engineering-fixtures.candidate.json';
+import { exerciseClinicSafetyControls } from '../../tools/feature-012-clinic-safety-browser.mjs';
 
 const syntheticId = (number: number) =>
   'f0120000-0000-4000-8000-' + String(number).padStart(12, '0');
@@ -231,6 +232,35 @@ async function saved(page: Page, locale: Locale, revision: number) {
 for (const locale of locales) {
   const c = prescribingCopy[locale];
   const copy = feature012Copy[locale];
+  for (const size of sizes) {
+    test(
+      locale +
+        ' recovers a rejected review and signs separately at ' +
+        size.width +
+        'x' +
+        size.height,
+      async ({ page }, info) => {
+        await page.setViewportSize(size);
+        await boundary(page, 'en-EG');
+        await openDraft(page, 'en-EG');
+        const created = page.waitForResponse(
+          (response) => response.request().method() === 'POST' && response.status() === 201,
+        );
+        await prepare(page, 'en-EG');
+        const { prescription } = await (await created).json();
+        await saved(page, 'en-EG', 1);
+        await exerciseClinicSafetyControls(
+          page,
+          prescription,
+          new URL(page.url()).origin,
+          (name: string) => {
+            info.annotations.push({ type: 'synthetic scenario', description: name });
+          },
+          locale,
+        );
+      },
+    );
+  }
   test(locale + ' an AAL1 session leaves prescribing unavailable', async ({ page }) => {
     const api = await boundary(page, locale);
     api.setLoginAssurance(1);
