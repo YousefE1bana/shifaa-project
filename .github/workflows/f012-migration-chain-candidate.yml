@@ -52,6 +52,9 @@ on:
       - 'tools/provision-feature-012-roster.mjs'
       - 'tools/verify-feature-012-harness.mjs'
       - 'tools/feature-012-clinic-native-*.mjs'
+      - 'apps/pharmacy/src/app/safety-review/**'
+      - 'tests/e2e/feature-012-pharmacy-decisions.spec.ts'
+      - 'tools/feature-012-pharmacy-playwright.config.ts'
       - 'tools/feature-012-clinic-safety-browser.mjs'
       - 'services/api/src/adapters/supabase-auth.ts'
       - 'apps/clinic/src/app/prescriptions/**'
@@ -327,6 +330,16 @@ jobs:
           NODE
           cat .tmp/f012-candidate-evidence/clinic-native-auth-summary.json
           exit "$result"
+      - name: Verify rendered Pharmacy decision and recovery
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- apps/pharmacy/src/app/safety-review tests/e2e/feature-012-pharmacy-decisions.spec.ts tools/feature-012-pharmacy-playwright.config.ts; then
+            exit 0
+          fi
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          pnpm exec playwright install --with-deps chromium
+          pnpm exec playwright test --config tools/feature-012-pharmacy-playwright.config.ts
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

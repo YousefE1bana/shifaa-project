@@ -45,7 +45,6 @@ type ReviewReadback = {
     ref: string;
     evidenceRevision: string;
     signatureEvidenceRef: string;
-    signatureDigest: string;
   }> | null;
 };
 type ScenarioResponse = {

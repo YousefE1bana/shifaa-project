@@ -431,7 +431,6 @@ describe('F012 schema contract', () => {
           ...assignment,
           decision: 'approve',
           comment: 'synthetic',
-          signatureDigest: digest,
           simulationConfirmation: true,
         },
       ],
@@ -445,6 +444,16 @@ describe('F012 schema contract', () => {
       expect(Value.Check(schema, input)).toBe(true);
       expect(Value.Check(schema, { ...input, actorId: id })).toBe(false);
     }
+    const decision = {
+      ...assignment,
+      decision: 'reject',
+      comment: 'synthetic',
+      simulationConfirmation: true,
+    };
+    expect(Value.Check(requests.decideOverride, decision)).toBe(true);
+    expect(Value.Check(requests.decideOverride, { ...decision, signatureDigest: digest })).toBe(
+      false,
+    );
   });
 
   it('distinguishes nullable values from omitted optional values', async () => {

@@ -9,6 +9,8 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const feature = 'specs/012-prescription-safety-governed-overrides';
 const source = `${feature}/contracts/openapi.yaml`;
 const prescriberSource = `${feature}/contracts/prescriber-safety-read-t042.yaml`;
+const decisionSource = `${feature}/contracts/reviewer-decision-t041.yaml`;
+const decisionDigest = '3ef442e959e7e23387bfdfc97bf62fcdaac88341ecb185efd70f1fadc0c99fda';
 const fixtureSource = `${feature}/readiness/engineering-fixtures.schema.json`;
 const sourceDigest = 'c135c26a4e897a86d6d37ea756e46904a83c5fcc55387003ceeb71c97635fb9d';
 const prescriberDigest = 'a15bd697e72443a8c972e9da735e39a5ee41f29722b7932fbc8ca4f857ddc415';
@@ -35,6 +37,14 @@ export function readFeature012Contract() {
   const document = parse(readApproved(source, sourceDigest));
   if (document.openapi !== '3.1.1') throw new Error('F012 requires OpenAPI 3.1.1');
   const { schemas, parameters, headers, responses } = document.components;
+  const { decisionRequest } = parse(readApproved(decisionSource, decisionDigest));
+  const removed = decisionRequest.removeRequiredProperty;
+  if (removed !== 'signatureDigest' || !schemas.DecisionRequest.required.includes(removed))
+    throw new Error('Unexpected T041 decision contract amendment');
+  schemas.DecisionRequest.required = schemas.DecisionRequest.required.filter(
+    (key) => key !== removed,
+  );
+  delete schemas.DecisionRequest.properties[removed];
   const { PrescriberSafetyAction } = parse(readApproved(prescriberSource, prescriberDigest));
   schemas.PrescriberSafetyAction = PrescriberSafetyAction;
   schemas.PrescriptionCareRead = {

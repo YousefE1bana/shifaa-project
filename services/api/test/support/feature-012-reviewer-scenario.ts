@@ -1518,7 +1518,6 @@ async function runInstalledReviewerCurrentness() {
               lane: 'pharmacist',
               decision: 'approve',
               comment: 'synthetic decision',
-              signatureDigest: digest(['synthetic route signature']),
               requestVersion: state.requestVersion,
               assignmentVersion: state.assignmentVersion,
               rosterRevision: await latestRosterRevision(),
@@ -3310,7 +3309,6 @@ async function runInstalledReviewerCurrentness() {
         decision: 'approve',
         comment: 'synthetic review decision',
         simulationConfirmation: true,
-        signatureDigest: digest(['synthetic assertion']),
       },
       relianceDigest: relianceDigest({
         clinicalEvidenceDigest: evidenceRevision,
@@ -3395,8 +3393,20 @@ async function runInstalledReviewerCurrentness() {
       { code: 'idempotency-key-reused' },
     );
     cases.push('normal-decision-service-replays-original-and-rejects-changed-body');
-    const [decisionStored] = await owner<{ intact: boolean }[]>`
-      SELECT decision.decision = 'approve' AND decision.roster_revision = 3
+    const [decisionStored] = await owner<
+      {
+        intact: boolean;
+        contractId: string;
+        keyRef: string;
+        nonce: Buffer;
+        ciphertext: Buffer;
+        authTag: Buffer;
+      }[]
+    >`
+      SELECT decision.comment_contract_id AS "contractId", decision.comment_key_ref AS "keyRef",
+        decision.comment_nonce AS nonce, decision.comment_ciphertext AS ciphertext,
+        decision.comment_auth_tag AS "authTag",
+        decision.decision = 'approve' AND decision.roster_revision = 3
         AND lane.decision_state = 'approved' AND lane.decision_id = decision.id
         AND assigned.roster_revision = 2 AND assigned.designation_id = ${designation}::uuid
         AND decision.reliance_digest = signature.artifact_digest
@@ -3413,6 +3423,37 @@ async function runInstalledReviewerCurrentness() {
       WHERE decision.id = ${committedDecisionId}::uuid
     `;
     assert.equal(decisionStored?.intact, true);
+    assert.ok(decisionStored);
+    const bytes = requestProtection.open(
+      {
+        resourceId: committedDecisionId,
+        field: 'review_decision_comment',
+        resourceVersion: 1,
+        retentionClass: 'PRESCRIPTION_DISPENSE',
+      },
+      decisionStored,
+    );
+    try {
+      const { attestation, digest } = JSON.parse(Buffer.from(bytes).toString('utf8'));
+      assert.equal(
+        digest ===
+          createHash('sha256').update(encodeFeature012Canonical(attestation)).digest('hex'),
+        true,
+      );
+      assert.equal(
+        attestation.contract === 'F012_SYNTHETIC_REVIEW_DECISION_V1' &&
+          attestation.decisionRef === committedDecisionId &&
+          attestation.sessionId === decisionNative.sessionId &&
+          attestation.personId === decisionNative.personId &&
+          attestation.assignmentId === assignment &&
+          attestation.decision === 'approve' &&
+          attestation.comment === decisionEffect.body.comment,
+        true,
+        'Stored decision attestation is bound to the exact mutation',
+      );
+    } finally {
+      bytes.fill(0);
+    }
     cases.push('normal-approve-commits-synthetic-signature-and-immutable-claim-binding');
     if (prescriptionLifecycleRoutes) {
       return { prescriptionLifecycleRoutes: await runT040PrescriptionLifecycleRoutes(request) };
