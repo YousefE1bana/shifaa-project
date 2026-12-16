@@ -14,6 +14,7 @@ export default defineConfig({
   use: {
     baseURL,
     browserName: 'chromium',
+    channel: process.env['F012_CLINIC_BROWSER_CHANNEL'],
     trace: 'off',
     screenshot: 'off',
     timezoneId: 'Africa/Cairo',

@@ -54,7 +54,9 @@ on:
       - 'tools/feature-012-clinic-native-*.mjs'
       - 'apps/pharmacy/src/app/safety-review/**'
       - 'tests/e2e/feature-012-pharmacy-decisions.spec.ts'
+      - 'tests/e2e/feature-012-prescribing.spec.ts'
       - 'tools/feature-012-pharmacy-playwright.config.ts'
+      - 'tools/feature-012-prescribing-playwright.config.ts'
       - 'tools/feature-012-clinic-safety-browser.mjs'
       - 'services/api/src/adapters/supabase-auth.ts'
       - 'apps/clinic/src/app/prescriptions/**'
@@ -340,6 +342,16 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           pnpm exec playwright install --with-deps chromium
           pnpm exec playwright test --config tools/feature-012-pharmacy-playwright.config.ts
+      - name: Verify rendered bilingual Clinic review and signing
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- apps/clinic/src/app/prescriptions tests/e2e/feature-012-prescribing.spec.ts tools/feature-012-prescribing-playwright.config.ts tools/feature-012-clinic-safety-browser.mjs; then
+            exit 0
+          fi
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          pnpm exec playwright install --with-deps chromium
+          pnpm exec playwright test --config tools/feature-012-prescribing-playwright.config.ts -g 'recovers a rejected review'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
