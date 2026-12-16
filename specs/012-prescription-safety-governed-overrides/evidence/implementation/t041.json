@@ -1,0 +1,25 @@
+{
+  "task": "T041",
+  "issue": 552,
+  "status": "integrated",
+  "source": "72b32b68b39d1c292b4675d6360e6728afd0d791",
+  "base": "af69bb89afba3bad30143a34c2eab0140c58e9f5",
+  "integratedCommit": "6eb9a7c0d2ff789a215cbd15f4ebfa8708f84378",
+  "verification": {
+    "hostedChecksPassed": 14,
+    "requiredChecksPassed": 6,
+    "metadata": "PASS",
+    "unresolvedReviewThreads": 0,
+    "installedReviewRouteCases": { "passed": 26, "failed": 0, "skipped": 0 },
+    "installedReviewerObservations": 57,
+    "renderedBrowser": { "passed": 2, "failed": 0, "skipped": 0 }
+  },
+  "candidateRun": "https://github.com/YousefE1bana/shifaa-project/actions/runs/49851769772/job/153657372925",
+  "candidateArtifact": "https://github.com/YousefE1bana/shifaa-project/actions/runs/49851769772/artifacts/17031129724",
+  "firstAttempt": "One installed deadline and replay case failed and the browser step was not reached. The same commit passed on retry. The sanitized failure did not identify a cause.",
+  "scope": "Installed approval includes protected attestation readback and digest recomputation. Installed rejection includes single effect and late decision denial. Rendered English approval and Arabic rejection use synthetic HTTP responses to exercise keyboard confirmation and original-key recovery.",
+  "clinicalAssessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "openSpecialistIssue": 658
+}
