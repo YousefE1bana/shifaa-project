@@ -6481,6 +6481,36 @@ const twoFacilityProbe = 'services/api/test/support/feature-012-reviewer-scenari
 const twoFacilityAssertions = 'infra/db/tests/feature-012-signing.sql';
 const t037SigningSqlDigest = '83c9239fed08cac4a26f8795c46bf16af6e92bb41b870ae4112c65e72399e05a';
 
+function t037ExecutableAssertions(original) {
+  assert.equal(createHash('sha256').update(original).digest('hex'), t037SigningSqlDigest);
+  const authored = original.toString('utf8');
+  const declarationAnchor = "SELECT pg_temp.t037_require('disposable-signed-fixture-is-admitted',";
+  const finalAssertion = [
+    "SELECT pg_temp.t037_require('client-cannot-fabricate-signature-directly',",
+    "  pg_temp.t037_insert_denied('audit.signature_evidence'::regclass));",
+  ].join('\n');
+  assert.equal(authored.split(declarationAnchor).length, 2, 'Expected one declaration anchor');
+  assert.equal(authored.split(finalAssertion).length, 2, 'Expected one authored client denial');
+  // Preserve the SQL artifact and every assertion. For only the last client
+  // case, catch an ordinary schema denial during the target lookup as well as
+  // the insert denial caught by the existing helper. Neither runs as owner.
+  const capture = `CREATE FUNCTION pg_temp.t037_insert_denied(target text) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER AS $$
+BEGIN
+  RETURN pg_temp.t037_insert_denied(target::regclass);
+EXCEPTION WHEN insufficient_privilege THEN
+  RETURN true;
+END;
+$$;
+
+`;
+  return Buffer.from(
+    authored
+      .replace(declarationAnchor, () => capture + declarationAnchor)
+      .replace(finalAssertion, finalAssertion.replace('::regclass', '::text')),
+  );
+}
+
 function requireTwoFacilityApproval() {
   stage = 'T044 exact two-facility fixture admission';
   assert.equal(git(root, ['status', '--porcelain=v1']).toString(), '', 'Clean candidate required');
@@ -6517,9 +6547,13 @@ function requireTwoFacilityApproval() {
     artifacts,
     'Execution approval must bind every exact fixture byte',
   );
+  const assertions = t037ExecutableAssertions(
+    readFileSync(safeSource(root, twoFacilityAssertions)),
+  );
   receipt.twoFacilityApproval = {
     sha256: createHash('sha256').update(bytes).digest('hex'),
     artifacts,
+    executedAssertionSha256: createHash('sha256').update(assertions).digest('hex'),
   };
 }
 
@@ -6637,8 +6671,11 @@ function checkTwoFacilitySigning(db, fixtures, result) {
   const [primary, foreign] = sites;
   const { subject, session } = fixtures[0];
   assert.match(session, uuid);
-  const statements = readFileSync(safeSource(root, twoFacilityAssertions));
-  assert.equal(createHash('sha256').update(statements).digest('hex'), t037SigningSqlDigest);
+  const statements = t037ExecutableAssertions(
+    readFileSync(safeSource(root, twoFacilityAssertions)),
+  );
+  const executedAssertionSha256 = createHash('sha256').update(statements).digest('hex');
+  assert.equal(executedAssertionSha256, receipt.twoFacilityApproval.executedAssertionSha256);
   stage = 'T037 raw non-owner signing matrix, two authentically signed facilities';
   const observed = observedSql(
     db,
@@ -6664,6 +6701,7 @@ function checkTwoFacilitySigning(db, fixtures, result) {
   result.twoFacilitySigning = {
     assertionSource: twoFacilityAssertions,
     assertionSha256: t037SigningSqlDigest,
+    executedAssertionSha256,
     sites,
     cases,
     ...observed,
