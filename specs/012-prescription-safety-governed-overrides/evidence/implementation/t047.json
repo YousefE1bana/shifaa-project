@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "task": "T047",
+  "issue": 558,
+  "status": "ENGINEERING_PURE_POLICY_ACCEPTED",
+  "scope": "Synthetic emergency policy and explicit virtual-clock decisions, independent of browser time and clinical rules.",
+  "dependsOn": [
+    "T045",
+    "T046"
+  ],
+  "source": {
+    "protectedPullRequest": 736,
+    "testedHead": "5a13d7aef1e96f09911d46204460092099993482",
+    "integratedCommit": "097c7aba43f4e21e9df111aa9308881dbabbfabc",
+    "parent": "52412ee08a2051d60f28b8440afcab6cb9110fa1",
+    "tree": "4990c6af6f522591cb9c513b71b143ab7df7bc69",
+    "files": [
+      {
+        "path": "packages/core/src/feature-012/emergency-policy.ts",
+        "sha256": "41d4b46efaa91afd98083e165a5b4351fa9d25fd8013f385e55c4c8e659abb76"
+      },
+      {
+        "path": "packages/core/src/feature-012/emergency-policy.test.ts",
+        "sha256": "9cd4ac06f397134924d4636c795a1c243a5139a9abe26c38caf988a24518e196"
+      },
+      {
+        "path": "packages/core/src/feature-012/index.ts",
+        "sha256": "72b06d7d8d2dbe287ec3e511d4822487fa04771f39f2e91b1900426f47ff919a"
+      }
+    ]
+  },
+  "verification": {
+    "ordinaryOffline": {
+      "result": "PASS",
+      "categoriesPassed": 9,
+      "node": "24.22.1",
+      "pnpm": "11.13.1",
+      "vitest": "4.1.12",
+      "activeCoreCasesPassed": 141,
+      "existingCases": 11,
+      "t045RegisteredCases": 108,
+      "newDirectCases": 22,
+      "newSkippedCases": 0,
+      "sourcePreserved": true
+    },
+    "protected": {
+      "requiredContextsPassed": 6,
+      "ciRun": 49975477109,
+      "metadataRun": 49975478549,
+      "verificationSafetyRun": 49975477248,
+      "reconciliationFixturesRun": 49975477164,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "52412ee08a2051d60f28b8440afcab6cb9110fa1",
+      "after": "097c7aba43f4e21e9df111aa9308881dbabbfabc",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "acceptance": [
+    "Complete registered Q2 decision truth table and S4 first-window cases execute against the actual policy.",
+    "Distinct requester and reviewers, separate pharmacist and physician lanes, and terminal no-reopen verified with explicit trusted virtual inputs.",
+    "Independent lease, request expiry, and virtual-window equality boundaries; later decisions do not extend the first clock."
+  ],
+  "downstreamExecution": [
+    {
+      "owners": [
+        "T048",
+        "T053"
+      ],
+      "binding": "registerInstalledEmergencyCases(prepare)",
+      "cases": 35,
+      "status": "AUTHORED_UNBOUND_NOT_EXECUTED"
+    }
+  ],
+  "criteria": [
+    "AC-07",
+    "AC-08",
+    "AC-10"
+  ],
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
