@@ -16,6 +16,26 @@ export {
 } from './emergency-policy.js';
 export { evaluateUnsignedSafety, matchesApprovedUnsignedInput } from './prescribing-policy.js';
 export {
+  PROJECTION_POLICY_VERSION,
+  evaluateProjectionMutation,
+  evaluateSignProjectionRelease,
+  projectProjectionControl,
+  projectSubjectMedication,
+  projectSubjectMedicationCoverage,
+  projectSubjectPrescription,
+  type EligibleProjectionControl,
+  type ProjectionBinding,
+  type ProjectionMedicationCoverage,
+  type ProjectionMedicationFacts,
+  type ProjectionMutation,
+  type ProjectionPrescriptionFacts,
+  type ProjectionSnapshot,
+  type ProjectionSubject,
+  type ProjectionSubjectReader,
+  type ProjectionWorkforce,
+  type SignProjectionIntent,
+} from './projection-policy.js';
+export {
   assignmentEffectiveDeadline,
   assignmentLeaseCeiling,
   evaluateAssignmentTransition,
