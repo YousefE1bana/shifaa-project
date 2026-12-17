@@ -6474,10 +6474,216 @@ const signingModes = new Set([
 const lifecycleRouteMode = '--prescription-lifecycle-routes';
 const lifecycleRaceMode = '--prescription-lifecycle-race';
 const lifecycleModes = new Set([lifecycleRouteMode, lifecycleRaceMode]);
+const twoFacilitySigningMode = '--t037-two-facility-signing';
+const twoFacilityApproval = '.tmp/t044-two-facility-approval.json';
+const twoFacilitySetup = 'infra/db/tests/feature-012-signing-two-facility-fixture.sql';
+const twoFacilityProbe = 'services/api/test/support/feature-012-reviewer-scenario.ts';
+const twoFacilityAssertions = 'infra/db/tests/feature-012-signing.sql';
+const t037SigningSqlDigest = '83c9239fed08cac4a26f8795c46bf16af6e92bb41b870ae4112c65e72399e05a';
+
+function requireTwoFacilityApproval() {
+  stage = 'T044 exact two-facility fixture admission';
+  assert.equal(git(root, ['status', '--porcelain=v1']).toString(), '', 'Clean candidate required');
+  assert.ok(
+    existsSync(resolve(root, twoFacilityApproval)),
+    'Exact T044 two-facility fixture execution approval is required',
+  );
+  const bytes = readFileSync(safeSource(root, twoFacilityApproval));
+  const approval = JSON.parse(bytes.toString());
+  assert.equal(approval.decision, 'T044_TWO_FACILITY_EXECUTION_APPROVED');
+  assert.equal(approval.scope, 'disposable-synthetic-only');
+  assert.match(approval.decisionRef, /^\S{1,220}$/);
+  assert.equal(approval.commit, receipt.base);
+  const artifacts = Object.fromEntries(
+    [
+      twoFacilitySetup,
+      twoFacilityProbe,
+      twoFacilityAssertions,
+      'tools/verify-feature-012-harness.mjs',
+    ].map((path) => [
+      path,
+      createHash('sha256')
+        .update(readFileSync(safeSource(root, path)))
+        .digest('hex'),
+    ]),
+  );
+  assert.equal(
+    artifacts[twoFacilityAssertions],
+    t037SigningSqlDigest,
+    'Do not change the T037 assertions',
+  );
+  assert.deepEqual(
+    approval.artifacts,
+    artifacts,
+    'Execution approval must bind every exact fixture byte',
+  );
+  receipt.twoFacilityApproval = {
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    artifacts,
+  };
+}
+
+function twoFacilityBindings(db) {
+  assert.match(db.system, /^\d+$/);
+  return [
+    'f_system ' + db.system,
+    'f_deployment ' + writerFixtureDeployment,
+    'f_epoch ' + writerFixtureEpoch,
+  ];
+}
+
+const psqlBindings = (bindings) =>
+  Buffer.from(bindings.map((entry) => '\\set ' + entry + '\n').join(''));
+
+function checkTwoFacilitySigning(db, fixtures, result) {
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+  const sites = result.reviewerCurrentness.map((site) => {
+    assert.equal(site.failure, undefined, 'T044 signed-fixture route failed');
+    assert.ok(site.signedFixture, 'Missing committed signed fixture');
+    return site.signedFixture;
+  });
+  assert.deepEqual(
+    sites.map(({ site }) => site),
+    ['first', 'second'],
+  );
+  const keys = [
+    'prescription',
+    'revision',
+    'request',
+    'assignment',
+    'decision',
+    'facility',
+    'encounter',
+    'patient',
+    'signer',
+    'reviewer',
+  ];
+  for (const site of sites) {
+    for (const key of keys) assert.match(site[key], uuid);
+    assert.notEqual(site.signer, site.reviewer);
+    assert.match(site.evidenceRevision, /^[a-f0-9]{64}$/);
+    assert.ok([403, 404].includes(site.foreignReadStatus));
+  }
+  for (const key of keys) assert.notEqual(sites[0][key], sites[1][key]);
+  assert.equal(new Set(sites.flatMap(({ signer, reviewer }) => [signer, reviewer])).size, 4);
+  const inputs = (site, index) => {
+    const subjects = fixtures.slice(index * 2, index * 2 + 2).map(({ subject }) => subject);
+    for (const subject of subjects) assert.match(subject, uuid);
+    return [...keys.map((key) => site[key]), ...subjects]
+      .map((value) => "'" + value + "'::uuid")
+      .concat("decode('" + site.evidenceRevision + "', 'hex')")
+      .join(', ');
+  };
+  // Independent owner readback proves both roots came from actual installed
+  // native sign transactions, not a seeded status or replay from another site.
+  const provenance = `
+    WITH expected(prescription, revision, request, assignment, decision, facility, encounter,
+      patient, signer, reviewer, signer_subject, reviewer_subject, evidence_digest) AS
+      (VALUES ${sites.map((site, index) => '(' + inputs(site, index) + ')').join(', ')})
+    SELECT root.id, statement.id
+    FROM expected x
+    JOIN clinical.prescriptions root ON (root.id, root.signed_revision_id, root.status,
+      root.facility_id, root.encounter_id, root.patient_id, root.prescriber_person_id, root.prescriber_user_id) =
+      (x.prescription, x.revision, 'signed', x.facility, x.encounter, x.patient, x.signer, x.signer_subject)
+    JOIN clinical.f012_prescription_signatures signature ON
+      (signature.prescription_id, signature.signed_revision_id, signature.signer_person_id,
+        signature.signer_user_id, signature.deployment_id, signature.admission_epoch) =
+      (root.id, x.revision, x.signer, x.signer_subject, '${writerFixtureDeployment}'::uuid, '${writerFixtureEpoch}'::uuid)
+    JOIN clinical.f012_signing_commits signed ON
+      (signed.signature_id, signed.prescription_id, signed.assignment_id, signed.signed_version, signed.evidence_digest) =
+      (signature.id, root.id, x.assignment, root.version, x.evidence_digest)
+    JOIN clinical.override_requests request ON
+      (request.id, request.prescription_id, request.pathway, request.requester_person_id) =
+      (x.request, root.id, 'normal', x.signer)
+    JOIN clinical.override_review_lanes lane ON
+      (lane.request_id, lane.lane, lane.decision_state, lane.current_assignment_id, lane.decision_id) =
+      (request.id, 'pharmacist', 'approved', x.assignment, x.decision)
+    JOIN clinical.override_review_assignments held ON
+      (held.id, held.lane_id, held.assignee_person_id, held.assignee_user_id) =
+      (x.assignment, lane.id, x.reviewer, x.reviewer_subject)
+    JOIN clinical.override_review_decisions decision ON
+      (decision.id, decision.assignment_id, decision.actor_person_id, decision.actor_user_id, decision.evidence_digest,
+        decision.decision) = (x.decision, held.id, x.reviewer, x.reviewer_subject, x.evidence_digest, 'approve')
+    JOIN platform.idempotency_records receipt_record ON
+      (receipt_record.id, receipt_record.resource_id, receipt_record.state, receipt_record.route_template) =
+      (signed.receipt_id, root.id, 'completed', '/v1/prescriptions/{prescriptionId}/sign')
+    JOIN clinical.medication_statements statement ON
+      (statement.prescription_id, statement.signed_revision_id, statement.source_id, statement.medication_status) =
+      (root.id, x.revision, 'F012-sign', 'prescribed')
+    JOIN clinical.projection_controls control ON (control.prescription_id, control.signed_revision_id, control.version) =
+      (root.id, x.revision, 1)
+    WHERE signature.signed_at < signed.eligible_until AND signature.signed_at >= decision.created_at
+    ORDER BY root.id;
+  `;
+  stage = 'T044 independently read both installed normal signing commits';
+  const before = observedSql(db, provenance);
+  assert.equal(before.exit, 0, 'T044 signed provenance read failed');
+  const rows = before.stdout
+    .trim()
+    .split(/\r?\n/)
+    .map((row) => row.split('|'));
+  assert.equal(
+    rows.length,
+    2,
+    'Expected exactly one prescribed statement per one-item signed root',
+  );
+  const committed = new Map(rows);
+  assert.equal(
+    committed.size,
+    2,
+    'Expected two actual signed roots with P3 and the current approval',
+  );
+  for (const site of sites) assert.match(committed.get(site.prescription), uuid);
+  const [primary, foreign] = sites;
+  const { subject, session } = fixtures[0];
+  assert.match(session, uuid);
+  const statements = readFileSync(safeSource(root, twoFacilityAssertions));
+  assert.equal(createHash('sha256').update(statements).digest('hex'), t037SigningSqlDigest);
+  stage = 'T037 raw non-owner signing matrix, two authentically signed facilities';
+  const observed = observedSql(
+    db,
+    Buffer.concat([
+      psqlBindings([
+        ...twoFacilityBindings(db),
+        'f_prescription ' + primary.prescription,
+        'f_foreign_prescription ' + foreign.prescription,
+        'f_facility ' + primary.facility,
+        'f_actor ' + primary.signer,
+        'f_principal ' + subject,
+        'f_session ' + session,
+        'f_statement_table clinical.medication_statements',
+        'f_control_table clinical.projection_controls',
+        'f_statement ' + committed.get(primary.prescription),
+      ]),
+      statements,
+    ]),
+  );
+  const cases = [...observed.stdout.matchAll(/^T037\|([a-z0-9_-]+)\|pass\r?$/gm)].map(
+    (match) => match[1],
+  );
+  result.twoFacilitySigning = {
+    assertionSource: twoFacilityAssertions,
+    assertionSha256: t037SigningSqlDigest,
+    sites,
+    cases,
+    ...observed,
+  };
+  assert.equal(observed.exit, 0, 'T037 SQL matrix failed; inspect the admitted receipt');
+  assert.equal(cases.length, 16, 'Every authored T037 SQL assertion must run');
+  assert.equal(new Set(cases).size, 16);
+  assert.match(observed.stdout, /^T037_COMPLETE\r?$/m);
+  assert.equal(
+    sql(db, provenance),
+    before.stdout,
+    'Both committed sign bundles must remain intact',
+  );
+  result.twoFacilitySigning.preservation = true;
+}
 
 function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, routeCases = false) {
   const signingCases = signingModes.has(process.argv[2]);
   const lifecycleCases = lifecycleModes.has(process.argv[2]);
+  const twoFacilitySigning = process.argv[2] === twoFacilitySigningMode;
   const revokedReview = process.argv[2] === '--signing-revoked-reviewer';
   const path = 'infra/db/tests/feature-012-reviewer-source-fixture.sql';
   const bytes = readFileSync(safeSource(root, path));
@@ -6496,6 +6702,21 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
     VALUES ('${writerFixtureDeployment}', '${writerFixtureEpoch}', 'f012_reviewer_roster', 'deployment', '1', 1);
   `,
   );
+  if (twoFacilitySigning) {
+    stage = 'T044 disposable native two-facility fixture provisioning';
+    const setup = readFileSync(safeSource(root, twoFacilitySetup));
+    const sha256 = createHash('sha256').update(setup).digest('hex');
+    assert.equal(sha256, receipt.twoFacilityApproval.artifacts[twoFacilitySetup]);
+    const observed = observedSql(db, Buffer.concat([psqlBindings(twoFacilityBindings(db)), setup]));
+    result.twoFacilitySetup = { path: twoFacilitySetup, sha256, ...observed };
+    assert.equal(
+      observed.exit,
+      0,
+      'T044 fixture provisioning failed; inspect the admitted receipt',
+    );
+    assert.match(observed.stdout, /^T044_SYNTHETIC_TWO_FACILITY_SETUP\r?$/m);
+    stage = 'T044 two independent installed native normal sign routes';
+  }
   const entry = 'services/api/test/support/feature-012-reviewer-scenario.ts';
   const spec = 'specs/012-prescription-safety-governed-overrides/';
   const approval = spec + 'decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md';
@@ -6514,6 +6735,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
           'tools/feature-012-harness-probe.cjs',
         ]
       : []),
+    ...(twoFacilitySigning ? ['tools/feature-012-harness-probe.cjs'] : []),
     'tools/provision-feature-012-roster.mjs',
     'services/api/test/support/feature-012-draft-scenario.ts',
     'packages/test-kit/src/feature-012.ts',
@@ -6537,9 +6759,13 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
     instance,
     mechanismContext,
   ];
-  const contexts = routeCases ? ['W-M', 'W-NA', 'N'] : [mechanismContext];
+  const contexts = twoFacilitySigning
+    ? ['N', 'N']
+    : routeCases
+      ? ['W-M', 'W-NA', 'N']
+      : [mechanismContext];
   result.reviewerCurrentness = [];
-  for (const context of contexts) {
+  for (const [index, context] of contexts.entries()) {
     const output = exec(
       probe,
       [
@@ -6550,6 +6776,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
           ? [revokedReview ? '--signing-revoked-reviewer' : '--signing-service']
           : []),
         ...(lifecycleCases ? [process.argv[2]] : []),
+        ...(twoFacilitySigning ? [twoFacilitySigningMode, index === 0 ? 'first' : 'second'] : []),
       ],
       routeCases || lifecycleCases ? { timeoutMs: 660_000 } : undefined,
     )
@@ -6559,6 +6786,10 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
       .at(-1);
     const observed = JSON.parse(output);
     result.reviewerCurrentness.push(observed);
+  }
+  if (twoFacilitySigning) {
+    checkTwoFacilitySigning(db, fixtures, result);
+    return;
   }
   if (routeCases) {
     result.routeCaseCounts = result.reviewerCurrentness.map(({ routeCases: cases }, index) => ({
@@ -7021,6 +7252,7 @@ async function admit() {
     ['--signing-service', 'W-NA'],
     ['--signing-normal-service', 'N'],
     ['--signing-revoked-reviewer', 'N'],
+    [twoFacilitySigningMode, 'N'],
     [lifecycleRouteMode, 'N'],
     [lifecycleRaceMode, 'W-NA'],
   ]).get(onlyArgument);
@@ -7177,9 +7409,10 @@ async function admit() {
     'This command accepts no external resource arguments',
   );
   assert.equal(process.version, 'v' + readFileSync(resolve(root, '.node-version'), 'utf8').trim());
+  receipt.base = git(root, ['rev-parse', 'HEAD']).toString().trim();
+  if (onlyArgument === twoFacilitySigningMode) requireTwoFacilityApproval();
   settings = localDocker();
   const inputs = dependencyInputs(root).hash;
-  receipt.base = git(root, ['rev-parse', 'HEAD']).toString().trim();
   if (predecessorNative === 'f003-workforce-correction-candidate') {
     assert.equal(
       git(root, ['status', '--porcelain=v1']).toString(),
@@ -7403,6 +7636,7 @@ async function admit() {
   if (onlyArgument === lifecycleRouteMode)
     receipt.status = 'PASS_T040_INSTALLED_PRESCRIPTION_ROUTES';
   if (onlyArgument === lifecycleRaceMode) receipt.status = 'PASS_T040_INSTALLED_PRESCRIPTION_RACE';
+  if (onlyArgument === twoFacilitySigningMode) receipt.status = 'PASS_T037_TWO_FACILITY_SIGNING';
   if (clinicNative) receipt.status = 'PASS_T028_INSTALLED_CLINIC_NATIVE_AUTH';
   if (authenticatedWriter) receipt.status = 'PASS_T012_AUTHENTICATED_CORE_API_WRITER';
   if (publication) {
@@ -7531,7 +7765,10 @@ async function runNativeAdmission({
       ...(reviewerCurrentness || reviewerRouteCases
         ? { F012_T034_INSTALLED: '1', F012_US1_OWNER_PASSWORD: dbPassword }
         : {}),
-      ...(reviewerRouteCases ? { F012_T036_ROUTE_CASES: '1' } : {}),
+      ...(reviewerRouteCases || process.argv[2] === twoFacilitySigningMode
+        ? { F012_T036_ROUTE_CASES: '1' }
+        : {}),
+      ...(process.argv[2] === twoFacilitySigningMode ? { F012_T044_TWO_FACILITY: '1' } : {}),
       ...(prescribingDraftCases
         ? { F012_US1_DRAFT_CASES: '1', F012_US1_OWNER_PASSWORD: dbPassword }
         : {}),

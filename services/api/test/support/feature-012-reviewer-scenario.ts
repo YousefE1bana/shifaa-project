@@ -120,7 +120,14 @@ type RouteCounts = {
 async function runInstalledReviewerCurrentness() {
   assert.equal(required('F012_T034_INSTALLED'), '1');
   assert.equal(process.cwd(), '/tmp/f012-core-api');
-  const [system, instanceId, mechanismContext = 'N', routeFlag] = process.argv.slice(2);
+  const [system, instanceId, mechanismContext = 'N', routeFlag, siteFlag] = process.argv.slice(2);
+  const twoFacilitySigning = routeFlag === '--t037-two-facility-signing';
+  if (twoFacilitySigning) {
+    assert.equal(required('F012_T044_TWO_FACILITY'), '1');
+    assert.equal(mechanismContext, 'N');
+    assert.ok(siteFlag === 'first' || siteFlag === 'second');
+  }
+  const secondSite = twoFacilitySigning && siteFlag === 'second';
   const routeCases = routeFlag === '--review-route-cases';
   const revokedSigningReview = routeFlag === '--signing-revoked-reviewer';
   const signingCases = routeFlag === '--signing-service' || revokedSigningReview;
@@ -129,9 +136,12 @@ async function runInstalledReviewerCurrentness() {
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
-  const [prescriberAuth, reviewerAuth, foreignAuth, alternateAuth] = JSON.parse(
+  const [firstPrescriber, firstReviewer, alternatePrescriber, alternateAuth] = JSON.parse(
     readFileSync('/tmp/f012-admission-fixtures.json', 'utf8'),
   ) as Fixture[];
+  const prescriberAuth = secondSite ? alternatePrescriber : firstPrescriber;
+  const reviewerAuth = secondSite ? alternateAuth : firstReviewer;
+  const foreignAuth = secondSite ? firstPrescriber : alternatePrescriber;
   assert.ok(prescriberAuth && reviewerAuth && foreignAuth);
   const [apiPassword, ownerPassword] = ['F012_CORE_API_PASSWORD', 'F012_US1_OWNER_PASSWORD'].map(
     required,
@@ -153,13 +163,25 @@ async function runInstalledReviewerCurrentness() {
   });
   const deploymentId = required('F012_WRITER_DEPLOYMENT_ID');
   const admissionEpoch = required('F012_WRITER_ADMISSION_EPOCH');
-  const patientId = 'f0110000-0000-4000-8000-000000000001';
-  const managedPatientId = 'f0110000-0000-4000-8100-000000000001';
-  const prescriber = 'f0110000-0000-4000-8000-000000000002';
-  const reviewer = 'f0110000-0000-4000-8000-000000000003';
+  const patientId = secondSite
+    ? 'f0110000-0000-4000-8000-000000000004'
+    : 'f0110000-0000-4000-8000-000000000001';
+  const managedPatientId = secondSite
+    ? 'f0124400-0000-4000-8100-000000000002'
+    : 'f0110000-0000-4000-8100-000000000001';
+  const prescriber = secondSite
+    ? 'f0110000-0000-4000-8000-000000000005'
+    : 'f0110000-0000-4000-8000-000000000002';
+  const reviewer = secondSite
+    ? 'f0110000-0000-4000-8000-000000000006'
+    : 'f0110000-0000-4000-8000-000000000003';
   const foreign = 'f0110000-0000-4000-8000-000000000005';
-  const facilityId = 'f0110000-0000-4000-8200-000000000001';
-  const encounter = 'f0110000-0000-4000-8400-000000000001';
+  const facilityId = secondSite
+    ? 'f0124400-0000-4000-8200-000000000002'
+    : 'f0110000-0000-4000-8200-000000000001';
+  const encounter = secondSite
+    ? 'f0124400-0000-4000-8400-000000000002'
+    : 'f0110000-0000-4000-8400-000000000001';
   const subject = { deploymentId, admissionEpoch, patientId, managedPatientId };
   const sources = prescribingSources(subject);
   const allergy = sources[0]!;
@@ -222,6 +244,19 @@ async function runInstalledReviewerCurrentness() {
     };
     await fixtureWriter(async (tx) => {
       for (const source of sources) {
+        // The existing deployment-wide synthetic content head keeps its
+        // version/digest; only this fixture reader's care binding moves to B.
+        if (secondSite && source.producer === content.producer) {
+          const rebound = await tx`UPDATE f012_s4_fixture.heads
+            SET encounter = ${encounter}::uuid, prescriber = ${prescriber}::uuid
+            WHERE (deployment, epoch, producer, scope, contract) =
+              (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${source.producer}, ${source.scope}, '1')
+              AND (encounter, prescriber) = ('f0110000-0000-4000-8400-000000000001'::uuid,
+                'f0110000-0000-4000-8000-000000000002'::uuid)
+            RETURNING producer`;
+          assert.equal(rebound.length, 1, 'Expected the original synthetic content head');
+          continue;
+        }
         const member = source.producer === content.producer ? randomUUID() : null;
         const saved = await tx`INSERT INTO f012_s4_fixture.heads
           (deployment, epoch, producer, scope, contract, head, eligibility, updated_at,
@@ -1741,6 +1776,85 @@ async function runInstalledReviewerCurrentness() {
         };
       }
 
+      if (twoFacilitySigning) {
+        async function invokeSite(
+          actor: 'prescriber' | 'reviewer',
+          action: 'request' | 'discover' | 'claim' | 'detail' | 'decide' | 'sign',
+          status = 200,
+        ) {
+          const result = await inject({ actor, action });
+          assert.equal(result.status, status, 'T044 site ' + siteFlag + ': ' + action);
+          assert.equal(result.headers['cache-control'], 'private, no-store');
+          return result.body;
+        }
+        await invokeSite('prescriber', 'request', 201);
+        assert.ok(currentRequestId);
+        const found = (await invokeSite('reviewer', 'discover')) as {
+          data: { overrideRef: string }[];
+        };
+        assert.deepEqual(
+          found.data.map(({ overrideRef }) => overrideRef),
+          [currentRequestId],
+        );
+        await invokeSite('reviewer', 'claim');
+        const held = await readBack();
+        assert.ok(held.currentAssignmentRef);
+        const detail = (await invokeSite('reviewer', 'detail')) as {
+          case: { overrideRef: string };
+        };
+        assert.equal(detail.case.overrideRef, currentRequestId);
+        await invokeSite('reviewer', 'decide');
+        const approved = await readBack();
+        assert.equal(approved.laneState, 'approved');
+        assert.equal(approved.currentAssignmentRef, held.currentAssignmentRef);
+        assert.ok(approved.decision);
+        await assertUnsignedBundle(
+          currentPrescriptionId,
+          currentPrescriptionVersion,
+          currentRevisionId,
+        );
+        const signed = (await invokeSite('prescriber', 'sign')) as {
+          prescription: { prescriptionRef: string; version: number; status: string };
+          signedRevisionRef: string;
+        };
+        assert.equal(signed.prescription.status, 'signed');
+        assert.equal(signed.prescription.prescriptionRef, currentPrescriptionId);
+        assert.equal(signed.prescription.version, currentPrescriptionVersion + 1);
+        assert.equal(signed.signedRevisionRef, currentRevisionId);
+        const url = '/v1/prescriptions/' + currentPrescriptionId;
+        const own = await app!.inject({ method: 'GET', url, headers: headers() });
+        assert.equal(own.statusCode, 200);
+        assert.equal(own.json().prescriptionRef, currentPrescriptionId);
+        assert.equal(own.json().status, 'signed');
+        const foreign = await app!.inject({
+          method: 'GET',
+          url,
+          headers: { ...headers(), authorization: 'Bearer ' + foreignAuth!.token },
+        });
+        assert.ok(
+          [403, 404].includes(foreign.statusCode),
+          'Foreign signed API read must be denied',
+        );
+        assert.equal(Object.hasOwn(foreign.json(), 'prescriptionRef'), false);
+        return {
+          signedFixture: {
+            site: siteFlag,
+            prescription: currentPrescriptionId as string,
+            revision: currentRevisionId,
+            request: currentRequestId,
+            assignment: held.currentAssignmentRef,
+            decision: approved.decision.ref,
+            evidenceRevision: currentEvidenceRevision,
+            facility: facilityId,
+            encounter,
+            patient: patientId,
+            signer: prescriber,
+            reviewer,
+            foreignReadStatus: foreign.statusCode,
+          },
+        };
+      }
+
       const server = createServer((socket) => {
         let input = '';
         socket.on('data', (chunk) => {
@@ -2518,11 +2632,12 @@ async function runInstalledReviewerCurrentness() {
 
     // The fixture provisions the roster and binds the saved issue to the actual unsigned capture.
     await owner.begin(async (tx) => {
-      const generation = await rosterWriter(tx);
-      await tx`INSERT INTO clinical.f012_reviewer_roster_versions
+      if (!twoFacilitySigning) {
+        const generation = await rosterWriter(tx);
+        await tx`INSERT INTO clinical.f012_reviewer_roster_versions
         (id, deployment_id, admission_epoch, revision, manifest_digest, approved_by_ref)
         VALUES (${roster}::uuid, ${deploymentId}::uuid, ${admissionEpoch}::uuid, 2, repeat('a',64), ${prescriber}::uuid)`;
-      await tx`INSERT INTO clinical.f012_reviewer_designations
+        await tx`INSERT INTO clinical.f012_reviewer_designations
         (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
         VALUES (${designation}::uuid, ${roster}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
           ${facilityId}::uuid, 'pharmacist', 1,
@@ -2532,7 +2647,8 @@ async function runInstalledReviewerCurrentness() {
           ${facilityId}::uuid, 'pharmacist', 1,
           date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
           date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes')`;
-      await rosterWriter(tx, generation);
+        await rosterWriter(tx, generation);
+      }
       await tx`INSERT INTO clinical.detected_issues
         (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
          source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
@@ -2543,6 +2659,7 @@ async function runInstalledReviewerCurrentness() {
     // The saved issue is fixture setup. A real application transaction owns
     // the normal request, pharmacist lane, audit, outbox and protected receipt.
     await admitCapturedFacts();
+    if (twoFacilitySigning) return runT036RouteCases();
     if (routeCases) {
       const context = await verifyNativeAuthorityContext(
         auth,
