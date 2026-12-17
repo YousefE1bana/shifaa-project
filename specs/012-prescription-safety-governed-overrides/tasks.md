@@ -319,7 +319,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 
 **Independent outcome:** Explicit synthetic emergency creates both review lanes and immediate durable pharmacist obligation; independent physician authorization starts one virtual window, and signing stays separate.
 
-- [ ] T045 [US3] [FR-SAFE-007, NFR-DATA-001, NFR-SEC-005] Author emergency E context and complete timing truth-table tests: 72 active/expired × live/terminal × pharmacist/physician pending/approved/rejected × signed/not combinations, plus unstarted and equality cases — `packages/core/src/feature-012/emergency-policy.test.ts`, `services/api/test/feature-012-emergency.integration.test.ts`
+- [x] T045 [US3] [FR-SAFE-007, NFR-DATA-001, NFR-SEC-005] Author emergency E context and complete timing truth-table tests: 72 active/expired × live/terminal × pharmacist/physician pending/approved/rejected × signed/not combinations, plus unstarted and equality cases — `packages/core/src/feature-012/emergency-policy.test.ts`, `services/api/test/feature-012-emergency.integration.test.ts`
   - Depends on: `T003, T037, T044`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t045.json` — Reject inconsistent combinations, late terminal review, reset/extension, implicit sign, delivery-as-review and pharmacist-substitutes-for-physician. Still-live current pharmacist review may complete after window expiry without restoring sign; immutable past sign never repeats; AC-07, AC-08, AC-10, AC-11, AC-12.
 
