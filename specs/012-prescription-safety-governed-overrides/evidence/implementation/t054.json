@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "task": "T054",
+  "issue": 565,
+  "scope": "Synthetic test authoring for C2 explicit release, projection status, provenance and default-deny boundaries. No runtime acceptance.",
+  "status": "TEST_AUTHORING_ACCEPTED",
+  "dependencies": [
+    "T005",
+    "T021",
+    "T044"
+  ],
+  "source": {
+    "standaloneVerifiedHead": "d08abeb14ca7935a8b5221abbb01d9bd2b9f7b4d",
+    "reviewedCurrentHead": "fa2171c2eedf8619ce18e71c92aa52f5bd4a31c6",
+    "mergedPullRequest": 729,
+    "squash": "7deb8f2937738f626c700e69bf67ee3f3755c58d",
+    "parent": "ef9f6e44424eed1807caadf004d95b80bf0c88b7",
+    "tree": "f6bbc2277f71158c520fbcf557e9b22c782234e0",
+    "files": [
+      {
+        "path": "services/api/test/feature-012-projections.integration.test.ts",
+        "sha256": "76892b5603dd0b976ecfd04d002977318efd0fa4c82a2ae4860f5b4e3880161a"
+      },
+      {
+        "path": "infra/db/tests/feature-012-projections-rls.sql",
+        "sha256": "9a222369e848a3006c36532489479b666ecf3a960ad08d604662dc2527c5e2a0"
+      }
+    ]
+  },
+  "verification": {
+    "ordinaryOffline": {
+      "result": "PASS",
+      "categoriesPassed": 9,
+      "generatedWireCasesPassed": 45,
+      "sourcePreserved": true,
+      "newSkippedCases": 0,
+      "localBoundTo": "standaloneVerifiedHead",
+      "forwardMergeChangedTestBytes": false
+    },
+    "protectedReadback": {
+      "requiredContextsPassed": 6,
+      "ciRun": 49967060516,
+      "freshMetadataRun": 49967060522,
+      "safetyRun": 49967060525,
+      "reconciliationFixturesRun": 49967060479,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "ef9f6e44424eed1807caadf004d95b80bf0c88b7",
+      "after": "7deb8f2937738f626c700e69bf67ee3f3755c58d",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "reviewCorrections": [
+    "Use the same valid synthetic approval and grant state for a denied combined sign and a successful P-only counterexample. These are assertions, not installed outcomes.",
+    "Keep supported authenticated wrong-subject API checks separate from raw out-of-current-case and table-boundary checks."
+  ],
+  "downstreamExecution": [
+    {
+      "owners": [
+        "T055",
+        "T057",
+        "T058",
+        "T059",
+        "T063"
+      ],
+      "binding": "registerInstalledProjectionTests(prepare)",
+      "cases": 72,
+      "status": "AUTHORED_UNBOUND_NOT_EXECUTED"
+    },
+    {
+      "owners": [
+        "T055",
+        "T063"
+      ],
+      "source": "infra/db/tests/feature-012-projections-rls.sql",
+      "assertions": 19,
+      "status": "AUTHORED_UNEXECUTED"
+    }
+  ],
+  "limits": [
+    "No installed positive P/M release or patient read was executed here.",
+    "T055 must bind exact installed release, withdrawal and grant relations and verify preservation; T063 retains independently authenticated real-of-fixture subject and non-owner SQL readback."
+  ],
+  "criteria": [
+    "AC-06",
+    "AC-09",
+    "AC-10",
+    "AC-12",
+    "AC-13",
+    "AC-14"
+  ],
+  "clinicalAssessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
