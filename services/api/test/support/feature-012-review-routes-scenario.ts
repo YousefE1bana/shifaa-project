@@ -12,6 +12,7 @@ type ScenarioRequest = {
     | 'claim'
     | 'release_own'
     | 'takeover'
+    | 'sign'
     | 'decide';
   patch?: Record<string, unknown>;
   omit?: readonly string[];

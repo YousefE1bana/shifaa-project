@@ -6574,9 +6574,9 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
       [
         { passed: 3, failed: 0, skipped: 0 },
         { passed: 3, failed: 0, skipped: 0 },
-        { passed: 20, failed: 0, skipped: 0 },
+        { passed: 24, failed: 0, skipped: 0 },
       ],
-      'All 26 installed review route cases must execute in their admitted context',
+      'All 30 installed review and sign-denial cases must execute in their admitted context',
     );
     return;
   }
@@ -6601,7 +6601,7 @@ function runReviewerCurrentness(db, probe, fixtures, result, mechanismContext, r
     assert.ok(Array.isArray(cases), 'Missing installed T040 observations');
     assert.equal(
       cases.length,
-      process.argv[2] === lifecycleRaceMode ? 1 : 13,
+      process.argv[2] === lifecycleRaceMode ? 1 : 17,
       'Expected every installed prescription lifecycle observation',
     );
     assert.equal(new Set(cases).size, cases.length, 'Duplicate installed T040 observations');
