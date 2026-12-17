@@ -152,7 +152,7 @@ const additions = new Map([
     'ddb7f534b3a602495e9af7819b4bf4d7d8dfdd0c12425a482a1a0c3ba1163446',
   ],
   [t046EmergencyMigration, 'be4125da23da2b2cc7b78cfdb6018ecf6caef8e184ef03aebb24a956a88a6780'],
-  [t055ProjectionMigration, 'c06a7e7e24061c03d9ca5cae1c7cd77868694b3c15eea93b75f8216c385a2d2c'],
+  [t055ProjectionMigration, '459bb6e5c394accb3fb2c4c8f806a9c2cf1c9be3f15b13a38ccf59ab4a5968ec'],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
@@ -552,7 +552,7 @@ export const t055ProjectionModes = Object.freeze([
 export const t055ProjectionAssertion = 'infra/db/tests/feature-012-projections-schema.sql';
 export const t055AdmissionPath = `${decisionDirectory}/t055-projections-schema-admission.json`;
 
-const t055AssertionsSha256 = 'aedd3fcbb3b96e2c2abf7d869e9fa08bf92852f84ab76ad96add95ea06c2345c';
+const t055AssertionsSha256 = 'cb47367a79a6d3706275154047110a348e84218c702e6bc7276c766dfd684b2a';
 const t055StructuralSources = Object.freeze({
   T023: {
     path: 'infra/db/tests/feature-012-prescribing-schema.sql',

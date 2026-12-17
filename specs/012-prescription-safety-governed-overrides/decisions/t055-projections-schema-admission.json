@@ -12,16 +12,16 @@
     "kind": "DELEGATED_TECHNICAL",
     "actor": "SHIFAA delegated engineering root",
     "authorityRef": "https://github.com/YousefE1bana/shifaa-project/pull/609",
-    "decisionRef": "F012-T055-2026-12-17-exact-disposable-structural-verification-only"
+    "decisionRef": "F012-T055-2026-12-17-revised-exact-identity-and-CAS-structural-verification-only"
   },
   "artifacts": {
-    "supabase/migrations/20261112001237_f012_projections.sql": "c06a7e7e24061c03d9ca5cae1c7cd77868694b3c15eea93b75f8216c385a2d2c",
-    "infra/db/tests/feature-012-projections-schema.sql": "aedd3fcbb3b96e2c2abf7d869e9fa08bf92852f84ab76ad96add95ea06c2345c",
+    "supabase/migrations/20261112001237_f012_projections.sql": "459bb6e5c394accb3fb2c4c8f806a9c2cf1c9be3f15b13a38ccf59ab4a5968ec",
+    "infra/db/tests/feature-012-projections-schema.sql": "cb47367a79a6d3706275154047110a348e84218c702e6bc7276c766dfd684b2a",
     "infra/db/tests/feature-012-prescribing-schema.sql": "b8785c0cb8348b3834887b68e69d464ab72f18134e7355cbade8bbcd640979a5",
     "infra/db/tests/feature-012-signing-schema.sql": "69e05593955d4128ecda15a17bcea5ceba4b34545b3791be3aba9c75d8c961c6",
     "infra/db/tests/feature-012-prescription-lifecycle-schema.sql": "0bca301f584e38a95d8ff03533b5ec6a318f3d84387fe036403cb6dd5957e4ef",
     "tools/verify-feature-012-harness.mjs": "dc6eb29429a469f581235ad128004963434cbf1439544d95a3a77261001de0c7",
-    "tools/verify-feature-012-migration-chain.mjs": "22f1690f72dd0ed30371403598d1bbf16c246d8d67a7a9a30de70c363ddad0e5",
+    "tools/verify-feature-012-migration-chain.mjs": "086f624cea2916b499a2a6ab83eb52c14f9fe7254892db355490bd79f4bab823",
     "tools/verification/sandbox.mjs": "418100dd3fe9abfb9e132acd641fb6c651714187aac2f3929c87994df83490ce",
     ".github/workflows/f012-migration-chain-candidate.yml": "0956e4d83a950debcf1011caa6d995b9bb9818300bde13305f4833ab2098374e",
     ".node-version": "d9f318747a126ce2247661af67852b185def7789492eabfad7bba322be087c33"

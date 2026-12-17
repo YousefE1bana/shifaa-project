@@ -326,11 +326,16 @@ BEGIN
     RETURN NEW;
   END IF;
   IF TG_OP = 'DELETE' THEN
-    RAISE EXCEPTION 'F012 projection control cannot be deleted' USING ERRCODE = '23514';
+    RAISE EXCEPTION 'F012 projection control cannot be deleted'
+      USING ERRCODE = '23514', CONSTRAINT = 'f012_projection_control_no_delete';
   END IF;
   IF (pg_catalog.to_jsonb(NEW) - ARRAY['version','updated_at'])
       IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - ARRAY['version','updated_at'])
-    OR NEW.version::bigint <> OLD.version::bigint + 1 OR NEW.updated_at < OLD.updated_at
+  THEN
+    RAISE EXCEPTION 'F012 projection control identity is immutable'
+      USING ERRCODE = '23514', CONSTRAINT = 'f012_projection_control_identity_immutable';
+  END IF;
+  IF NEW.version::bigint <> OLD.version::bigint + 1 OR NEW.updated_at < OLD.updated_at
     OR NOT EXISTS (
       SELECT FROM clinical.f012_projection_events e
       WHERE (e.control_id, e.deployment_id, e.prescription_id, e.signed_revision_id, e.patient_id,
@@ -339,7 +344,8 @@ BEGIN
              OLD.version, NEW.version, NEW.updated_at, pg_catalog.pg_current_xact_id())
     )
   THEN
-    RAISE EXCEPTION 'F012 projection control requires a matching CAS event' USING ERRCODE = '23514';
+    RAISE EXCEPTION 'F012 projection control requires a matching CAS event'
+      USING ERRCODE = '23514', CONSTRAINT = 'f012_projection_control_cas';
   END IF;
   RETURN NEW;
 END

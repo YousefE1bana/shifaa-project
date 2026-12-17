@@ -315,18 +315,30 @@ SELECT pg_temp.t055_require('sign-cannot-withdraw', pg_temp.t055_bad_selection(
 SELECT pg_temp.t055_require('version-must-advance-exactly-one', pg_temp.t055_bad_selection(
   'updatePrescription','release_patient_projection',true,'{}','{}',NULL,3,'f012_projection_single_step'));
 
-CREATE FUNCTION pg_temp.t055_without_event(change_identity boolean) RETURNS boolean
+-- Match the intended guard, not just any 23514. A missing event must not
+-- satisfy the identity probe; a failed foreign key must not satisfy deletion.
+CREATE FUNCTION pg_temp.t055_control_denied(probe text, expected text) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $test$
+DECLARE
+  failed text;
 BEGIN
-  UPDATE clinical.projection_controls SET version = version + 1, updated_at = clock_timestamp(),
-    patient_id = CASE WHEN change_identity THEN gen_random_uuid() ELSE patient_id END;
+  CASE probe
+    WHEN 'advance' THEN UPDATE clinical.projection_controls SET version = version + 1;
+    WHEN 'identity' THEN UPDATE clinical.projection_controls SET patient_id = gen_random_uuid();
+    WHEN 'delete' THEN DELETE FROM clinical.projection_controls;
+    ELSE RAISE EXCEPTION 'Unknown T055 control probe';
+  END CASE;
   RETURN false;
 EXCEPTION WHEN check_violation THEN
-  RETURN SQLERRM = 'F012 projection control requires a matching CAS event';
+  GET STACKED DIAGNOSTICS failed = CONSTRAINT_NAME;
+  RETURN failed = expected;
 END
 $test$;
-SELECT pg_temp.t055_require('no-unguarded-control-advance', pg_temp.t055_without_event(false));
-SELECT pg_temp.t055_require('no-root-identity-change', pg_temp.t055_without_event(true));
+SELECT pg_temp.t055_require('no-unguarded-control-advance',
+  pg_temp.t055_control_denied('advance', 'f012_projection_control_cas'));
+SELECT pg_temp.t055_require('no-root-identity-change',
+  pg_temp.t055_control_denied('identity', 'f012_projection_control_identity_immutable')
+  AND pg_temp.t055_control_denied('delete', 'f012_projection_control_no_delete'));
 
 CREATE FUNCTION pg_temp.t055_unadmitted_policy() RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $test$
