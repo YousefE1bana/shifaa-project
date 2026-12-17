@@ -311,7 +311,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Depends on: `T041, T042`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t043.json` — Cross-account self-review denied; discovery never reveals detail before claim; separate sign required; all affected viewports/states match named approved baseline intent without fabricating native-device acceptance; AC-04, AC-05, AC-06, AC-08, AC-15.
 
-- [ ] T044 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, FR-SAFE-011, NFR-SEC-001] Execute independent US2 checkpoint with distinct attending/pharmacist persons and normal case; verify P2/P3/raw RLS/atomic and UI outcomes — `specs/012-prescription-safety-governed-overrides/evidence/implementation/us2-checkpoint.json`
+- [x] T044 [US2] [FR-SAFE-004, FR-SAFE-005, FR-SAFE-006, FR-SAFE-011, NFR-SEC-001] Execute independent US2 checkpoint with distinct attending/pharmacist persons and normal case; verify P2/P3/raw RLS/atomic and UI outcomes — `specs/012-prescription-safety-governed-overrides/evidence/implementation/us2-checkpoint.json`
   - Depends on: `T031, T032, T033, T034, T035, T036, T037, T038, T039, T040, T043`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t044.json` — Record successful normal sign only with current claimed independent approval plus all rejection/expiry/revocation/P2/P3 negatives; patient disclosure remains absent without US4 explicit release. Emergency implementation is not required; AC-02, AC-04, AC-05, AC-06, AC-08, AC-09, AC-10, AC-12, AC-13, AC-15.
 
