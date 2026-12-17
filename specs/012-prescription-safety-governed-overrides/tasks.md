@@ -331,7 +331,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 
   > `clinical.emergency_pharmacist_obligations` / F012 | `request_id, pharmacist_lane_id, created_event_id, outcome, reviewed_decision_id?, terminal_reason?, virtual_window_started_at?, virtual_window_ends_at?, clock_version?` | Unique request. Outcome pending/reviewed/blocked_unreviewed. Created with emergency request, never on delivery. Window times both absent or end=start+60s; one immutable first-start event. Only accepted current pharmacist decision sets reviewed; terminal unreviewed becomes blocked history, never deleted.
 
-- [ ] T047 [US3] [FR-SAFE-007, NFR-PORT-001] Implement pure emergency state/virtual-clock policy independently of browser time and real facility emergency policy — `packages/core/src/feature-012/emergency-policy.ts`, `packages/core/src/feature-012/index.ts`
+- [X] T047 [US3] [FR-SAFE-007, NFR-PORT-001] Implement pure emergency state/virtual-clock policy independently of browser time and real facility emergency policy — `packages/core/src/feature-012/emergency-policy.ts`, `packages/core/src/feature-012/index.ts`
   - Depends on: `T045, T046`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t047.json` — Complete timing truth table passes with three distinct persons, separate pharmacist/physician lanes and terminal no-reopen; no real clinical authority or actual 60-second facility deadline; AC-07, AC-08, AC-10.
 
