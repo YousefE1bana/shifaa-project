@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "task": "T055",
+  "issue": 566,
+  "status": "ENGINEERING_SCHEMA_ACCEPTED",
+  "scope": "Synthetic structural C2 projection metadata only. No approved live or application runtime capability.",
+  "dependsOn": [
+    "T038",
+    "T054"
+  ],
+  "source": {
+    "protectedPullRequest": 734,
+    "testedHead": "2e2491fe6edddec37e6c0d5220caaf4f782856b3",
+    "integratedCommit": "4ca2297f13f84a3173a47dad402ccc2423061a7b",
+    "parent": "b005b0af36d4169fac918b9baa0c4a9a506e6c8b",
+    "tree": "65eab061fe98aa210dfa73aef60b6416707e3f14",
+    "migration": {
+      "path": "supabase/migrations/20261112001237_f012_projections.sql",
+      "sha256": "459bb6e5c394accb3fb2c4c8f806a9c2cf1c9be3f15b13a38ccf59ab4a5968ec",
+      "allocation": "Forward-only after T046 01236 under the task ledger; nominal older plan filename is historical."
+    },
+    "assertions": {
+      "path": "infra/db/tests/feature-012-projections-schema.sql",
+      "sha256": "cb47367a79a6d3706275154047110a348e84218c702e6bc7276c766dfd684b2a"
+    },
+    "technicalAdmission": {
+      "path": "../../decisions/t055-projections-schema-admission.json",
+      "sha256": "7da37249e2aa659decbb86de17be0e200e39873dd8adc07039aab1a52352d241",
+      "authorization": "Scoped delegated exact structural test admission only."
+    }
+  },
+  "verification": {
+    "structuralPredecessorAssertions": {
+      "T023": 48,
+      "T038": 24,
+      "T040": 6
+    },
+    "toolingTestsPassed": 18,
+    "sealedMigrations": 38,
+    "additiveMigrations": 35,
+    "exactLocalFresh": {
+      "passed": 39,
+      "failed": 0,
+      "skipped": 0,
+      "resourcesPreserved": true,
+      "receiptSha256": "dd64ed8eddff8007c4b993eec9defbb101cd855b216c84fdf023d8dbd5bc4343"
+    },
+    "exactLocalUpgrade": {
+      "seedAssertions": 5,
+      "passed": 40,
+      "failed": 0,
+      "skipped": 0,
+      "resourcesPreserved": true,
+      "predecessorReadbackPreserved": true,
+      "receiptSha256": "8401272b00f80fddae36f1be18840da129dda32d0abeda3fb34e93e120961633"
+    },
+    "exactHosted": {
+      "run": 49972723115,
+      "artifact": 17080120547,
+      "artifactSha256": "55dace75fb1e1126b40201e4af198d522d48f3f27a8f0820bb0db47c4c8c7845",
+      "fresh": {
+        "passed": 39,
+        "failed": 0,
+        "skipped": 0,
+        "resourcesPreserved": true,
+        "summarySha256": "54ff3e5f31108f3663f65ee662f2d3ef66a8fe9ef052cf5000f96d506003c6d8"
+      },
+      "upgrade": {
+        "seedAssertions": 5,
+        "passed": 40,
+        "failed": 0,
+        "skipped": 0,
+        "resourcesPreserved": true,
+        "predecessorReadbackPreserved": true,
+        "summarySha256": "ddba165cfe07ce136fbea79662c88d119eaa19961113f0a1c2ddebb951d0f1c9"
+      }
+    },
+    "protected": {
+      "requiredContextsPassed": 6,
+      "ciRun": 49972723152,
+      "metadataRuns": [
+        49972724119,
+        49972723132
+      ],
+      "verificationSafetyRun": 49972723395,
+      "reconciliationFixturesRun": 49972723217,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "b005b0af36d4169fac918b9baa0c4a9a506e6c8b",
+      "after": "4ca2297f13f84a3173a47dad402ccc2423061a7b",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "acceptance": [
+    "Existing version-one no-release roots and signed clinical bytes preserved across upgrade; exact metadata CAS linked to an immutable event and separately identified identity and deletion guards.",
+    "Distinct exact target/audience grants and append-only release/terminal withdrawal records under forced default deny. No restoration resurrection or anonymous/online role privilege expansion.",
+    "Minimal projection-only outbox identity and associated effect checks remain separate from any clinical data change."
+  ],
+  "criteria": [
+    "AC-06",
+    "AC-10",
+    "AC-12",
+    "AC-13"
+  ],
+  "limitations": [
+    "Signed synthetic rows are structural fixture data, not a native signer or released patient projection.",
+    "T057–T059/T063 retain actual native authority, release, rollback and positive-reader proof. T054 authored installed scenarios were not executed by this check."
+  ],
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
