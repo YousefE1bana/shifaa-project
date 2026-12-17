@@ -1822,15 +1822,21 @@ async function runInstalledReviewerCurrentness() {
         assert.equal(signed.prescription.version, currentPrescriptionVersion + 1);
         assert.equal(signed.signedRevisionRef, currentRevisionId);
         const url = '/v1/prescriptions/' + currentPrescriptionId;
-        const own = await app!.inject({ method: 'GET', url, headers: headers() });
+        const readSigned = (token: string) =>
+          app!.inject({
+            method: 'GET',
+            url,
+            headers: {
+              authorization: 'Bearer ' + token,
+              'x-purpose': 'care',
+              'accept-language': 'en-EG',
+            },
+          });
+        const own = await readSigned(prescriberAuth!.token);
         assert.equal(own.statusCode, 200);
         assert.equal(own.json().prescriptionRef, currentPrescriptionId);
         assert.equal(own.json().status, 'signed');
-        const foreign = await app!.inject({
-          method: 'GET',
-          url,
-          headers: { ...headers(), authorization: 'Bearer ' + foreignAuth!.token },
-        });
+        const foreign = await readSigned(foreignAuth!.token);
         assert.ok(
           [403, 404].includes(foreign.statusCode),
           'Foreign signed API read must be denied',
