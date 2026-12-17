@@ -7,6 +7,13 @@ export {
   type Feature012ClinicalEvidence,
   type Feature012ReviewReliance,
 } from './digests.js';
+export {
+  evaluateEmergencyPolicy,
+  firstEmergencyClockOnApproval,
+  type EmergencyClock,
+  type EmergencyGate,
+  type EmergencyState,
+} from './emergency-policy.js';
 export { evaluateUnsignedSafety, matchesApprovedUnsignedInput } from './prescribing-policy.js';
 export {
   assignmentEffectiveDeadline,
