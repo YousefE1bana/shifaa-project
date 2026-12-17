@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "task": "T044",
+  "issue": 555,
+  "checkpoint": "F012 US2",
+  "pullRequest": 726,
+  "status": "engineering_accepted",
+  "scope": "Admitted disposable synthetic normal independent review/signing; not clinical or production approval.",
+  "executionEvidence": "us2-checkpoint.json",
+  "reviewedHead": "a187a308edde5f4ab56f531576961ee60674118f",
+  "integratedCommit": "8a323f66056705f68125956f98598ebdbb60814b",
+  "baseCommit": "b4342549067fb5ee4a7d989a10b6d4621c063492",
+  "integratedTree": "e60dd2f809658266bec7b746efb0ef8ea6a8a185",
+  "protectedVerification": {
+    "requiredContexts": 6,
+    "requiredContextsPassed": 6,
+    "ciRun": 49955192087,
+    "metadataRuns": [
+      49955221569,
+      49955222330,
+      49955222518
+    ],
+    "initialMetadataFailure": {
+      "run": 49955192081,
+      "reason": "PR opened before the required type label was applied; subsequent labelled runs passed."
+    },
+    "reconciliationFixturesRun": 49955192196,
+    "verificationSafetyRun": 49955192085,
+    "f012CandidateRun": 49955192101,
+    "f012CandidateArtifact": {
+      "id": 17072467022,
+      "sha256": "4c655dad79101c95a4df9ac98a1764e3455b73479ec263a907316bcfa49124a2"
+    },
+    "unresolvedReviewThreads": 0
+  },
+  "primaryReconciliation": {
+    "outcome": "SYNCED",
+    "before": "b4342549067fb5ee4a7d989a10b6d4621c063492",
+    "after": "8a323f66056705f68125956f98598ebdbb60814b",
+    "localAndOriginMainMatch": true,
+    "statusClean": true,
+    "localOnlyPreservationPassed": true
+  },
+  "assessment": "not_fully_checked",
+  "independentSpecialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  },
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED"
+}

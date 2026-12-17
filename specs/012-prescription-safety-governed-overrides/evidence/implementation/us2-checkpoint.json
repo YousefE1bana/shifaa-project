@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "checkpoint": "F012 US2",
+  "task": "T044",
+  "issue": 555,
+  "scope": "Synthetic checkpoint for a normal case with independent attending and pharmacist, P2/P3, raw RLS, atomicity and UI outcomes.",
+  "prerequisites": [
+    "T031",
+    "T032",
+    "T033",
+    "T034",
+    "T035",
+    "T036",
+    "T037",
+    "T038",
+    "T039",
+    "T040",
+    "T043"
+  ],
+  "protectedIntegration": "t044.json",
+  "verification": [
+    {
+      "surface": "Exact-head two-facility signing and raw RLS",
+      "testedCommit": "a187a308edde5f4ab56f531576961ee60674118f",
+      "run": "c52b0da2-8fc8-4905-8ab2-814ea32e46dc",
+      "receiptSha256": "6aa05cde2370ccfa8c89886d071aef22668fcff1ecbb932df8ec5579e76e0217",
+      "authoredSqlSha256": "83c9239fed08cac4a26f8795c46bf16af6e92bb41b870ae4112c65e72399e05a",
+      "executedSqlWithInvokerOnlyReceiptAdapterSha256": "fb9df5042010a0b2f59b0808066250a8d2b7ed04029fb5b25f5b7bfa38f6ef31",
+      "rawAssertions": {
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0
+      },
+      "siteResults": "Two distinct facilities with independent attending/pharmacist persons each produced a signed bundle. Own reads returned 200 and cross-facility reads 403 in both directions. Final rollback, T037_COMPLETE and independent unchanged reread verified.",
+      "retainedResourcesPreserved": true
+    },
+    {
+      "surface": "Installed review, warning, schema, normal signing and lifecycle",
+      "testedCommit": "75cddca4da9d6d479c94ddd59d0a8f8aaed99155",
+      "receiptIndexSha256": "f23838be4be1f4b5796ce1b077820c3a9b0866b906ab4c75362e47032cf2874e",
+      "modesPassed": 11,
+      "reviewCases": {
+        "passed": 30,
+        "failed": 0,
+        "skipped": 0
+      },
+      "lifecycleObservations": 17,
+      "reviewerCurrentnessObservations": 57,
+      "detail": "Independent approvals, assignment/currentness, warning handling, rejected/pending/expired/released/revoked or stale approval, signing/lifecycle effects and separate successor and sign/cancel races. Counts are distinct surfaces, not one aggregate."
+    },
+    {
+      "surface": "Fresh bilingual rendered UI with synthetic HTTP",
+      "testedCommit": "75cddca4da9d6d479c94ddd59d0a8f8aaed99155",
+      "receiptSha256": "de0be480a04238d4c3c7a1d6865119f6bd0861ae056635f39d72b9556366cf08",
+      "browser": "Microsoft Edge",
+      "locales": [
+        "ar-EG",
+        "en-EG"
+      ],
+      "viewports": [
+        "360x800",
+        "412x915",
+        "768x1024",
+        "1440x900"
+      ],
+      "cases": {
+        "clinicPassed": 8,
+        "pharmacyPassed": 8,
+        "failed": 0,
+        "skipped": 0
+      },
+      "successorBinding": "No UI, browser checks, workflow, browser config or lockfile paths changed from the tested revision to the integrated head."
+    }
+  ],
+  "criteria": {
+    "AC-02": "Current evidence and immutable revision/lineage, including unchanged signed bundles after the matrix.",
+    "AC-04": "Named W-M/W-NA and normal review field and warning/acknowledgement effects; sign is a separate action.",
+    "AC-05": "Independent current claimed approval on both signed roots; denies pending, rejected, expired, released, revoked, stale and same-person second-account review.",
+    "AC-06": "Minimized pre-claim disclosure; non-owner raw read denial and both directions of cross-site denial.",
+    "AC-08": "Independent scope and assignment currentness; release does not erase decision history or permit signing.",
+    "AC-09": "Protected receipt replay and conflict without duplicate effects; disclosure checks current authority.",
+    "AC-10": "Independent request/assignment expiry boundaries, normal currentness negatives and covered successor and sign/cancel races.",
+    "AC-12": "Atomic signing, P2/P3, version-one projection-control root with no release, and rollback/unchanged readback.",
+    "AC-13": "Normal signing is not patient disclosure. US4 separately proves actual release, withdrawal and medication reading.",
+    "AC-15": "T043-aligned rendered Clinic/Pharmacy flows with keyboard and focus, English LTR and Arabic RTL."
+  },
+  "limitations": [
+    "No full standalone historical T037 API success claim; the medication-list positive requires T059.",
+    "No live cross-app UI-to-database, physical-device, human visual or native assistive-technology acceptance.",
+    "No extrapolation to a full concurrency cross-product, US3 emergency, US4 release, or specialist/clinical/production approval.",
+    "The hosted candidate job is not the locally admitted two-facility mode. The rendered local result is tied to its tested source, not inferred from a path-gated hosted step."
+  ]
+}
