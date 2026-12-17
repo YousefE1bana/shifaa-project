@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { f012CiWorkflowSha256 } from './tooling-history.mjs';
-import { safeSource } from './verification/sandbox.mjs';
+import { git as sandboxGit, safeSource } from './verification/sandbox.mjs';
 
 const predecessor = 'fbd2b5312a5038aad21db0001a17dac22bdcbf7e';
 const governanceSuccessor = '9ab593e010672f3482c31d6cf002b82bdba5f28d';
@@ -16,6 +16,7 @@ const governanceInputs = new Set([
   'SHIFAA-Implementation-Plan-MASTER.md',
 ]);
 const directory = 'supabase/migrations';
+export const t046EmergencyMigration = `${directory}/20261112001236_f012_emergency.sql`;
 const additions = new Map([
   [
     `${directory}/20261112001200_f012_source_admission.sql`,
@@ -149,12 +150,14 @@ const additions = new Map([
     `${directory}/20261112001235_f012_prescriber_safety_read.sql`,
     'ddb7f534b3a602495e9af7819b4bf4d7d8dfdd0c12425a482a1a0c3ba1163446',
   ],
+  [t046EmergencyMigration, 'be4125da23da2b2cc7b78cfdb6018ecf6caef8e184ef03aebb24a956a88a6780'],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
 const verifier = 'tools/verify-feature-011-contracts.mjs';
 const f011 = 'specs/011-allergies-clinical-content-governance';
-const decisionDirectory = 'specs/012-prescription-safety-governed-overrides/decisions';
+const f012 = 'specs/012-prescription-safety-governed-overrides';
+const decisionDirectory = `${f012}/decisions`;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function git(cwd, ...args) {
@@ -213,6 +216,307 @@ export function readCandidateMigration(candidateRoot, path) {
   const migration = bytes(candidateRoot, path);
   assert.equal(sha256(migration), additions.get(path), `F012 migration bytes differ: ${path}`);
   return migration;
+}
+
+function requireAdditivePath(suffix) {
+  const path = additivePaths.find((entry) => entry.endsWith(`_${suffix}.sql`));
+  assert.ok(path, `Required schema predecessor is absent: ${suffix}`);
+  return path;
+}
+
+export function schemaMigrationPlan(upgrade, review) {
+  if (!upgrade) return { beforeAssertions: additivePaths, afterAssertions: [] };
+
+  const prescribing = requireAdditivePath('f012_prescribing');
+  const reviewMigration = requireAdditivePath('f012_review');
+  const reviewerAuthority = requireAdditivePath('f012_reviewer_authorization');
+  const signing = requireAdditivePath('f012_signing');
+  // The review predecessors may be regrouped for the established staged
+  // upgrade. Signing and all later forward-only migrations keep version order.
+  const signingIndex = additivePaths.indexOf(signing);
+  const predecessors = additivePaths.slice(0, signingIndex);
+  const signingAndLater = additivePaths.slice(signingIndex);
+  const legacySigningAndLifecycle = [
+    signing,
+    requireAdditivePath('f012_signing_effects'),
+    requireAdditivePath('f012_cancel_effects'),
+    requireAdditivePath('f012_prescription_care_read'),
+    requireAdditivePath('f012_prescriber_safety_read'),
+  ];
+  assert.deepEqual(
+    signingAndLater.slice(0, legacySigningAndLifecycle.length),
+    legacySigningAndLifecycle,
+  );
+  const reviewSuccessors = predecessors.filter((path) =>
+    /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection|route_scope)\.sql$/.test(
+      path,
+    ),
+  );
+  const reviewPaths = [reviewMigration, reviewerAuthority, ...reviewSuccessors];
+  const unsigned = (path) =>
+    /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
+  const beforeAssertions = review
+    ? [
+        ...predecessors.filter((path) => !reviewPaths.includes(path)),
+        ...reviewPaths,
+        ...signingAndLater,
+      ]
+    : [
+        ...predecessors.filter(
+          (path) => path !== prescribing && !reviewPaths.includes(path) && !unsigned(path),
+        ),
+        prescribing,
+        ...predecessors.filter(unsigned),
+        ...reviewPaths,
+      ];
+  const afterAssertions = review ? [] : signingAndLater;
+  assert.deepEqual(
+    [...beforeAssertions, ...afterAssertions].toSorted(),
+    additivePaths,
+    'Every sealed additive migration must appear once in the schema upgrade',
+  );
+  return { beforeAssertions, afterAssertions };
+}
+
+export const t046EmergencyModes = Object.freeze([
+  '--emergency-schema',
+  '--emergency-schema-upgrade',
+]);
+export const t046EmergencyAssertion = 'infra/db/tests/feature-012-emergency-schema.sql';
+export const t046AdmissionPath = `${decisionDirectory}/t046-emergency-schema-admission.json`;
+const t003Decision = `${decisionDirectory}/t003-reusable-nonclinical-acceptance-2026-11-22.md`;
+const t003Manifest = `${f012}/evidence/implementation/t003-candidate/manifest.json`;
+const t003Vectors = `${f012}/evidence/implementation/t003-candidate/vectors.json`;
+const t003Fixture = `${f012}/readiness/engineering-fixtures.candidate.json`;
+const t046AssertionSha256 = 'ea407a406231824e1761c077898cd2540462a41c7bc676f557f31b52d28451e9';
+const t003ManifestSha256 = '794d2e272d6455ff048441389730a111233134301aa44583b463e135c019e13f';
+const t003FixtureSha256 = 'cff3d02db260e5b4d187ba16cf9f52af0afe60ee8d3129b09a538297032be1ae';
+const t003VectorSha256 = '9df5225f65b67747e32d86b1ab2f6df186a7c21f0d80c063ddaa08244ae6671b';
+const t046CaseId = 'SYNTHETIC_CASE_0001';
+const t046VirtualStart = 1_893_456_000;
+const digestPattern = /^[a-f0-9]{64}$/;
+const t046AdmissionArtifacts = Object.freeze([
+  t046EmergencyMigration,
+  t046EmergencyAssertion,
+  'tools/verify-feature-012-harness.mjs',
+  'tools/verify-feature-012-migration-chain.mjs',
+  'tools/verification/sandbox.mjs',
+  '.github/workflows/f012-migration-chain-candidate.yml',
+  '.node-version',
+  t003Decision,
+  t003Manifest,
+  t003Vectors,
+  t003Fixture,
+]);
+
+export function t046EmergencyMigrationPlan() {
+  const index = additivePaths.indexOf(t046EmergencyMigration);
+  assert.equal(
+    additivePaths[index - 1],
+    requireAdditivePath('f012_prescriber_safety_read'),
+    'T046 must follow the complete review and signing predecessor chain',
+  );
+  return { predecessors: additivePaths.slice(0, index), migration: t046EmergencyMigration };
+}
+
+// The T003 /3 acceptance binds the fixture, not execution of these new schema
+// modes. Verify the pinned original inputs and their effective successor here.
+export function verifyT046SyntheticFixture(candidateRoot) {
+  const decisionBytes = bytes(candidateRoot, t003Decision);
+  assert.equal(
+    sha256(decisionBytes),
+    'bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5',
+    'T003 reusable acceptance record changed',
+  );
+  const manifestBytes = bytes(candidateRoot, t003Manifest);
+  assert.equal(sha256(manifestBytes), t003ManifestSha256, 'T003 effective manifest changed');
+  const manifest = JSON.parse(manifestBytes);
+  assert.equal(manifest.record, 'F012-T003-SYNTHETIC-MECHANISM-CANDIDATE/3');
+  assert.equal(manifest.sourceCommit, predecessor);
+  assert.equal(manifest.originalInputs.length, 5);
+  assert.equal(manifest.candidateFiles.length, 5);
+  const verifiedDigests = new Map();
+  for (const binding of [...manifest.originalInputs, ...manifest.candidateFiles]) {
+    assert.ok(!verifiedDigests.has(binding.path), 'Duplicate T003 bound input');
+    const content = bytes(candidateRoot, binding.path);
+    assert.equal(content.length, binding.bytes, `T003 input length changed: ${binding.path}`);
+    assert.equal(sha256(content), binding.sha256, `T003 input changed: ${binding.path}`);
+    verifiedDigests.set(binding.path, binding.sha256);
+  }
+  const vectorBytes = bytes(candidateRoot, t003Vectors);
+  const fixtureBytes = bytes(candidateRoot, t003Fixture);
+  assert.equal(verifiedDigests.get(t003Vectors), t003VectorSha256);
+  assert.equal(verifiedDigests.get(t003Fixture), t003FixtureSha256);
+  assert.equal(sha256(vectorBytes), t003VectorSha256);
+  assert.equal(sha256(fixtureBytes), t003FixtureSha256);
+  const vectors = JSON.parse(vectorBytes);
+  const fixture = JSON.parse(fixtureBytes);
+  const control = vectors.controls.E;
+  assert.deepEqual(
+    [control.origin, control.caseId, control.context],
+    ['trusted-synthetic-fixture', t046CaseId, 'E'],
+  );
+  assert.deepEqual(
+    [
+      control.evidence.caseId,
+      control.evidence.context,
+      control.evidence.scenarioVersion,
+      control.evidence.fixtureSha256,
+      control.state.secondApprovalSeconds,
+    ],
+    [t046CaseId, 'E', 1, t003FixtureSha256, t046VirtualStart],
+  );
+  assert.equal(vectors.controlExpected.clinicalAssessment, 'not_fully_checked');
+  assert.equal(fixture.engineeringOnly, true);
+  assert.equal(fixture.cases.filter(({ caseId }) => caseId === control.caseId).length, 1);
+  return {
+    manifestSha256: t003ManifestSha256,
+    fixtureSha256: t003FixtureSha256,
+    vectorSha256: t003VectorSha256,
+    verifiedEntries: verifiedDigests.size,
+    caseId: control.caseId,
+    virtualStartSeconds: control.state.secondApprovalSeconds,
+  };
+}
+
+export function validateT046EmergencyAdmission(approval, artifacts) {
+  assert.deepEqual(Object.keys(approval).sort(), [
+    'admission',
+    'artifacts',
+    'disposition',
+    'issue',
+    'modes',
+    'record',
+    'schemaVersion',
+    'task',
+  ]);
+  assert.equal(approval.schemaVersion, 1);
+  assert.equal(approval.record, 'F012-T046-ISOLATED-SCHEMA-ADMISSION/1');
+  assert.equal(approval.task, 'T046');
+  assert.equal(approval.issue, 557);
+  assert.equal(approval.disposition, 'ADMITTED_DISPOSABLE_SYNTHETIC_SCHEMA_ONLY');
+  assert.deepEqual(approval.modes, t046EmergencyModes);
+  assert.deepEqual(Object.keys(approval.admission).sort(), [
+    'actor',
+    'authorityRef',
+    'decisionRef',
+    'kind',
+  ]);
+  assert.ok(['PRODUCT_OWNER', 'DELEGATED_TECHNICAL'].includes(approval.admission.kind));
+  assert.match(approval.admission.actor, /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}$/);
+  for (const ref of [approval.admission.authorityRef, approval.admission.decisionRef]) {
+    assert.match(ref, /^\S{1,220}$/);
+  }
+  assert.deepEqual(Object.keys(artifacts).sort(), [...t046AdmissionArtifacts].sort());
+  assert.ok(Object.values(artifacts).every((digest) => digestPattern.test(digest)));
+  assert.deepEqual(approval.artifacts, artifacts, 'T046 admission must bind all exact inputs');
+}
+
+export function readT046EmergencyAdmission(candidateRoot, head) {
+  // The root verifies authority before committing the approval. The tool
+  // checks that approval and every named byte are actually in the tested head.
+  assert.match(head, /^[a-f0-9]{40}$/);
+  assert.equal(sandboxGit(candidateRoot, ['rev-parse', 'HEAD']).toString().trim(), head);
+  assert.equal(
+    sandboxGit(candidateRoot, ['status', '--porcelain=v1']).toString(),
+    '',
+    'Clean committed T046 candidate required',
+  );
+  const committedBytes = (path) => {
+    const current = bytes(candidateRoot, path);
+    assert.deepEqual(
+      current,
+      sandboxGit(candidateRoot, ['show', `${head}:${path}`]),
+      `Uncommitted input: ${path}`,
+    );
+    return current;
+  };
+  assert.ok(
+    existsSync(resolve(candidateRoot, t046AdmissionPath)),
+    'Attributable T046 schema execution admission is missing',
+  );
+  const approvalBytes = committedBytes(t046AdmissionPath);
+  const contents = new Map(t046AdmissionArtifacts.map((path) => [path, committedBytes(path)]));
+  const artifacts = Object.fromEntries([...contents].map(([path, value]) => [path, sha256(value)]));
+  validateT046EmergencyAdmission(JSON.parse(approvalBytes), artifacts);
+  const assertions = contents.get(t046EmergencyAssertion);
+  assert.equal(
+    sha256(assertions),
+    t046AssertionSha256,
+    'T046 emergency SQL assertion bytes changed',
+  );
+  const plan = t046EmergencyMigrationPlan();
+  const migrations = [...plan.predecessors, plan.migration].map((path) => ({
+    path,
+    bytes: readCandidateMigration(candidateRoot, path),
+    sha256: additions.get(path),
+  }));
+  assert.deepEqual(migrations.at(-1).bytes, contents.get(t046EmergencyMigration));
+  return {
+    approvalSha256: sha256(approvalBytes),
+    fixture: verifyT046SyntheticFixture(candidateRoot),
+    assertions,
+    assertionsSha256: t046AssertionSha256,
+    predecessorMigrations: migrations.slice(0, -1),
+    migration: migrations.at(-1),
+  };
+}
+
+const t046FixtureChecks = ['admitted-disposable-target', 'sealed-synthetic-e-input'];
+const t046EmergencyChecks = [
+  'forced-rls-default-deny',
+  'no-online-table-or-column-grants',
+  'no-online-callable-clock-or-trigger',
+  'missing-obligation-with-two-lanes-rolls-back',
+  'missing-second-lane-with-obligation-rolls-back',
+  'unrelated-audit-action-cannot-create-obligation',
+  'failed-creation-retains-no-emergency-effects',
+  'commits-one-pending-obligation-with-exact-two-lanes',
+  'delivery-does-not-advance-review',
+  'pending-physician-cannot-start-window',
+  'approval-without-window-rolls-back',
+  'wrong-signature-role-is-not-physician-attribution',
+  'failed-decision-leaves-clock-and-lane-unchanged',
+  'approved-physician-start-is-atomic-and-not-a-sign',
+  'virtual-before-start-is-invalid',
+  'virtual-at-start-is-active',
+  'virtual-just-before-end-is-active',
+  'virtual-end-at-equality-is-expired',
+  'virtual-after-end-is-expired',
+  'virtual-incomplete-or-rewritten-window-invalid',
+  'clock-reset-and-extension-denied',
+  'pharmacist-decision-must-record-own-obligation',
+  'pharmacist-review-retains-original-virtual-window',
+  'terminal-state-without-blocked-history-denied',
+  'terminal-retains-unreviewed-history',
+  'blocked-history-cannot-be-deleted-or-reopened',
+  'early-pharmacist-rejection-is-reviewed-but-never-activated',
+  'normal-request-lane-unchanged-and-obligation-free',
+];
+
+export function parseT046EmergencyObservations(stdout, phase) {
+  assert.ok(['fresh', 'seed-upgrade', 'upgrade'].includes(phase), 'Invalid T046 phase');
+  const markers = stdout.split(/\r?\n/).filter((line) => /^T046[|_-]/.test(line));
+  const completion = markers.pop();
+  const seed = phase === 'seed-upgrade';
+  const expected = [
+    ...t046FixtureChecks,
+    phase === 'upgrade' ? 'predecessor-normal-bytes-preserved' : 'normal-seed-migration-phase',
+    ...(seed ? [] : t046EmergencyChecks),
+  ];
+  const passed = markers.map((marker) => {
+    const match = /^T046\|([a-z0-9_-]+)\|pass$/.exec(marker);
+    assert.ok(match, 'T046 emitted a malformed or failing assertion');
+    return match[1];
+  });
+  assert.deepEqual(passed.toSorted(), expected.toSorted(), 'T046 assertion coverage is not exact');
+  if (seed) {
+    const result = /^T046-PREDECESSOR\|([a-f0-9]{64})$/.exec(completion ?? '');
+    assert.ok(result, 'T046 upgrade did not commit the predecessor snapshot');
+    return { passed: passed.length, predecessorSha256: result[1] };
+  }
+  assert.equal(completion, `T046_COMPLETE|${phase}`, 'T046 completion marker is missing or wrong');
+  return { passed: passed.length, failed: 0, skipped: 0 };
 }
 
 function readApprovedSuccessor(candidateRoot, approvalName, approvalSha256, bindingName) {

@@ -25,6 +25,9 @@ on:
       - 'infra/db/tests/feature-012-signing-schema.sql'
       - 'infra/db/tests/feature-012-prescription-lifecycle-schema.sql'
       - 'infra/db/tests/feature-012-review-schema.sql'
+      - 'supabase/migrations/*_f012_emergency.sql'
+      - 'infra/db/tests/feature-012-emergency-schema.sql'
+      - 'specs/012-prescription-safety-governed-overrides/decisions/t046-emergency-schema-admission.json'
       - 'supabase/migrations/20261112001217_f012_reviewer_authorization.sql'
       - 'supabase/migrations/*_f012_review_*.sql'
       - 'services/api/src/adapters/postgres/feature-012-review-*.ts'
@@ -152,6 +155,47 @@ jobs:
           }, null, 2));
           NODE
             test "$result" -eq 0 || exit "$result"
+          done
+      - name: Verify isolated T046 emergency schema on fresh and predecessor-seeded installations
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_emergency.sql' infra/db/tests/feature-012-emergency-schema.sql specs/012-prescription-safety-governed-overrides/decisions/t046-emergency-schema-admission.json; then
+            exit 0
+          fi
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          for phase in fresh upgrade; do
+            mode=emergency-schema
+            if [ "$phase" = upgrade ]; then mode=emergency-schema-upgrade; fi
+            # The harness gates on attributable exact bytes before Docker.
+            # Raw traces stay under ignored .tmp on this disposable runner.
+            summary=".tmp/f012-candidate-evidence/$mode-summary.json"
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$summary"
+            node --input-type=module - "$summary" "$phase" <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const phase = process.argv[3];
+          assert.equal(report.record, 'F012-T046-ISOLATED-SCHEMA-RUN/1');
+          assert.equal(report.testedHead, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request.head.sha);
+          assert.equal(report.status, 'PASS_T046_EMERGENCY_SCHEMA');
+          assert.equal(report.phase, phase);
+          assert.equal(report.resourcesPreserved, true);
+          assert.equal(report.sealedF011Migrations, 38);
+          assert.equal(report.additiveMigrations, 34);
+          assert.equal(report.fixtureEntriesVerified, 10);
+          assert.deepEqual(report.assertions, { passed: 31, failed: 0, skipped: 0 });
+          for (const key of ['migrationSha256', 'assertionsSha256', 'admissionSha256', 'manifestSha256', 'fixtureSha256', 'vectorSha256', 'privateReceiptSha256']) {
+            assert.match(report[key], /^[a-f0-9]{64}$/);
+          }
+          if (phase === 'upgrade') {
+            assert.equal(report.predecessorSeedAssertions, 3);
+            assert.equal(report.predecessorReadbackPreserved, true);
+          } else {
+            assert.equal(report.predecessorSeedAssertions, undefined);
+            assert.equal(report.predecessorReadbackPreserved, undefined);
+          }
+          NODE
           done
       - name: Prepare the pinned disposable dependency image
         run: node tools/verify.mjs prepare

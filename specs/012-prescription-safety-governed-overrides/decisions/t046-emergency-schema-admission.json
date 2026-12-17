@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "record": "F012-T046-ISOLATED-SCHEMA-ADMISSION/1",
+  "task": "T046",
+  "issue": 557,
+  "disposition": "ADMITTED_DISPOSABLE_SYNTHETIC_SCHEMA_ONLY",
+  "modes": [
+    "--emergency-schema",
+    "--emergency-schema-upgrade"
+  ],
+  "admission": {
+    "kind": "DELEGATED_TECHNICAL",
+    "actor": "SHIFAA delegated engineering root",
+    "authorityRef": "https://github.com/YousefE1bana/shifaa-project/pull/609",
+    "decisionRef": "F012-T046-2026-12-17-exact-disposable-technical-verification-only"
+  },
+  "artifacts": {
+    "supabase/migrations/20261112001236_f012_emergency.sql": "be4125da23da2b2cc7b78cfdb6018ecf6caef8e184ef03aebb24a956a88a6780",
+    "infra/db/tests/feature-012-emergency-schema.sql": "ea407a406231824e1761c077898cd2540462a41c7bc676f557f31b52d28451e9",
+    "tools/verify-feature-012-harness.mjs": "f72bbd44ce5ee1dee610c4043b01e267c0ccb2dc8ef6ca819fd20abee097fe53",
+    "tools/verify-feature-012-migration-chain.mjs": "4bbb38ae84e449c8579c56a1ed23ea8f2b2b641ed307dad1f7fef6c86946fd7f",
+    "tools/verification/sandbox.mjs": "418100dd3fe9abfb9e132acd641fb6c651714187aac2f3929c87994df83490ce",
+    ".github/workflows/f012-migration-chain-candidate.yml": "acb677bed02073b6af4bcee7217a28ac0c8e1cf5b6c7e5ab3b23861214eaecbc",
+    ".node-version": "d9f318747a126ce2247661af67852b185def7789492eabfad7bba322be087c33",
+    "specs/012-prescription-safety-governed-overrides/decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md": "bdec8d03db2b93861babc26e968ab425d9f9c820d151bb0d012fdffc562222c5",
+    "specs/012-prescription-safety-governed-overrides/evidence/implementation/t003-candidate/manifest.json": "794d2e272d6455ff048441389730a111233134301aa44583b463e135c019e13f",
+    "specs/012-prescription-safety-governed-overrides/evidence/implementation/t003-candidate/vectors.json": "9df5225f65b67747e32d86b1ab2f6df186a7c21f0d80c063ddaa08244ae6671b",
+    "specs/012-prescription-safety-governed-overrides/readiness/engineering-fixtures.candidate.json": "cff3d02db260e5b4d187ba16cf9f52af0afe60ee8d3129b09a538297032be1ae"
+  }
+}
