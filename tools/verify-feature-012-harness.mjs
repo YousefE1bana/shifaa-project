@@ -17,10 +17,13 @@ import { publicationScenario } from './feature-012-publication-scenario.mjs';
 import {
   additivePaths,
   parseT046EmergencyObservations,
+  parseT055ProjectionObservations,
   readCandidateMigration,
   readT046EmergencyAdmission,
+  readT055ProjectionAdmission,
   schemaMigrationPlan,
   t046EmergencyModes,
+  t055ProjectionModes,
 } from './verify-feature-012-migration-chain.mjs';
 import {
   dependencyInputs,
@@ -70,13 +73,19 @@ let settings;
 let networkId;
 let before;
 let t046Inputs;
-let t046PrivateReceipt;
-const emergencyPhase =
-  process.argv.length === 3
-    ? new Map(
-        t046EmergencyModes.map((mode, index) => [mode, index === 0 ? 'fresh' : 'upgrade']),
-      ).get(process.argv[2])
-    : undefined;
+let t055Inputs;
+let isolatedSchemaPrivateReceipt;
+const phaseFor = ([fresh, upgrade]) =>
+  process.argv.length !== 3
+    ? undefined
+    : process.argv[2] === fresh
+      ? 'fresh'
+      : process.argv[2] === upgrade
+        ? 'upgrade'
+        : undefined;
+const emergencyPhase = phaseFor(t046EmergencyModes);
+const projectionPhase = phaseFor(t055ProjectionModes);
+const isolatedSchemaTask = emergencyPhase ? 'T046' : projectionPhase ? 'T055' : undefined;
 let stage = 'argument and tool admission';
 
 function docker(args, { input, display = args, expected = 0, timeoutMs = 120_000 } = {}) {
@@ -6942,64 +6951,109 @@ function runPrescribingDraftCases(db, probe, result, instance, entry) {
   assert.deepEqual(result.cases, { passed: 29, failed: 0, skipped: 0 });
 }
 
-function runT046EmergencySchema(db, phase, input) {
+function runIsolatedSchemaTail(db, phase, input, { task, proof, baseline, bindings, parse }) {
   assert.equal(db.network, 'none');
   assert.match(db.system, /^\d{19}$/);
   const namespace = randomUUID();
-  const result = (receipt.emergencySchema = { phase, migrations: [], observations: {} });
-  stage = 'T046 sealed F011 baseline';
+  const result = (receipt[proof] = { phase, migrations: [], observations: {} });
+  stage = `${task} sealed F011 baseline`;
   applySealedF011(db);
   function install({ path, bytes, sha256 }) {
-    stage = `T046 installing ${path}`;
+    stage = `${task} installing ${path}`;
     assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256);
     const observed = observedSql(db, bytes);
     result.migrations.push({ path, sha256, ...observed });
-    assert.equal(observed.exit, 0, 'T046 migration failed; inspect the private receipt');
+    assert.equal(observed.exit, 0, `${task} migration failed; inspect the private receipt`);
   }
   function observe(observationPhase, predecessorSha256) {
-    stage = `T046 ${observationPhase} structural schema assertions`;
-    const { caseId, manifestSha256, fixtureSha256, virtualStartSeconds } = input.fixture;
-    const bindings = [
+    stage = `${task} ${observationPhase} structural schema assertions`;
+    const args = [
       'f_system ' + db.system,
       'f_mode ' + observationPhase,
       'f_namespace ' + namespace,
-      'f_manifest_digest ' + manifestSha256,
-      'f_case_id ' + caseId,
-      'f_fixture_digest ' + fixtureSha256,
-      'f_virtual_start ' + virtualStartSeconds,
+      ...bindings,
     ];
     if (observationPhase === 'upgrade') {
       assert.match(predecessorSha256, /^[a-f0-9]{64}$/);
-      bindings.push('f_predecessor_digest ' + predecessorSha256);
+      args.push('f_predecessor_digest ' + predecessorSha256);
     }
-    const observed = observedSql(db, Buffer.concat([psqlBindings(bindings), input.assertions]));
+    const observed = observedSql(db, Buffer.concat([psqlBindings(args), input.assertions]));
     const entry = (result.observations[observationPhase] = { ...observed });
-    assert.equal(observed.exit, 0, 'T046 schema SQL failed; inspect the private receipt');
-    entry.coverage = parseT046EmergencyObservations(observed.stdout, observationPhase);
+    assert.equal(observed.exit, 0, `${task} schema SQL failed; inspect the private receipt`);
+    entry.coverage = parse(observed.stdout, observationPhase, predecessorSha256);
     return entry.coverage;
   }
   for (const migration of input.predecessorMigrations) install(migration);
   if (phase === 'upgrade') {
-    // The seed command commits and disconnects before the additive migration.
-    // The post-upgrade session must find the same exact normal request and lane.
-    seedWriterAdmission(db);
+    baseline();
+    // Read the committed predecessor in a separate connection and use its
+    // exact digest after installing only the new tail migration.
     const seed = observe('seed-upgrade');
     install(input.migration);
     observe('upgrade', seed.predecessorSha256);
   } else {
     install(input.migration);
-    seedWriterAdmission(db);
+    baseline();
     observe('fresh');
   }
-  stage = `T046 ${phase} assertions complete`;
+  stage = `${task} ${phase} assertions complete`;
 }
 
-function t046PrivateDirectory() {
+function runT046EmergencySchema(db, phase, input) {
+  const { caseId, manifestSha256, fixtureSha256, virtualStartSeconds } = input.fixture;
+  runIsolatedSchemaTail(db, phase, input, {
+    task: 'T046',
+    proof: 'emergencySchema',
+    baseline: () => seedWriterAdmission(db),
+    bindings: [
+      'f_manifest_digest ' + manifestSha256,
+      'f_case_id ' + caseId,
+      'f_fixture_digest ' + fixtureSha256,
+      'f_virtual_start ' + virtualStartSeconds,
+    ],
+    parse: parseT046EmergencyObservations,
+  });
+}
+
+function t055FixtureDigests(input) {
+  return Object.fromEntries(
+    Object.entries(input.structuralFixtures).map(([task, { sha256 }]) => [task, sha256]),
+  );
+}
+
+function runT055ProjectionSchema(db, phase, input) {
+  const { T023, T038, T040 } = input.structuralFixtures;
+  runIsolatedSchemaTail(db, phase, input, {
+    task: 'T055',
+    proof: 'projectionSchema',
+    baseline: () => {
+      // These are the existing isolated structural fixtures. A T038 schema
+      // signature is not a T039/native signing commit or a release.
+      stage = 'T055 committed T023 structural predecessor';
+      seedWriterAdmission(db);
+      receipt.t055PrescribingBaseline = { path: T023.path };
+      runSchemaReadbackAssertions(db, 'T023', receipt.t055PrescribingBaseline, T023.bytes);
+      stage = 'T055 committed T038 signed no-release structural predecessor';
+      runSigningSchema(db, T038.bytes);
+      stage = 'T055 T040 structural lifecycle regressions';
+      runPrescriptionLifecycleSchema(db, T040.bytes);
+    },
+    bindings: [],
+    parse: parseT055ProjectionObservations,
+  });
+}
+
+function isolatedSchemaPrivatePath(task) {
   const path = resolve(root, '.tmp');
   const entry = lstatSync(path);
   assert.ok(entry.isDirectory() && !entry.isSymbolicLink(), 'Linked private receipt directory');
   assert.equal(realpathSync(path), resolve(realpathSync(root), '.tmp'));
-  return path;
+  const filename = {
+    T046: `f012-t046-emergency-schema-${run}.json`,
+    T055: `f012-t055-projections-schema-${run}.json`,
+  }[task];
+  assert.ok(filename, 'Unknown isolated schema receipt');
+  return resolve(path, filename);
 }
 
 function t046SchemaSummary(phase, privateReceiptSha256) {
@@ -7032,6 +7086,46 @@ function t046SchemaSummary(phase, privateReceiptSha256) {
   };
 }
 
+function t055SchemaSummary(phase, privateReceiptSha256) {
+  const proof = receipt.projectionSchema;
+  const coverage = proof?.observations[phase]?.coverage;
+  const seed = proof?.observations['seed-upgrade']?.coverage;
+  return {
+    record: 'F012-T055-ISOLATED-SCHEMA-RUN/1',
+    scope: 'synthetic-structural-no-native-signing',
+    run,
+    testedHead: receipt.base,
+    phase,
+    status: receipt.status,
+    stage: receipt.stage ?? stage,
+    resourcesPreserved: receipt.preservation?.matches,
+    sealedF011Migrations: receipt.predecessor?.migrations.filter(({ exit }) => exit === 0).length,
+    additiveMigrations: proof?.migrations.filter(({ exit }) => exit === 0).length,
+    migrationSha256: t055Inputs?.migration.sha256,
+    assertionsSha256: t055Inputs?.assertionsSha256,
+    admissionSha256: t055Inputs?.approvalSha256,
+    structuralFixtureHashes: t055Inputs && t055FixtureDigests(t055Inputs),
+    structuralBaselineAssertions: {
+      T023: receipt.t055PrescribingBaseline?.cases?.filter(({ result }) => result === 'pass')
+        .length,
+      T038: receipt.signingSchema?.cases.filter(({ result }) => result === 'pass').length,
+      T040: receipt.prescriptionLifecycleSchema?.cases.filter(({ result }) => result === 'pass')
+        .length,
+    },
+    ...(coverage && {
+      assertions: { passed: coverage.passed, failed: coverage.failed, skipped: coverage.skipped },
+      signedPredecessorSha256: coverage.predecessorSha256,
+    }),
+    ...(seed && {
+      predecessorSeedAssertions: seed.passed,
+      predecessorSeedSha256: seed.predecessorSha256,
+      predecessorReadbackPreserved:
+        proof.observations.upgrade?.coverage?.predecessorSha256 === seed.predecessorSha256,
+    }),
+    privateReceiptSha256,
+  };
+}
+
 async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) {
   applySealedF011(db, admittedPeers);
   const { beforeAssertions, afterAssertions } = schemaMigrationPlan(upgrade, review);
@@ -7050,29 +7144,12 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   for (const path of beforeAssertions) applyMigration(path);
   seedWriterAdmission(db);
   const path = `infra/db/tests/feature-012-${review ? 'review' : 'prescribing'}-schema.sql`;
-  const bytes = readFileSync(safeSource(root, path));
-  result.assertions = observedSql(db, bytes);
-  result.assertions.sha256 = createHash('sha256').update(bytes).digest('hex');
-  const task = review ? 'T032' : 'T023';
-  const observation = new RegExp(`^${task}[|]([a-z0-9_-]+)[|](pass|fail)\\r?$`, 'gm');
-  const cases = [...result.assertions.stdout.matchAll(observation)].map((match) => ({
-    name: match[1],
-    result: match[2],
-  }));
-  result.cases = cases;
-  assert.equal(result.assertions.exit, 0, result.assertions.stderr);
-  assert.ok(
-    result.assertions.stdout.split(/\r?\n/).includes(task + '_COMPLETE'),
-    `Incomplete ${task} transcript`,
+  runSchemaReadbackAssertions(
+    db,
+    review ? 'T032' : 'T023',
+    result,
+    readFileSync(safeSource(root, path)),
   );
-  assert.equal(cases.length, review ? 53 : 48, `Expected every contracted ${task} observation`);
-  assert.equal(
-    new Set(cases.map(({ name }) => name)).size,
-    cases.length,
-    `Duplicate ${task} observation`,
-  );
-  const failed = cases.filter(({ result }) => result === 'fail');
-  assert.deepEqual(failed, [], `${task} schema assertions failed`);
   if (review) {
     await runReviewClaimRace(db, result);
     runReviewerAuthorizationBoundary(db);
@@ -7085,9 +7162,38 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   }
 }
 
-function runSigningSchema(db) {
+function runSchemaReadbackAssertions(db, task, result, bytes) {
+  assert.ok(task === 'T023' || task === 'T032');
+  result.assertions = observedSql(db, bytes);
+  result.assertions.sha256 = createHash('sha256').update(bytes).digest('hex');
+  const observation = new RegExp(`^${task}[|]([a-z0-9_-]+)[|](pass|fail)\\r?$`, 'gm');
+  const cases = [...result.assertions.stdout.matchAll(observation)].map((match) => ({
+    name: match[1],
+    result: match[2],
+  }));
+  result.cases = cases;
+  assert.equal(result.assertions.exit, 0, result.assertions.stderr);
+  assert.ok(
+    result.assertions.stdout.split(/\r?\n/).includes(task + '_COMPLETE'),
+    `Incomplete ${task} transcript`,
+  );
+  assert.equal(
+    cases.length,
+    task === 'T032' ? 53 : 48,
+    `Expected every contracted ${task} observation`,
+  );
+  assert.equal(
+    new Set(cases.map(({ name }) => name)).size,
+    cases.length,
+    `Duplicate ${task} observation`,
+  );
+  const failed = cases.filter(({ result }) => result === 'fail');
+  assert.deepEqual(failed, [], `${task} schema assertions failed`);
+}
+
+function runSigningSchema(db, admittedBytes) {
   const path = 'infra/db/tests/feature-012-signing-schema.sql';
-  const bytes = readFileSync(safeSource(root, path));
+  const bytes = admittedBytes ?? readFileSync(safeSource(root, path));
   assert.match(db.system, /^\d+$/);
   const observed = observedSql(
     db,
@@ -7108,9 +7214,9 @@ function runSigningSchema(db) {
   assert.equal(new Set(cases.map(({ name }) => name)).size, cases.length);
 }
 
-function runPrescriptionLifecycleSchema(db) {
+function runPrescriptionLifecycleSchema(db, admittedBytes) {
   const path = 'infra/db/tests/feature-012-prescription-lifecycle-schema.sql';
-  const bytes = readFileSync(safeSource(root, path));
+  const bytes = admittedBytes ?? readFileSync(safeSource(root, path));
   const observed = observedSql(db, bytes);
   const cases = [...observed.stdout.matchAll(/^T040\|([a-z0-9_-]+)\|(pass|fail)\r?$/gm)].map(
     ([, name, result]) => ({ name, result }),
@@ -7474,7 +7580,7 @@ async function admit() {
   const sqlOnly =
     prescribingSchema ||
     reviewSchema ||
-    emergencyPhase ||
+    isolatedSchemaTask ||
     atomicity ||
     writerCatalog ||
     Boolean(predecessorSql) ||
@@ -7511,9 +7617,19 @@ async function admit() {
       assertionsSha256: t046Inputs.assertionsSha256,
       fixture: t046Inputs.fixture,
     };
-    stage = 'T046 private receipt storage admission';
+  } else if (projectionPhase) {
+    stage = 'T055 exact synthetic schema execution admission';
+    t055Inputs = readT055ProjectionAdmission(root, receipt.base);
+    receipt.t055Admission = {
+      sha256: t055Inputs.approvalSha256,
+      assertionsSha256: t055Inputs.assertionsSha256,
+      structuralFixtureHashes: t055FixtureDigests(t055Inputs),
+    };
+  }
+  if (isolatedSchemaTask) {
+    stage = `${isolatedSchemaTask} private receipt storage admission`;
     mkdirSync(resolve(root, '.tmp'), { recursive: true, mode: 0o700 });
-    t046PrivateReceipt = resolve(t046PrivateDirectory(), `f012-t046-emergency-schema-${run}.json`);
+    isolatedSchemaPrivateReceipt = isolatedSchemaPrivatePath(isolatedSchemaTask);
   }
   settings = localDocker();
   const inputs = dependencyInputs(root).hash;
@@ -7601,7 +7717,9 @@ async function admit() {
             ? 'atomicity'
             : emergencyPhase
               ? 'emergency-schema'
-              : 'source-fence',
+              : projectionPhase
+                ? 'projections-schema'
+                : 'source-fence',
         'none',
       );
       receipt.databaseSystems = atomicity
@@ -7616,6 +7734,8 @@ async function admit() {
       }
       if (emergencyPhase) {
         runT046EmergencySchema(source, emergencyPhase, t046Inputs);
+      } else if (projectionPhase) {
+        runT055ProjectionSchema(source, projectionPhase, t055Inputs);
       } else if (prescribingSchema || reviewSchema) {
         stage = `${reviewSchema ? 'T032' : 'T023'} schema and non-owner controls in the disposable PostgreSQL database`;
         await runPrescribingSchema(source, onlyArgument.endsWith('-upgrade'), reviewSchema);
@@ -7646,11 +7766,11 @@ async function admit() {
     } finally {
       teardown();
       assert.deepEqual(inventory(), before);
-      if (emergencyPhase) {
+      if (isolatedSchemaTask) {
         assert.deepEqual(
           list(['network', 'ls', '--filter', 'label=' + label + '=' + run, '-q']),
           [],
-          'T046 disposable networks remain after teardown',
+          `${isolatedSchemaTask} disposable networks remain after teardown`,
         );
       }
       receipt.preservation = {
@@ -7673,6 +7793,10 @@ async function admit() {
     }
     if (emergencyPhase) {
       receipt.status = 'PASS_T046_EMERGENCY_SCHEMA';
+      return;
+    }
+    if (projectionPhase) {
+      receipt.status = 'PASS_T055_PROJECTIONS_SCHEMA';
       return;
     }
     if (prescribingSchema) {
@@ -8069,24 +8193,24 @@ try {
   receipt.reason = error.message.split('\n')[0].slice(0, 180);
   process.exitCode = 2;
 }
-if (emergencyPhase) {
+if (isolatedSchemaTask) {
   let privateReceiptSha256;
-  if (t046PrivateReceipt) {
+  if (isolatedSchemaPrivateReceipt) {
     try {
-      assert.equal(
-        t046PrivateReceipt,
-        resolve(t046PrivateDirectory(), `f012-t046-emergency-schema-${run}.json`),
-      );
+      assert.equal(isolatedSchemaPrivateReceipt, isolatedSchemaPrivatePath(isolatedSchemaTask));
       const raw = JSON.stringify(receipt, null, 2) + '\n';
-      writeFileSync(t046PrivateReceipt, raw, { flag: 'wx', mode: 0o600 });
+      writeFileSync(isolatedSchemaPrivateReceipt, raw, { flag: 'wx', mode: 0o600 });
       privateReceiptSha256 = createHash('sha256').update(raw).digest('hex');
     } catch {
       receipt.status = 'BLOCKED';
-      receipt.stage = 'T046 private receipt retention';
+      receipt.stage = `${isolatedSchemaTask} private receipt retention`;
       process.exitCode = 2;
     }
   }
-  console.log(JSON.stringify(t046SchemaSummary(emergencyPhase, privateReceiptSha256), null, 2));
+  const summary = emergencyPhase
+    ? t046SchemaSummary(emergencyPhase, privateReceiptSha256)
+    : t055SchemaSummary(projectionPhase, privateReceiptSha256);
+  console.log(JSON.stringify(summary, null, 2));
 } else {
   console.log(JSON.stringify(receipt, null, 2));
 }

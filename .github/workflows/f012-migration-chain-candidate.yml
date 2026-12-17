@@ -28,6 +28,9 @@ on:
       - 'supabase/migrations/*_f012_emergency.sql'
       - 'infra/db/tests/feature-012-emergency-schema.sql'
       - 'specs/012-prescription-safety-governed-overrides/decisions/t046-emergency-schema-admission.json'
+      - 'supabase/migrations/*_f012_projections.sql'
+      - 'infra/db/tests/feature-012-projections-schema.sql'
+      - 'specs/012-prescription-safety-governed-overrides/decisions/t055-projections-schema-admission.json'
       - 'supabase/migrations/20261112001217_f012_reviewer_authorization.sql'
       - 'supabase/migrations/*_f012_review_*.sql'
       - 'services/api/src/adapters/postgres/feature-012-review-*.ts'
@@ -194,6 +197,54 @@ jobs:
           } else {
             assert.equal(report.predecessorSeedAssertions, undefined);
             assert.equal(report.predecessorReadbackPreserved, undefined);
+          }
+          NODE
+          done
+      - name: Verify isolated T055 projection schema on fresh and predecessor-seeded installations
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          fixture_paths=(infra/db/tests/feature-012-prescribing-schema.sql infra/db/tests/feature-012-signing-schema.sql infra/db/tests/feature-012-prescription-lifecycle-schema.sql)
+          if git diff --quiet "$BASE_SHA" HEAD -- 'supabase/migrations/*_f012_projections.sql' infra/db/tests/feature-012-projections-schema.sql specs/012-prescription-safety-governed-overrides/decisions/t055-projections-schema-admission.json "${fixture_paths[@]}"; then
+            exit 0
+          fi
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          for phase in fresh upgrade; do
+            mode=projections-schema
+            if [ "$phase" = upgrade ]; then mode=projections-schema-upgrade; fi
+            # Exact T055 admission is required before Docker. Only the
+            # allowlisted counts and hashes may leave private runner storage.
+            summary=".tmp/f012-candidate-evidence/$mode-summary.json"
+            node tools/verify-feature-012-harness.mjs "--$mode" > "$summary"
+            node --input-type=module - "$summary" "$phase" <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const phase = process.argv[3];
+          const sha256 = /^[a-f0-9]{64}$/;
+          assert.equal(report.record, 'F012-T055-ISOLATED-SCHEMA-RUN/1');
+          assert.equal(report.scope, 'synthetic-structural-no-native-signing');
+          assert.equal(report.testedHead, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request.head.sha);
+          assert.equal(report.status, 'PASS_T055_PROJECTIONS_SCHEMA');
+          assert.equal(report.phase, phase);
+          assert.equal(report.resourcesPreserved, true);
+          assert.equal(report.sealedF011Migrations, 38);
+          assert.equal(report.additiveMigrations, 35);
+          assert.deepEqual(report.structuralBaselineAssertions, { T023: 48, T038: 24, T040: 6 });
+          assert.deepEqual(Object.keys(report.structuralFixtureHashes).sort(), ['T023', 'T038', 'T040']);
+          for (const hash of Object.values(report.structuralFixtureHashes)) assert.match(hash, sha256);
+          for (const key of ['migrationSha256', 'assertionsSha256', 'admissionSha256', 'signedPredecessorSha256', 'privateReceiptSha256']) {
+            assert.match(report[key], sha256);
+          }
+          assert.deepEqual(report.assertions, { passed: phase === 'upgrade' ? 40 : 39, failed: 0, skipped: 0 });
+          if (phase === 'upgrade') {
+            assert.equal(report.predecessorSeedAssertions, 5);
+            assert.equal(report.predecessorReadbackPreserved, true);
+            assert.equal(report.predecessorSeedSha256, report.signedPredecessorSha256);
+          } else {
+            assert.equal(report.predecessorSeedAssertions, undefined);
+            assert.equal(report.predecessorReadbackPreserved, undefined);
+            assert.equal(report.predecessorSeedSha256, undefined);
           }
           NODE
           done

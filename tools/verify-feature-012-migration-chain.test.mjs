@@ -23,12 +23,18 @@ import {
   readApprovedWorkforceEligibilitySuccessor,
   readCandidateMigration,
   parseT046EmergencyObservations,
+  parseT055ProjectionObservations,
   schemaMigrationPlan,
   t046EmergencyAssertion,
   t046EmergencyMigration,
   t046EmergencyMigrationPlan,
   t046EmergencyModes,
+  t055ProjectionAssertion,
+  t055ProjectionMigration,
+  t055ProjectionMigrationPlan,
+  t055ProjectionModes,
   validateT046EmergencyAdmission,
+  validateT055ProjectionAdmission,
   verifyT046SyntheticFixture,
 } from './verify-feature-012-migration-chain.mjs';
 
@@ -390,5 +396,121 @@ test('T046 exact evidence parser rejects a skipped, renamed, duplicated, failed 
       [...seedOnly.slice(0, 3), 'T046-PREDECESSOR|0'].join('\n'),
       'seed-upgrade',
     ),
+  );
+});
+
+test('the T055 prefix includes T046 but the original T046 proof never applies T055', () => {
+  const t046 = t046EmergencyMigrationPlan();
+  const t055 = t055ProjectionMigrationPlan();
+  assert.equal(t046.migration, t046EmergencyMigration);
+  assert.equal(t055.migration, t055ProjectionMigration);
+  assert.deepEqual(t055.predecessors, [...t046.predecessors, t046.migration]);
+  assert.ok(![...t046.predecessors, t046.migration].includes(t055.migration));
+  assert.deepEqual(schemaMigrationPlan(true, false).afterAssertions.slice(-2), [
+    t046.migration,
+    t055.migration,
+  ]);
+});
+
+test('T055 admission binds exact named structural SQL and cannot borrow the original T046 approval', () => {
+  const artifacts = Object.fromEntries(
+    [
+      t055ProjectionMigration,
+      t055ProjectionAssertion,
+      'infra/db/tests/feature-012-prescribing-schema.sql',
+      'infra/db/tests/feature-012-signing-schema.sql',
+      'infra/db/tests/feature-012-prescription-lifecycle-schema.sql',
+      'tools/verify-feature-012-harness.mjs',
+      'tools/verify-feature-012-migration-chain.mjs',
+      'tools/verification/sandbox.mjs',
+      '.github/workflows/f012-migration-chain-candidate.yml',
+      '.node-version',
+    ].map((path) => [path, createHash('sha256').update(readT046File(path)).digest('hex')]),
+  );
+  const approval = {
+    schemaVersion: 1,
+    record: 'F012-T055-ISOLATED-SCHEMA-ADMISSION/1',
+    task: 'T055',
+    issue: 566,
+    disposition: 'ADMITTED_DISPOSABLE_SYNTHETIC_SCHEMA_ONLY',
+    modes: t055ProjectionModes,
+    admission: {
+      actor: 'Synthetic structural test',
+      kind: 'DELEGATED_TECHNICAL',
+      authorityRef: 'non-executable-unit-test-authority',
+      decisionRef: 'non-executable-unit-test-decision',
+    },
+    artifacts,
+  };
+  assert.doesNotThrow(() => validateT055ProjectionAdmission(approval, artifacts));
+  const actualT046 = JSON.parse(
+    readT046File(`${t046Spec}/decisions/t046-emergency-schema-admission.json`),
+  );
+  assert.throws(() => validateT055ProjectionAdmission(actualT046, artifacts));
+  assert.throws(() => validateT046EmergencyAdmission(approval, actualT046.artifacts));
+  for (const changed of [
+    { ...approval, modes: [t055ProjectionModes[0]] },
+    { ...approval, admission: { ...approval.admission, authorityRef: '' } },
+    {
+      ...approval,
+      artifacts: { ...artifacts, 'infra/db/tests/feature-012-signing-schema.sql': '0'.repeat(64) },
+    },
+    {
+      ...approval,
+      artifacts: Object.fromEntries(
+        Object.entries(artifacts).filter(([path]) => !path.endsWith('prescribing-schema.sql')),
+      ),
+    },
+  ])
+    assert.throws(() => validateT055ProjectionAdmission(changed, artifacts));
+});
+
+test('T055 requires every phase-specific marker and the same pre/post-upgrade digest', () => {
+  const source = readT046File(t055ProjectionAssertion).toString();
+  const labels = [...source.matchAll(/SELECT pg_temp\.t055_require\('([a-z0-9_-]+)'/g)].map(
+    ([, label]) => label,
+  );
+  const baseline = labels.slice(0, 4).map((label) => `T055|${label}|pass`);
+  const digest = 'b'.repeat(64);
+  const digestMarker = `T055-PREDECESSOR|${digest}`;
+  const seedLabel = 'pre-upgrade-no-projection-extension';
+  const preservationLabel = 'upgrade-signed-chain-byte-preservation';
+  const seed = [...baseline, digestMarker, `T055|${seedLabel}|pass`, 'T055_COMPLETE|seed-upgrade'];
+  const extended = labels.slice(4).filter((label) => label !== seedLabel);
+  const fresh = [
+    ...baseline,
+    digestMarker,
+    ...extended.filter((label) => label !== preservationLabel).map((label) => `T055|${label}|pass`),
+    'T055_COMPLETE|fresh',
+  ];
+  const upgrade = [
+    ...baseline,
+    digestMarker,
+    ...extended.map((label) => `T055|${label}|pass`),
+    'T055_COMPLETE|upgrade',
+  ];
+  const result = (passed) => ({ passed, failed: 0, skipped: 0, predecessorSha256: digest });
+  assert.deepEqual(parseT055ProjectionObservations(fresh.join('\r\n'), 'fresh'), result(39));
+  assert.deepEqual(parseT055ProjectionObservations(seed.join('\n'), 'seed-upgrade'), result(5));
+  assert.deepEqual(
+    parseT055ProjectionObservations(upgrade.join('\n'), 'upgrade', digest),
+    result(40),
+  );
+  for (const altered of [
+    fresh.slice(1),
+    fresh.slice(0, -1),
+    [fresh[1], ...fresh.slice(1)],
+    [fresh[0].replace(/pass$/, 'fail'), ...fresh.slice(1)],
+    [...fresh.slice(0, 4), ...fresh.slice(5)],
+    [...fresh.slice(0, 5), digestMarker, ...fresh.slice(5)],
+    [...fresh.slice(0, 4), 'T055-PREDECESSOR|invalid', ...fresh.slice(5)],
+    [...fresh.slice(0, -1), 'T055_COMPLETE|upgrade'],
+  ])
+    assert.throws(() => parseT055ProjectionObservations(altered.join('\n'), 'fresh'));
+  assert.throws(() => parseT055ProjectionObservations(fresh.join('\n'), 'fresh', digest));
+  assert.throws(() => parseT055ProjectionObservations(upgrade.join('\n'), 'upgrade'));
+  assert.throws(
+    () => parseT055ProjectionObservations(upgrade.join('\n'), 'upgrade', 'c'.repeat(64)),
+    /digest changed/,
   );
 });
