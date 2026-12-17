@@ -120,7 +120,14 @@ type RouteCounts = {
 async function runInstalledReviewerCurrentness() {
   assert.equal(required('F012_T034_INSTALLED'), '1');
   assert.equal(process.cwd(), '/tmp/f012-core-api');
-  const [system, instanceId, mechanismContext = 'N', routeFlag] = process.argv.slice(2);
+  const [system, instanceId, mechanismContext = 'N', routeFlag, siteFlag] = process.argv.slice(2);
+  const twoFacilitySigning = routeFlag === '--t037-two-facility-signing';
+  if (twoFacilitySigning) {
+    assert.equal(required('F012_T044_TWO_FACILITY'), '1');
+    assert.equal(mechanismContext, 'N');
+    assert.ok(siteFlag === 'first' || siteFlag === 'second');
+  }
+  const secondSite = twoFacilitySigning && siteFlag === 'second';
   const routeCases = routeFlag === '--review-route-cases';
   const revokedSigningReview = routeFlag === '--signing-revoked-reviewer';
   const signingCases = routeFlag === '--signing-service' || revokedSigningReview;
@@ -129,9 +136,12 @@ async function runInstalledReviewerCurrentness() {
   assert.ok(mechanismContext === 'N' || mechanismContext === 'W-M' || mechanismContext === 'W-NA');
   assert.match(system ?? '', /^\d+$/);
   assert.ok(instanceId);
-  const [prescriberAuth, reviewerAuth, foreignAuth, alternateAuth] = JSON.parse(
+  const [firstPrescriber, firstReviewer, alternatePrescriber, alternateAuth] = JSON.parse(
     readFileSync('/tmp/f012-admission-fixtures.json', 'utf8'),
   ) as Fixture[];
+  const prescriberAuth = secondSite ? alternatePrescriber : firstPrescriber;
+  const reviewerAuth = secondSite ? alternateAuth : firstReviewer;
+  const foreignAuth = secondSite ? firstPrescriber : alternatePrescriber;
   assert.ok(prescriberAuth && reviewerAuth && foreignAuth);
   const [apiPassword, ownerPassword] = ['F012_CORE_API_PASSWORD', 'F012_US1_OWNER_PASSWORD'].map(
     required,
@@ -153,13 +163,25 @@ async function runInstalledReviewerCurrentness() {
   });
   const deploymentId = required('F012_WRITER_DEPLOYMENT_ID');
   const admissionEpoch = required('F012_WRITER_ADMISSION_EPOCH');
-  const patientId = 'f0110000-0000-4000-8000-000000000001';
-  const managedPatientId = 'f0110000-0000-4000-8100-000000000001';
-  const prescriber = 'f0110000-0000-4000-8000-000000000002';
-  const reviewer = 'f0110000-0000-4000-8000-000000000003';
+  const patientId = secondSite
+    ? 'f0110000-0000-4000-8000-000000000004'
+    : 'f0110000-0000-4000-8000-000000000001';
+  const managedPatientId = secondSite
+    ? 'f0124400-0000-4000-8100-000000000002'
+    : 'f0110000-0000-4000-8100-000000000001';
+  const prescriber = secondSite
+    ? 'f0110000-0000-4000-8000-000000000005'
+    : 'f0110000-0000-4000-8000-000000000002';
+  const reviewer = secondSite
+    ? 'f0110000-0000-4000-8000-000000000006'
+    : 'f0110000-0000-4000-8000-000000000003';
   const foreign = 'f0110000-0000-4000-8000-000000000005';
-  const facilityId = 'f0110000-0000-4000-8200-000000000001';
-  const encounter = 'f0110000-0000-4000-8400-000000000001';
+  const facilityId = secondSite
+    ? 'f0124400-0000-4000-8200-000000000002'
+    : 'f0110000-0000-4000-8200-000000000001';
+  const encounter = secondSite
+    ? 'f0124400-0000-4000-8400-000000000002'
+    : 'f0110000-0000-4000-8400-000000000001';
   const subject = { deploymentId, admissionEpoch, patientId, managedPatientId };
   const sources = prescribingSources(subject);
   const allergy = sources[0]!;
@@ -222,6 +244,19 @@ async function runInstalledReviewerCurrentness() {
     };
     await fixtureWriter(async (tx) => {
       for (const source of sources) {
+        // The existing deployment-wide synthetic content head keeps its
+        // version/digest; only this fixture reader's care binding moves to B.
+        if (secondSite && source.producer === content.producer) {
+          const rebound = await tx`UPDATE f012_s4_fixture.heads
+            SET encounter = ${encounter}::uuid, prescriber = ${prescriber}::uuid
+            WHERE (deployment, epoch, producer, scope, contract) =
+              (${deploymentId}::uuid, ${admissionEpoch}::uuid, ${source.producer}, ${source.scope}, '1')
+              AND (encounter, prescriber) = ('f0110000-0000-4000-8400-000000000001'::uuid,
+                'f0110000-0000-4000-8000-000000000002'::uuid)
+            RETURNING producer`;
+          assert.equal(rebound.length, 1, 'Expected the original synthetic content head');
+          continue;
+        }
         const member = source.producer === content.producer ? randomUUID() : null;
         const saved = await tx`INSERT INTO f012_s4_fixture.heads
           (deployment, epoch, producer, scope, contract, head, eligibility, updated_at,
@@ -897,6 +932,32 @@ async function runInstalledReviewerCurrentness() {
       );
     }
 
+    // T044: the independent fixture reader, never the API role, checks the
+    // actual committed rows. A review signature must not sign a prescription.
+    async function assertUnsignedBundle(root: string, version: number, revisionId: string) {
+      const [state] = await owner<{ intact: boolean }[]>`
+        SELECT prescription.status IN ('draft', 'safety_review', 'signature_pending')
+          AND prescription.version = ${version}::integer
+          AND prescription.current_revision_id = ${revisionId}::uuid
+          AND prescription.signed_revision_id IS NULL AND prescription.supersedes_prescription_id IS NULL
+          AND NOT EXISTS (SELECT FROM clinical.f012_prescription_signatures WHERE prescription_id = prescription.id)
+          AND NOT EXISTS (SELECT FROM clinical.f012_signing_commits WHERE prescription_id = prescription.id)
+          AND NOT EXISTS (SELECT FROM clinical.medication_statements WHERE prescription_id = prescription.id)
+          AND NOT EXISTS (SELECT FROM clinical.projection_controls WHERE prescription_id = prescription.id)
+          AND NOT EXISTS (SELECT FROM audit.events WHERE resource_id = prescription.id AND action_code = 'prescription.signed')
+          AND NOT EXISTS (SELECT FROM platform.outbox_events WHERE aggregate_id = prescription.id
+            AND aggregate_version > prescription.version)
+          AND NOT EXISTS (SELECT FROM platform.idempotency_records WHERE resource_id = prescription.id
+            AND route_template = '/v1/prescriptions/{prescriptionId}/sign') AS intact
+        FROM clinical.prescriptions prescription WHERE prescription.id = ${root}::uuid
+      `;
+      assert.equal(
+        state?.intact,
+        true,
+        'Expected an unsigned prescription without signing effects',
+      );
+    }
+
     async function runT040PrescriptionLifecycleRoutes(normalRequestId: string) {
       assert.ok(app);
       const route = async (
@@ -925,6 +986,14 @@ async function runInstalledReviewerCurrentness() {
       const signKey = randomUUID();
       const originalId = prescription.prescriptionRef as string;
       await assertPrescriberSafetyAction('approval_recorded');
+      await assertUnsignedBundle(originalId, prescription.version, routeCapture.revision);
+      assert.ok(signingPredecessor);
+      const previous = signingPredecessor;
+      const [prior] = await owner<{ intact: boolean }[]>`
+        SELECT status = 'signed' AND version = 1 AND signed_revision_id = ${previous.revision}::uuid AS intact
+        FROM clinical.prescriptions WHERE id = ${previous.root}::uuid
+      `;
+      assert.equal(prior?.intact, true);
       const foreignDraft = await route(
         'GET',
         `/v1/prescriptions/${originalId}`,
@@ -945,23 +1014,78 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(signedResponse.statusCode, 200, routeFailure ?? signedResponse.body);
       const signed = signedResponse.json();
       assert.equal(signed.prescription.status, 'signed');
-      const [signHistory] = await owner<{ intact: boolean }[]>`
+      async function assertSigningHistory() {
+        const [signHistory] = await owner<{ intact: boolean; bundle: string }[]>`
         SELECT prescription.status = 'signed'
+          AND prescription.version = ${prescription.version + 1}::integer
+          AND prescription.version = committed.signed_version
           AND prescription.signed_revision_id = signature.signed_revision_id
           AND signature.prescription_id = prescription.id
           AND signature.signed_revision_id = ${signed.signedRevisionRef}::uuid
+          AND signature.signed_revision_id = ${routeCapture.revision}::uuid
+          AND signature.signer_person_id = ${prescriber}::uuid
+          AND signature.signed_at < committed.eligible_until
+          AND committed.evidence_digest = decode(${evidenceRevision}, 'hex')
+          AND held.id = ${assignment}::uuid AND held.assignee_person_id = ${reviewer}::uuid
+          AND held.assignee_person_id <> signature.signer_person_id
+          AND held.released_at IS NULL AND held.invalidated_at IS NULL
+          AND lane.request_id = ${normalRequestId}::uuid AND lane.lane = 'pharmacist'
+          AND lane.decision_state = 'approved' AND decision.decision = 'approve'
+          AND decision.actor_person_id = held.assignee_person_id
+          AND decision.evidence_digest = committed.evidence_digest
+          AND decision.created_at <= signature.signed_at
+          AND predecessor.id = ${previous.root}::uuid AND predecessor.status = 'superseded'
+          AND predecessor.version = 2 AND predecessor.signed_revision_id = ${previous.revision}::uuid
           AND (SELECT count(*) FROM clinical.f012_prescription_signatures row
             WHERE row.prescription_id = prescription.id) = 1
+          AND (SELECT count(*) FROM clinical.medication_statements statement
+            WHERE statement.prescription_id = prescription.id AND statement.patient_id = prescription.patient_id
+              AND statement.signed_revision_id = signature.signed_revision_id
+              AND statement.source_id = 'F012-sign' AND statement.medication_status = 'prescribed') = ${revision.items.length}
+          AND NOT EXISTS (SELECT FROM clinical.prescription_items item
+            WHERE item.prescription_revision_id = signature.signed_revision_id
+              AND NOT EXISTS (SELECT FROM clinical.medication_statements statement
+                WHERE statement.prescription_id = prescription.id AND statement.signed_item_id = item.item_id
+                  AND statement.signed_revision_id = item.prescription_revision_id))
           AND (SELECT count(*) FROM clinical.projection_controls control
-            WHERE control.prescription_id = prescription.id AND control.signed_revision_id = signature.signed_revision_id) = 1
+            WHERE control.prescription_id = prescription.id AND control.signed_revision_id = signature.signed_revision_id
+              AND control.version = 1 AND control.patient_id = prescription.patient_id) = 1
+          AND (SELECT count(*) FROM audit.events WHERE resource_id = prescription.id AND action_code = 'prescription.signed') = 1
+          AND (SELECT count(*) FROM platform.outbox_events
+            WHERE (id, aggregate_id, aggregate_version) IN
+              ((committed.outbox_id, prescription.id, prescription.version),
+               (committed.predecessor_outbox_id, predecessor.id, predecessor.version))
+              AND event_type = 'clinical.prescription.changed.v1' AND payload = '{}'::jsonb) = 2
+          AND EXISTS (SELECT FROM platform.idempotency_records receipt
+            WHERE receipt.id = committed.receipt_id AND receipt.resource_id = prescription.id
+              AND receipt.response_body->>'contractId' = 'F012_PAYLOAD_AES_256_GCM_V1')
           AND (SELECT count(*) FROM platform.idempotency_records receipt
             WHERE receipt.resource_id = prescription.id AND receipt.state = 'completed'
-              AND receipt.route_template = '/v1/prescriptions/{prescriptionId}/sign') >= 1 AS intact
+              AND receipt.route_template = '/v1/prescriptions/{prescriptionId}/sign') = 1 AS intact,
+          concat_ws(':', signature.id, committed.receipt_id, committed.outbox_id, committed.predecessor_outbox_id) AS bundle
         FROM clinical.prescriptions prescription
         JOIN clinical.f012_prescription_signatures signature ON signature.prescription_id = prescription.id
+        JOIN clinical.f012_signing_commits committed ON committed.signature_id = signature.id
+          AND committed.prescription_id = prescription.id
+        JOIN clinical.prescriptions predecessor ON predecessor.id = prescription.supersedes_prescription_id
+        JOIN clinical.override_review_assignments held ON held.id = committed.assignment_id
+        JOIN clinical.override_review_lanes lane ON lane.id = held.lane_id AND lane.current_assignment_id = held.id
+        JOIN clinical.override_review_decisions decision ON decision.id = lane.decision_id AND decision.assignment_id = held.id
         WHERE prescription.id = ${originalId}::uuid
       `;
-      assert.equal(signHistory?.intact, true);
+        assert.equal(signHistory?.intact, true);
+        return signHistory.bundle;
+      }
+      const signedBundle = await assertSigningHistory();
+      await assert.rejects(api`SELECT id FROM clinical.f012_prescription_signatures LIMIT 1`, {
+        code: '42501',
+      });
+      await assert.rejects(api`SELECT id FROM clinical.medication_statements LIMIT 1`, {
+        code: '42501',
+      });
+      await assert.rejects(api`SELECT id FROM clinical.projection_controls LIMIT 1`, {
+        code: '42501',
+      });
       const signReplay = await route(
         'POST',
         `/v1/prescriptions/${originalId}/sign`,
@@ -971,6 +1095,11 @@ async function runInstalledReviewerCurrentness() {
       );
       assert.equal(signReplay.statusCode, 200);
       assert.deepEqual(signReplay.json(), signed);
+      assert.equal(
+        (await assertSigningHistory()) === signedBundle,
+        true,
+        'Replay changed the signing bundle',
+      );
       const signedRead = await route(
         'GET',
         `/v1/prescriptions/${originalId}`,
@@ -980,7 +1109,6 @@ async function runInstalledReviewerCurrentness() {
       assert.equal(signedRead.json().prescriptionRef, originalId);
       assert.equal(signedRead.json().status, 'signed');
       assert.equal(Object.hasOwn(signedRead.json(), 'prescriberActions'), false);
-      assert.ok(signingPredecessor);
       const predecessorPath = `/v1/prescriptions/${signingPredecessor.root}`;
       assert.equal(signedRead.json().predecessorRef, signingPredecessor.root);
       const predecessor = await route('GET', predecessorPath, prescriberAuth!.token);
@@ -1221,6 +1349,10 @@ async function runInstalledReviewerCurrentness() {
         'prescriber-read-minimizes-recorded-approval-and-withholds-it-from-foreign-actor',
         'signed-read-omits-prescriber-safety-actions',
         'direct-sign-route-commits-and-idempotently-replays-approved-prescription',
+        'normal-approval-alone-leaves-draft-unsigned-and-predecessor-unchanged',
+        'normal-sign-binds-distinct-current-pharmacist-and-prescriber-to-the-same-evidence',
+        'normal-sign-preserves-p2-p3-control-audit-outbox-and-sealed-receipt-on-replay',
+        'api-role-cannot-directly-read-signature-statements-or-projection-controls',
         'authorized-prescription-read-and-wrong-subject-denial',
         'direct-cancel-route-preserves-immutable-audit-outbox-and-receipt-history',
         'cancel-replay-changed-body-conflict-and-stale-version-conflict',
@@ -1310,6 +1442,7 @@ async function runInstalledReviewerCurrentness() {
       let currentRequestId: string | null = null;
       let currentRequestTtlMs = 8 * 60_000;
       let currentPrescriptionId = prescription.prescriptionRef;
+      let currentPrescriptionVersion = prescription.version;
       let currentCheckId = safetyResult.checkRef;
       let currentSnapshotId = routeCapture.id;
       let currentRevisionId = routeCapture.revision;
@@ -1438,6 +1571,10 @@ async function runInstalledReviewerCurrentness() {
       async function injectAsActor(input: Record<string, unknown>) {
         const actor = String(input['actor']);
         const action = String(input['action']);
+        if (action === 'sign') {
+          assert.equal(actor, 'prescriber');
+          await ensureFreshFactor(routeActors.prescriber);
+        }
         const patch = (input['patch'] ?? {}) as Record<string, unknown>;
         const omit = Array.isArray(input['omit']) ? (input['omit'] as string[]) : [];
         const headers: Record<string, string> = {
@@ -1457,6 +1594,15 @@ async function runInstalledReviewerCurrentness() {
             structuredReason: 'synthetic reason',
             justification: 'synthetic justification',
             ...(mechanismContext === 'W-M' ? { monitoringPlan: 'synthetic monitoring' } : {}),
+          };
+        } else if (action === 'sign') {
+          url = '/v1/prescriptions/' + currentPrescriptionId + '/sign';
+          headers['idempotency-key'] = randomUUID();
+          headers['if-match'] = JSON.stringify(String(currentPrescriptionVersion));
+          body = {
+            evidenceRevision: currentEvidenceRevision,
+            signatureConfirmation: true,
+            simulationConfirmation: true,
           };
         } else if (action === 'request') {
           url = '/v1/detected-issues/' + currentIssueId + '/override-requests';
@@ -1630,6 +1776,91 @@ async function runInstalledReviewerCurrentness() {
         };
       }
 
+      if (twoFacilitySigning) {
+        async function invokeSite(
+          actor: 'prescriber' | 'reviewer',
+          action: 'request' | 'discover' | 'claim' | 'detail' | 'decide' | 'sign',
+          status = 200,
+        ) {
+          const result = await inject({ actor, action });
+          assert.equal(result.status, status, 'T044 site ' + siteFlag + ': ' + action);
+          assert.equal(result.headers['cache-control'], 'private, no-store');
+          return result.body;
+        }
+        await invokeSite('prescriber', 'request', 201);
+        assert.ok(currentRequestId);
+        const found = (await invokeSite('reviewer', 'discover')) as {
+          data: { overrideRef: string }[];
+        };
+        assert.deepEqual(
+          found.data.map(({ overrideRef }) => overrideRef),
+          [currentRequestId],
+        );
+        await invokeSite('reviewer', 'claim');
+        const held = await readBack();
+        assert.ok(held.currentAssignmentRef);
+        const detail = (await invokeSite('reviewer', 'detail')) as {
+          case: { overrideRef: string };
+        };
+        assert.equal(detail.case.overrideRef, currentRequestId);
+        await invokeSite('reviewer', 'decide');
+        const approved = await readBack();
+        assert.equal(approved.laneState, 'approved');
+        assert.equal(approved.currentAssignmentRef, held.currentAssignmentRef);
+        assert.ok(approved.decision);
+        await assertUnsignedBundle(
+          currentPrescriptionId,
+          currentPrescriptionVersion,
+          currentRevisionId,
+        );
+        const signed = (await invokeSite('prescriber', 'sign')) as {
+          prescription: { prescriptionRef: string; version: number; status: string };
+          signedRevisionRef: string;
+        };
+        assert.equal(signed.prescription.status, 'signed');
+        assert.equal(signed.prescription.prescriptionRef, currentPrescriptionId);
+        assert.equal(signed.prescription.version, currentPrescriptionVersion + 1);
+        assert.equal(signed.signedRevisionRef, currentRevisionId);
+        const url = '/v1/prescriptions/' + currentPrescriptionId;
+        const readSigned = (token: string) =>
+          app!.inject({
+            method: 'GET',
+            url,
+            headers: {
+              authorization: 'Bearer ' + token,
+              'x-purpose': 'care',
+              'accept-language': 'en-EG',
+            },
+          });
+        const own = await readSigned(prescriberAuth!.token);
+        assert.equal(own.statusCode, 200);
+        assert.equal(own.json().prescriptionRef, currentPrescriptionId);
+        assert.equal(own.json().status, 'signed');
+        const foreign = await readSigned(foreignAuth!.token);
+        assert.ok(
+          [403, 404].includes(foreign.statusCode),
+          'Foreign signed API read must be denied',
+        );
+        assert.equal(Object.hasOwn(foreign.json(), 'prescriptionRef'), false);
+        return {
+          signedFixture: {
+            site: siteFlag,
+            prescription: currentPrescriptionId as string,
+            revision: currentRevisionId,
+            request: currentRequestId,
+            assignment: held.currentAssignmentRef,
+            decision: approved.decision.ref,
+            evidenceRevision: currentEvidenceRevision,
+            facility: facilityId,
+            encounter,
+            patient: patientId,
+            signer: prescriber,
+            reviewer,
+            foreignReadStatus: foreign.statusCode,
+          },
+        };
+      }
+
       const server = createServer((socket) => {
         let input = '';
         socket.on('data', (chunk) => {
@@ -1780,10 +2011,11 @@ async function runInstalledReviewerCurrentness() {
                     'Each route case needs a fresh root capture',
                   );
                   const createdBody = created.json() as {
-                    prescription: { prescriptionRef: string };
+                    prescription: { prescriptionRef: string; version: number };
                     safetyResult: { checkRef: string };
                   };
                   currentPrescriptionId = createdBody.prescription.prescriptionRef;
+                  currentPrescriptionVersion = createdBody.prescription.version;
                   currentCheckId = createdBody.safetyResult.checkRef;
                   const [freshCapture] = await owner<
                     {
@@ -1859,6 +2091,11 @@ async function runInstalledReviewerCurrentness() {
                   value = await inject(message.payload ?? {});
                   break;
                 case 'effects': {
+                  await assertUnsignedBundle(
+                    currentPrescriptionId,
+                    currentPrescriptionVersion,
+                    currentRevisionId,
+                  );
                   const [counts] = await owner<RouteCounts[]>`
                     SELECT
                       (SELECT count(*)::int FROM clinical.override_requests WHERE issue_id = ${currentIssueId}::uuid) AS requests,
@@ -1885,7 +2122,8 @@ async function runInstalledReviewerCurrentness() {
                         JOIN platform.outbox_events event ON event.id=obligation.outbox_event_id
                         WHERE obligation.case_id IN (${currentIssueId}::uuid, ${currentRequestId ?? randomUUID()}::uuid)) AS outbox,
                       (SELECT count(*)::int FROM platform.idempotency_records
-                        WHERE route_template = ANY(${reviewRoutes}::text[])) AS receipts
+                        WHERE route_template = ANY(${reviewRoutes}::text[])
+                          OR route_template = '/v1/prescriptions/{prescriptionId}/sign') AS receipts
                   `;
                   value = counts;
                   break;
@@ -2100,7 +2338,7 @@ async function runInstalledReviewerCurrentness() {
           stdoutTail: stdout.slice(-1200),
           stderrTail: stderr.slice(-1200),
         };
-        const expected = mechanismContext === 'N' ? 20 : 3;
+        const expected = mechanismContext === 'N' ? 24 : 3;
         assert.equal(names.length, expected, 'Every admitted T036 case was collected');
         return { ...counts, routeAuthority };
       } finally {
@@ -2400,11 +2638,12 @@ async function runInstalledReviewerCurrentness() {
 
     // The fixture provisions the roster and binds the saved issue to the actual unsigned capture.
     await owner.begin(async (tx) => {
-      const generation = await rosterWriter(tx);
-      await tx`INSERT INTO clinical.f012_reviewer_roster_versions
+      if (!twoFacilitySigning) {
+        const generation = await rosterWriter(tx);
+        await tx`INSERT INTO clinical.f012_reviewer_roster_versions
         (id, deployment_id, admission_epoch, revision, manifest_digest, approved_by_ref)
         VALUES (${roster}::uuid, ${deploymentId}::uuid, ${admissionEpoch}::uuid, 2, repeat('a',64), ${prescriber}::uuid)`;
-      await tx`INSERT INTO clinical.f012_reviewer_designations
+        await tx`INSERT INTO clinical.f012_reviewer_designations
         (id, roster_version_id, person_id, user_id, facility_id, lane, designation_version, valid_from, valid_until)
         VALUES (${designation}::uuid, ${roster}::uuid, ${reviewer}::uuid, ${reviewerAuth.subject}::uuid,
           ${facilityId}::uuid, 'pharmacist', 1,
@@ -2414,7 +2653,8 @@ async function runInstalledReviewerCurrentness() {
           ${facilityId}::uuid, 'pharmacist', 1,
           date_trunc('milliseconds', statement_timestamp()) - interval '1 minute',
           date_trunc('milliseconds', statement_timestamp()) + interval '10 minutes')`;
-      await rosterWriter(tx, generation);
+        await rosterWriter(tx, generation);
+      }
       await tx`INSERT INTO clinical.detected_issues
         (id, prescription_id, prescription_revision_id, item_id, safety_check_id, category, issue_status,
          source_version, evidence_digest, mechanism_context, mechanism_approval_ref)
@@ -2425,6 +2665,7 @@ async function runInstalledReviewerCurrentness() {
     // The saved issue is fixture setup. A real application transaction owns
     // the normal request, pharmacist lane, audit, outbox and protected receipt.
     await admitCapturedFacts();
+    if (twoFacilitySigning) return await runT036RouteCases();
     if (routeCases) {
       const context = await verifyNativeAuthorityContext(
         auth,

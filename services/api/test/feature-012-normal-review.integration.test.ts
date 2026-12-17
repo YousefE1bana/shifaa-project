@@ -9,6 +9,7 @@ type ReviewAction =
   | 'claim'
   | 'release_own'
   | 'takeover'
+  | 'sign'
   | 'decide';
 type Actor = 'prescriber' | 'reviewer' | 'otherReviewer' | 'prescriberSecondAccount';
 type ScenarioInput = {
@@ -109,6 +110,18 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
     await accept({ actor: 'reviewer', action: 'claim' }, 200);
   }
 
+  async function denySign(status: 403 | 409 = 403) {
+    const before = await scenario.reviewReadback();
+    const request = await scenario.request();
+    const denied = await deny({ actor: 'prescriber', action: 'sign' }, status);
+    const problem = await denied.json();
+    expect(problem).toMatchObject({ status });
+    if (status === 403) expect(problem).toMatchObject({ code: 'forbidden' });
+    expect(problem).not.toHaveProperty('prescription');
+    expect(await scenario.reviewReadback()).toEqual(before);
+    expect(await scenario.request()).toEqual(request);
+  }
+
   async function releaseOwn() {
     const before = await scenario.reviewReadback();
     const request = await scenario.request();
@@ -127,7 +140,13 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
     expect(Date.parse(after.assignment.releasedAt ?? '')).toBeGreaterThanOrEqual(
       Date.parse(before.assignment.claimedAt),
     );
-    expect(await scenario.request()).toEqual(request);
+    // Releasing an approval invalidates reliance, not its decision history.
+    if (before.laneState === 'approved') {
+      expect(request.state).toBe('live');
+      expect(await scenario.request()).toEqual({ ...request, state: 'invalidated' });
+    } else {
+      expect(await scenario.request()).toEqual(request);
+    }
     expect(await scenario.effects()).toEqual({
       ...effects,
       audit: effects.audit + 1,
@@ -199,6 +218,7 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
       await deny({ actor: 'reviewer', action: 'detail' }, 403);
       await accept({ actor: 'reviewer', action: 'claim' }, 200);
       await accept({ actor: 'reviewer', action: 'detail' }, 200);
+      await denySign();
       const before = await scenario.effects();
       await accept({ actor: 'reviewer', action: 'decide', patch: { decision: 'approve' } }, 200);
       const after = await scenario.effects();
@@ -305,10 +325,24 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
       const after = await scenario.effects();
       expect(after.decisions).toBe(before.decisions + 1);
       expect(after.reviewSignatures).toBe(before.reviewSignatures + 1);
-      // The separate sign operation must also exercise rejection when it is installed.
       expect(after.prescriptionSignatures).toBe(before.prescriptionSignatures);
+      await denySign();
       await deny({ actor: 'reviewer', action: 'decide', patch: { decision: 'approve' } }, 409);
     });
+
+    it.each(['released', 'revoked', 'changedEvidence', 'requestExpiry'] as const)(
+      'denies separate prescriber signing without effects after approval: %s',
+      async (reason) => {
+        await claim(reason === 'requestExpiry' ? 30_000 : undefined);
+        await accept({ actor: 'reviewer', action: 'decide', patch: { decision: 'approve' } }, 200);
+        expect((await scenario.reviewReadback()).laneState).toBe('approved');
+        if (reason === 'released') await releaseOwn();
+        if (reason === 'revoked') await scenario.revokeHolder();
+        if (reason === 'changedEvidence') await scenario.invalidateEvidence();
+        if (reason === 'requestExpiry') await scenario.setActionClock('requestExpiry');
+        await denySign(reason === 'changedEvidence' ? 409 : 403);
+      },
+    );
 
     it.each(['requestExpiry', 'assignmentExpiry'] as const)(
       'denies decision when the database clock reaches %s',
@@ -322,6 +356,7 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
         expect(problem).toMatchObject({ code: 'forbidden', status: 403 });
         expect(problem).not.toHaveProperty('case');
         expect(await scenario.reviewReadback()).toEqual(before);
+        await denySign();
       },
     );
 
