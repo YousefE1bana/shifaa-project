@@ -1,0 +1,324 @@
+{
+  "schemaVersion": 1,
+  "task": "T057",
+  "issue": 568,
+  "status": "ENGINEERING_SCOPED_POST_SIGN_MUTATION_ACCEPTED",
+  "scope": "C2 / VP-2/0.2.0 post-sign projection metadata on the existing updatePrescription carrier, in separately admitted disposable synthetic engineering only. No activated stock route, subject disclosure, clinical capability or production approval.",
+  "dependsOn": ["T017", "T036", "T040", "T055", "T056"],
+  "source": {
+    "protectedPullRequest": 742,
+    "testedHead": "6e6c5aeadf795b37efb1e9fffefe908ba5bde0f2",
+    "integratedCommit": "f10f6d68216a3409cae0275f8a4d0064515dd0d6",
+    "parent": "e88430719ed09c1a46ab0d1a97dc535e503b5d3b",
+    "tree": "474a94d203fe84f65a9215ef2fb1e828c1f5b412",
+    "protectedMergedAt": "2026-12-17T15:26:24Z",
+    "exactTestedTreeAndFilesPreserved": true,
+    "files": [
+      {
+        "path": "services/api/src/adapters/postgres/feature-012-projections.ts",
+        "sha256": "bd22c8f97d48d09ae79c2da2b759d4136eff2e22eb22561a1a8b867264438c28"
+      },
+      {
+        "path": "services/api/src/modules/feature-012/prescribing-runtime.ts",
+        "sha256": "0428f1a7da606b42356044206baf62f86fc5160340bb742b64c41a416f150876"
+      },
+      {
+        "path": "services/api/src/modules/feature-012/projections.test.ts",
+        "sha256": "f385ebbd9e2cbc03bc2b400731f0cad0853f57ae812ead3eae5defa7c774393b"
+      },
+      {
+        "path": "services/api/src/modules/feature-012/projections.ts",
+        "sha256": "ebba8554c4138ee0d6670137492428e60217160502382207e8d519b234bc4458"
+      },
+      {
+        "path": "services/api/src/routes/feature-012-projections.test.ts",
+        "sha256": "db6ffce6f2150504375918e2406fc65426b5eb4a087025c3925e5e1ade9ea366"
+      },
+      {
+        "path": "services/api/src/routes/feature-012.ts",
+        "sha256": "d481b9618a00f823df4c176a04f0b73c0d60debad27d735188ef8db53287328a"
+      },
+      {
+        "path": "supabase/migrations/20261112001238_f012_post_sign_projection.sql",
+        "sha256": "8d916bc3fb04641cf0db8fc90632a2346dcc4149ff20029b7dcd9c4ecaa08dc6"
+      },
+      {
+        "path": "tools/verify-feature-012-migration-chain.mjs",
+        "sha256": "fba9a5c46aa6fb5893b4c5988b024f6569bea56a66acc3a7a64a3ec300bd3d2f"
+      },
+      {
+        "path": "tools/verify-feature-012-migration-chain.test.mjs",
+        "sha256": "a5387a12523b3e4f25eeff48f29dd1d976b7751f1cfef5e0ff8fcde0fc734704"
+      }
+    ],
+    "migration": {
+      "path": "supabase/migrations/20261112001238_f012_post_sign_projection.sql",
+      "sha256": "8d916bc3fb04641cf0db8fc90632a2346dcc4149ff20029b7dcd9c4ecaa08dc6",
+      "scalarBodySha256": "869d95a552f7cc83d7b9c47b9d8a072ac905e124a53beec9d50da95dbeb884e3",
+      "allocation": "Forward-only 01238 after accepted T055 01237. No predecessor migration was changed."
+    },
+    "activation": {
+      "stockCompositionAdmission": null,
+      "separatelyAdmittedSyntheticProbeOnly": true,
+      "productionEnabled": false
+    }
+  },
+  "verification": {
+    "isolatedNative": {
+      "result": "PASS_T057_NATIVE_CLEAN_CONTRACT_V22_ONLY",
+      "scope": "STOCK_SYNTHETIC_POST_SIGN_METADATA_CONTRACT_AND_RECOVERY_ONLY",
+      "sourceHead": "754b92e63d8535bcbece1f55adf0cce2bcce30fc",
+      "admittedHead": "928a40296448eccdbacdbb22405735ab04ecdbcd",
+      "admissionSha256": "bd0bc6ca176760af49d18252e7fdf86215c8973f6ff54a1379adf909feebc33e",
+      "scalarBodySha256": "869d95a552f7cc83d7b9c47b9d8a072ac905e124a53beec9d50da95dbeb884e3",
+      "privateAggregateReadbackSha256": "8777e025320656d2656e8171c0296096e83a640fb77657e680cd90d5da7f5232",
+      "fixedCasesPassed": 28,
+      "fixedCasesFailed": 0,
+      "fixedCasesSkipped": 0,
+      "independentSignedPredecessors": 2,
+      "atomicMetadataBundles": 2,
+      "originalKeyRecoveriesAfterFixtureWithheldCommitAcknowledgement": 2,
+      "rollbackAfterRealMetadataEffectsBeforeCommit": 1,
+      "clinicalAndPrescribedHistoryUnchanged": true,
+      "predecessorSignatureAuditEqualityChecked": true,
+      "predecessorSigningOutboxEqualityChecked": true,
+      "predecessorSigningOutboxRowsObserved": 0,
+      "currentT027Nac1WithoutProjectionGrantDenied": true,
+      "independentRetainedInventoryUnchanged": true,
+      "retainedInventoryCounts": {
+        "containers": 13,
+        "volumes": 7,
+        "networks": 6
+      },
+      "ownedLabelsAbsentAfterCleanup": true,
+      "cases": [
+        {
+          "case": "different-native-facility-denied",
+          "httpStatus": 403,
+          "newEffects": "none",
+          "proofSha256": "e771292c6ceb20615fe13256d088dea086194ca87af1514a523e575b7eb1299b"
+        },
+        {
+          "case": "own-signed-root-denied-with-current-t027-nac1-and-no-grant",
+          "httpStatus": 403,
+          "newEffects": "none",
+          "proofSha256": "17069f8f55125f1c1523fdb2971cbe9d9a5de17680e7224a70d2cbcbc7220f3d"
+        },
+        {
+          "case": "mixed-draft-release",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "859407a72e0ef7717582d7f1ab5973f4d60fae58c5b1d9e431bf358f73f7dbd7"
+        },
+        {
+          "case": "release-extra-authority-field",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "f2b1c400c464bc88f0fdbb3e85d9a9e97986f8e0e8ad60c638a3f516414b95d0"
+        },
+        {
+          "case": "release-extra-target-field",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "b92fb52ddc01a6eb9f09ae74d21500dcb9f58c65c701b142db1b358050d95cfd"
+        },
+        {
+          "case": "release-numeric-token",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "0fb85143b2c81a93fbda68fc038b7cc3f42f4f9a4bd16a29998be15f68235e38"
+        },
+        {
+          "case": "draft-ppc-token",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "dfb6143e70233a26c6e33e30a37549063b4ae321b3d71091aa04ef9cbf2b3f60"
+        },
+        {
+          "case": "weak-ppc-token",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "2d4a496674be631b90ce5cccb84bbcdb2a57324a77db5015bf73acdd07204b24"
+        },
+        {
+          "case": "multiple-ppc-token",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "6a73bd8dd02def764eed83019e904c3120be51614284335f79b5a9e97ce5a192"
+        },
+        {
+          "case": "header-body-ppc-mismatch",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "a55318d076094b960ad8b76473847982059dfa43248abfd2017b22f1f647047a"
+        },
+        {
+          "case": "foreign-mixed-selection-denied",
+          "httpStatus": 403,
+          "newEffects": "none",
+          "proofSha256": "020ad81a0f4dd430190fe880673d012bb7cff5e0bb9fa7f8a2cb0f2b312d4d5a"
+        },
+        {
+          "case": "stale-clinical-version",
+          "httpStatus": 409,
+          "newEffects": "none",
+          "proofSha256": "04d6a115f6b8e8c53d7ac1c009192c00d1888f43361b444433f6f4de467b7ffa"
+        },
+        {
+          "case": "stale-signed-revision",
+          "httpStatus": 409,
+          "newEffects": "none",
+          "proofSha256": "6309d3775f5b02942db2226fbd56093f3d90f321947236a91227be816d41e2a0"
+        },
+        {
+          "case": "known-precommit-rollback",
+          "httpStatus": 503,
+          "newEffects": "none",
+          "proofSha256": "a7f49e1b37dad2a66657f7d526db9d429ced9a8a617d526b7477d2520a579e74"
+        },
+        {
+          "case": "release-lost-ack",
+          "httpStatus": 503,
+          "newEffects": "one-complete-release",
+          "proofSha256": "ba868ffdab49b2e343ef2d703534a9a1e6c9a62848c85fcb8d45ca70462bebe1"
+        },
+        {
+          "case": "release-original-key-recovered",
+          "httpStatus": 200,
+          "newEffects": "none",
+          "proofSha256": "7c9c51f9d3beff975ceef0f4593ceb27dbddc717d823bfeb9306d0181afd71e5"
+        },
+        {
+          "case": "release-original-key-ordinary-replay",
+          "httpStatus": 200,
+          "newEffects": "none",
+          "proofSha256": "f30228cb0277efdf9caf2e32de3c297752d5421f32bf2d6b24912dbf23561858"
+        },
+        {
+          "case": "release-withdrawal-fields-mixed",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "f362439492ea72384d811f627ff20ceb3549a04dc647d301a93223c6d695add0"
+        },
+        {
+          "case": "withdrawal-release-fields-mixed",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "1a91d239686bc5419f6a5f2b82c3d3c59b1cf981e52d425d69d26a34c13e8514"
+        },
+        {
+          "case": "withdrawal-numeric-token",
+          "httpStatus": 400,
+          "newEffects": "none",
+          "proofSha256": "c4e1132702c0d68421bc97f15dce4373bcd23ec8000b9f97e567dc2659dbafcd"
+        },
+        {
+          "case": "stale-projection-control",
+          "httpStatus": 409,
+          "newEffects": "none",
+          "proofSha256": "3bc6460839aa272a0261d945e78d4afd7a90408da4506e232696dbb848549b15"
+        },
+        {
+          "case": "changed-selection-original-key",
+          "httpStatus": 409,
+          "newEffects": "none",
+          "proofSha256": "7e7e78826902c60783b7d6d8ec580eb1de4ea893135b206399401bee2ba63fd5"
+        },
+        {
+          "case": "changed-action-original-key",
+          "httpStatus": 409,
+          "newEffects": "none",
+          "proofSha256": "14eb78f2ad37cebaa825792a305c539fdb00037dd66b16444541b78cb262ea5d"
+        },
+        {
+          "case": "missing-m-withdrawal-permission-denies-entire-selection",
+          "httpStatus": 403,
+          "newEffects": "none",
+          "proofSha256": "c29c1f3a90cc136658ae4c1184ddb2c40d7408e6b8a8c4bb269531e9d530b9c0"
+        },
+        {
+          "case": "withdrawal-lost-ack",
+          "httpStatus": 503,
+          "newEffects": "one-complete-withdrawal",
+          "proofSha256": "1d69ad906f039cfb274d1ab18663aa1884539a9233dd7d1b5553fa7bc4bee5e4"
+        },
+        {
+          "case": "withdrawal-original-key-recovered",
+          "httpStatus": 200,
+          "newEffects": "none",
+          "proofSha256": "55dd37a30f676b1ebdb9f6d8a2a515f1e93c2520b485efae458574df105dff61"
+        },
+        {
+          "case": "terminal-p-withdrawal-denies-original-p-plus-m-replay",
+          "httpStatus": 403,
+          "newEffects": "none",
+          "proofSha256": "a04f4345beabf92f90939a61324119cf32f472846ee642f579c2b1c2be661796"
+        },
+        {
+          "case": "terminal-new-key-no-rerelease",
+          "httpStatus": 409,
+          "newEffects": "none",
+          "proofSha256": "b4db62bf93e05c6490c2f0664d1ee8f5632fbb39bbb2dd89ada5bd81c2860474"
+        }
+      ]
+    },
+    "exactHostedMigrationChain": {
+      "testedHead": "6e6c5aeadf795b37efb1e9fffefe908ba5bde0f2",
+      "result": "PASS",
+      "run": 50084937162,
+      "attempt": 2,
+      "job": 154416589877,
+      "artifact": 17133196063,
+      "artifactSha256": "416cb0e57b418f4ce838b17a5ea227cf323d1a2b74984f3a17c0ad905ab5ffb6",
+      "sealedMigrations": 38,
+      "totalMigrations": 74,
+      "candidateApplicationCountPerBoundRun": 1,
+      "candidateSqlExitCode": 0,
+      "resourcesPreserved": true,
+      "normalizedSourceChainSha256": "a60f2511ed34be78f32bfe39506a00eb72c284000fdd47f07519cf706405f40c",
+      "prescribingFreshSha256": "894679aa400a19b0f0f5c48670dac7a472886fa5d5e74a45db1b39ebfcc9ea29",
+      "prescribingUpgradeSha256": "7aebff4f3143dd20ed6c4adbdb28d25c69509c5e2bcc431484b1b7cae8f64907",
+      "reviewFreshSha256": "1b738eae6b4574cc7d2553d81f21f0bb1efed9367bd649b82baa3b85a348d349",
+      "reviewUpgradeSha256": "f5fb4d42e6dba57630719494839297c2c6dd80f7a38c4cf0531635b713c00592",
+      "evidenceBoundary": "Fresh and predecessor-seeded upgrade installation and regression summaries on the promoted head; not a repeat of the 28-case stock synthetic App witness."
+    },
+    "protected": {
+      "requiredContextsPassed": 6,
+      "ciRun": 50084937248,
+      "latestMetadataRun": 50085183194,
+      "metadataAndStableLabelsPassed": true,
+      "verificationSafetyRun": 50084937221,
+      "reconciliationFixturesRun": 50084937146,
+      "independentlyReviewedExactHead": true,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "e88430719ed09c1a46ab0d1a97dc535e503b5d3b",
+      "after": "f10f6d68216a3409cae0275f8a4d0064515dd0d6",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "acceptance": [
+    "Independent native original-person/facility and current authority boundaries separate the two admitted signed roots; a current no-grant signer and wrong facility are denied without metadata effects.",
+    "Mixed and extra fields, cross-branch token shapes and header/body disagreement reject. Clinical version, exact signed revision and projection-control CAS are exercised as separate stale cases.",
+    "One foreign mixed release and one mixed withdrawal missing the M permission produce no partial effect. The two authorized commits record exactly one complete P-plus-M release and one complete P withdrawal metadata bundle, with independent effect readback and unchanged clinical and immutable P3 state.",
+    "For each of two real commits, the fixture withheld the acknowledgement after commit, an independent connection confirmed the exact atomic bundle, and the original key recovered the same authorized canonical response and ETag without a second effect. One separate after-effect precommit failure rolled back completely.",
+    "A changed selection or action cannot reuse the original key. Terminal withdrawal denies the earlier sensitive release replay and a new-key rerelease."
+  ],
+  "criteria": ["AC-06", "AC-09", "AC-10", "AC-12", "AC-13"],
+  "limitations": [
+    "The V22 native witness used the separately admitted isolated synthetic composition and the exact scalar SQL body later promoted. It does not enable the stock application route or provide patient/subject or C-profile read disclosure, sign-time release, full US4 acceptance, or the broader T054 independent raw/read matrix.",
+    "Acknowledgement loss was deliberately injected by the private fixture after actual commit, not observed on a live network. Unknown outcome with no committed key and native cancellation/authority races were not exercised by this evidence.",
+    "Predecessor signing audit equality was checked. Predecessor signing outbox equality encountered zero rows, not a positive signing-outbox witness. The two observed C2 metadata effect bundles are separate.",
+    "No product/clinical deployment, live data, public/retained activation, specialist assurance or real professional authorization is conferred."
+  ],
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
