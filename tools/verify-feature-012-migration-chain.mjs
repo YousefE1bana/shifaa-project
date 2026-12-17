@@ -153,6 +153,10 @@ const additions = new Map([
   ],
   [t046EmergencyMigration, 'be4125da23da2b2cc7b78cfdb6018ecf6caef8e184ef03aebb24a956a88a6780'],
   [t055ProjectionMigration, '459bb6e5c394accb3fb2c4c8f806a9c2cf1c9be3f15b13a38ccf59ab4a5968ec'],
+  [
+    `${directory}/20261112001238_f012_post_sign_projection.sql`,
+    '8d916bc3fb04641cf0db8fc90632a2346dcc4149ff20029b7dcd9c4ecaa08dc6',
+  ],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';

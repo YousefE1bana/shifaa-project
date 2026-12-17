@@ -30,6 +30,12 @@ import type {
   PrescribingScope,
 } from '../modules/feature-012/prescriptions.js';
 import type { ServerVerifiedNativeContext } from '../modules/feature-012/native-authority.js';
+import {
+  parseProjectionBody,
+  projectionUnavailable,
+  requireProjectionCommand,
+  type PostSignProjectionMutation,
+} from '../modules/feature-012/projections.js';
 import type { createReviewService } from '../modules/feature-012/reviews.js';
 import { ApiPolicyError } from '../modules/identity-onboarding/errors.js';
 
@@ -45,6 +51,7 @@ export type Feature012PrescribingAction = (typeof registeredFeature012OperationI
 
 export interface Feature012PrescribingRoutes {
   service: ReturnType<typeof createPrescriptionService>;
+  postSignProjection?: PostSignProjectionMutation;
   resolveScope(
     token: string,
     action: Feature012PrescribingAction,
@@ -169,7 +176,7 @@ function registerProblemHandler(
 
 export async function registerFeature012PrescribingRoutes(
   app: FastifyInstance,
-  { resolveScope, service }: Feature012PrescribingRoutes,
+  { resolveScope, service, postSignProjection }: Feature012PrescribingRoutes,
 ): Promise<void> {
   await app.register(async (scope) => {
     registerProblemHandler(scope);
@@ -199,6 +206,8 @@ export async function registerFeature012PrescribingRoutes(
           const language = request.headers['accept-language'] ?? 'ar-EG';
           const suppliedRequestId = request.headers['x-request-id'];
           const ifMatch = request.headers['if-match'];
+          const metadata =
+            action === 'updatePrescription' ? parseProjectionBody(request.body) : undefined;
           if (
             !resourceId ||
             !uuid.test(resourceId) ||
@@ -211,37 +220,53 @@ export async function registerFeature012PrescribingRoutes(
             Object.keys(request.query ?? {}).length !== 0 ||
             (action === 'createPrescription'
               ? ifMatch !== undefined
-              : typeof ifMatch !== 'string' ||
-                !/^"[1-9][0-9]*"$/.test(ifMatch) ||
-                Number(ifMatch.slice(1, -1)) > 2_147_483_647)
+              : !metadata &&
+                (typeof ifMatch !== 'string' ||
+                  !/^"[1-9][0-9]*"$/.test(ifMatch) ||
+                  Number(ifMatch.slice(1, -1)) > 2_147_483_647))
           )
             throw new ApiPolicyError('validation-failed', 400, 'Invalid prescription request.');
 
-          const current = await resolveScope(token, action, resourceId);
+          // Classify the closed PATCH branch before scope resolution. Never
+          // let failed metadata validation fall through to the draft writer.
+          const target = metadata ? resourceId.toLowerCase() : resourceId;
+          const projection = metadata
+            ? requireProjectionCommand(target, metadata, ifMatch)
+            : undefined;
+          const applyProjection = projection
+            ? (postSignProjection ?? projectionUnavailable())
+            : undefined;
+          const draft =
+            action === 'updatePrescription' && !projection
+              ? requireBody(Feature012UpdatePrescriptionDraftSchema, request.body)
+              : undefined;
+          const current = await resolveScope(token, action, target);
           const input: PrescribingRequest = {
             ...current,
             key,
             language,
             requestId: request.id,
-            resourceId,
+            resourceId: target,
           };
           const receipt =
-            action === 'createPrescription'
-              ? await service.createPrescription(
-                  input,
-                  requireBody(Feature012CreatePrescriptionSchema, request.body),
-                )
-              : action === 'updatePrescription'
-                ? await service.updatePrescription(
+            applyProjection && projection
+              ? await applyProjection(input, projection)
+              : action === 'createPrescription'
+                ? await service.createPrescription(
                     input,
-                    requireBody(Feature012UpdatePrescriptionDraftSchema, request.body),
-                    ifMatch!,
+                    requireBody(Feature012CreatePrescriptionSchema, request.body),
                   )
-                : await service.runPrescriptionSafety(
-                    input,
-                    requireBody(Feature012SafetyCheckRequestSchema, request.body),
-                    ifMatch!,
-                  );
+                : action === 'updatePrescription'
+                  ? await service.updatePrescription(
+                      input,
+                      draft ?? projectionUnavailable(),
+                      ifMatch!,
+                    )
+                  : await service.runPrescriptionSafety(
+                      input,
+                      requireBody(Feature012SafetyCheckRequestSchema, request.body),
+                      ifMatch!,
+                    );
 
           return reply
             .status(receipt.status)
