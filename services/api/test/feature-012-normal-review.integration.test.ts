@@ -112,12 +112,14 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
 
   async function denySign(status: 403 | 409 = 403) {
     const before = await scenario.reviewReadback();
+    const request = await scenario.request();
     const denied = await deny({ actor: 'prescriber', action: 'sign' }, status);
     const problem = await denied.json();
     expect(problem).toMatchObject({ status });
     if (status === 403) expect(problem).toMatchObject({ code: 'forbidden' });
     expect(problem).not.toHaveProperty('prescription');
     expect(await scenario.reviewReadback()).toEqual(before);
+    expect(await scenario.request()).toEqual(request);
   }
 
   async function releaseOwn() {
@@ -138,7 +140,13 @@ routeDescribe('installed normal review routes (T036 admitted mode)', () => {
     expect(Date.parse(after.assignment.releasedAt ?? '')).toBeGreaterThanOrEqual(
       Date.parse(before.assignment.claimedAt),
     );
-    expect(await scenario.request()).toEqual(request);
+    // Releasing an approval invalidates reliance, not its decision history.
+    if (before.laneState === 'approved') {
+      expect(request.state).toBe('live');
+      expect(await scenario.request()).toEqual({ ...request, state: 'invalidated' });
+    } else {
+      expect(await scenario.request()).toEqual(request);
+    }
     expect(await scenario.effects()).toEqual({
       ...effects,
       audit: effects.audit + 1,
