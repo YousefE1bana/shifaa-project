@@ -363,7 +363,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 
 **Independent outcome:** Independent prescription/medication release at signing or afterward, audited terminal withdrawal and current authorized patient reads, with historical/source warnings. Logical authority is already integrated; actual functionality must be positively tested.
 
-- [ ] T054 [US4] [FR-SAFE-001, FR-SAFE-011, NFR-SEC-001, NFR-PRIV-001, NFR-API-002] Author C2 branch/API/raw RLS and reader/status/field/source matrix tests, including original prescriber, P-only/M-only/neither, post-sign release, terminal withdrawal, current subject and denied guardian/delegate/reviewer — `services/api/test/feature-012-projections.integration.test.ts`, `infra/db/tests/feature-012-projections-rls.sql`
+- [x] T054 [US4] [FR-SAFE-001, FR-SAFE-011, NFR-SEC-001, NFR-PRIV-001, NFR-API-002] Author C2 branch/API/raw RLS and reader/status/field/source matrix tests, including original prescriber, P-only/M-only/neither, post-sign release, terminal withdrawal, current subject and denied guardian/delegate/reviewer — `services/api/test/feature-012-projections.integration.test.ts`, `infra/db/tests/feature-012-projections-rls.sql`
   - Depends on: `T005, T021, T044`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t054.json` — Require positive P and M reads after distinct releases, deny signed-but-unreleased and withdrawn/current-invalid targets, reject mixed branches/foreign IDs/stale control, hide private nested/lineage/source fields and never call denial-only a positive AC-13 PASS; AC-06, AC-09, AC-10, AC-12, AC-13, AC-14.
 
