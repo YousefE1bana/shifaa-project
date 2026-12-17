@@ -339,7 +339,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Depends on: `T035, T039, T040, T046, T047`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t048.json` — One atomic first-start decision binds obligation, pharmacist rejection blocks authorization, early pharmacist approval never replaces physician; expired/revoked/terminal state prevents new reliance; no public clock/extra operation; AC-07, AC-08, AC-10, AC-11, AC-12.
 
-- [ ] T049 [P] [US3] [FR-SAFE-007, NFR-AVAIL-002, NFR-OBS-001, NFR-SEC-006] Author delivery duplicate/reorder/crash/retry/DLQ and obligation-recovery tests before worker wiring — `services/worker/src/feature-012.test.ts`
+- [X] T049 [P] [US3] [FR-SAFE-007, NFR-AVAIL-002, NFR-OBS-001, NFR-SEC-006] Author delivery duplicate/reorder/crash/retry/DLQ and obligation-recovery tests before worker wiring — `services/worker/src/feature-012.test.ts`
   - Depends on: `T002, T046`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t049.json` — Verify accepted retry 1m/5m/30m/2h/12h ±10%, 30s lease, immediate permanent/schema/auth DLQ and exhausted retries; notification failure never drops obligation or approves case; metadata-only aging observation at 5m/request expiry; AC-07, AC-11, AC-12.
 

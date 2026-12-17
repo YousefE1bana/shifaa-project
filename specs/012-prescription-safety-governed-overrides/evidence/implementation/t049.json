@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "task": "T049",
+  "issue": 560,
+  "status": "TEST_AUTHORING_ACCEPTED",
+  "scope": "Author synthetic duplicate/reorder/crash/retry/dead-letter and obligation recovery tests. No installed F012 worker or external delivery is enabled.",
+  "dependsOn": [
+    "T002",
+    "T046"
+  ],
+  "source": {
+    "protectedPullRequest": 738,
+    "testedHead": "93274575de29c0b488c8e56a1b09865bd2d21d3b",
+    "integratedCommit": "0f4475776d5dada93ba69255a2dbc1e7a78bd85c",
+    "parent": "dc8afd38905285e3b3a90e793b4c608e744c8f2a",
+    "tree": "4c267a0a8980011505edb011e36d9e2c8cbbff1c",
+    "files": [
+      {
+        "path": "services/worker/src/feature-012.test.ts",
+        "sha256": "88928967bcf4661b53de252b2733a41602abeb228415184c4698cf2ab4f1ccd5"
+      }
+    ]
+  },
+  "verification": {
+    "ordinaryOffline": {
+      "result": "PASS",
+      "categoriesPassed": 9,
+      "node": "24.22.1",
+      "pnpm": "11.13.1",
+      "existingTransportPrecedentCasesPassed": 10,
+      "newSkippedCases": 0,
+      "sourcePreserved": true
+    },
+    "protected": {
+      "requiredContextsPassed": 6,
+      "ciRun": 49979850486,
+      "metadataRun": 49979850473,
+      "verificationSafetyRun": 49979850553,
+      "reconciliationFixturesRun": 49979850579,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "dc8afd38905285e3b3a90e793b4c608e744c8f2a",
+      "after": "0f4475776d5dada93ba69255a2dbc1e7a78bd85c",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "acceptance": [
+    "Existing policy verifies five retry delays (1m, 5m, 30m, 2h, 12h), jitter bound, exhaustion, three immediate terminal classes, and 30-second lease precedent.",
+    "Authored installed checks require independent committed domain/transport evidence, crash and duplicate recovery, ordering, current R1, and metadata-only aging and failure observations."
+  ],
+  "downstreamExecution": [
+    {
+      "owners": [
+        "T050"
+      ],
+      "binding": "registerFeature012WorkerDeliveryCases(prepare)",
+      "cases": 12,
+      "status": "AUTHORED_UNBOUND_NOT_EXECUTED"
+    }
+  ],
+  "criteria": [
+    "AC-07",
+    "AC-11",
+    "AC-12"
+  ],
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
