@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "task": "T046",
+  "issue": 557,
+  "status": "ENGINEERING_SCHEMA_ACCEPTED",
+  "scope": "Synthetic structural emergency obligation and immutable first virtual window, no live behavior or product authority.",
+  "dependsOn": [
+    "T032",
+    "T045"
+  ],
+  "source": {
+    "protectedPullRequest": 732,
+    "testedHead": "382d70c70383744471ff91fdd58b59f771403058",
+    "integratedCommit": "6974ce48079a585f0afd803fb5b8bcf8fe4d2606",
+    "parent": "66d6dd2078fc42bd54bb9673efaa0b6404deb30e",
+    "tree": "52adec1e9608e3ff0cacd8c10e2dddee91aa4f71",
+    "migration": {
+      "path": "supabase/migrations/20261112001236_f012_emergency.sql",
+      "sha256": "be4125da23da2b2cc7b78cfdb6018ecf6caef8e184ef03aebb24a956a88a6780",
+      "allocation": "Forward-only slot after the existing sealed candidate inventory; original plan path remains historical."
+    },
+    "assertions": {
+      "path": "infra/db/tests/feature-012-emergency-schema.sql",
+      "sha256": "ea407a406231824e1761c077898cd2540462a41c7bc676f557f31b52d28451e9"
+    },
+    "technicalAdmission": {
+      "path": "../../decisions/t046-emergency-schema-admission.json",
+      "sha256": "8532b5067f61dd6c958ee95596a0b8b9bee34c1209a54e042238b821b81308fc",
+      "authorization": "DELEGATED_TECHNICAL; exact disposable verification only. No claim of exact Product Owner, clinical, or production assent."
+    }
+  },
+  "verification": {
+    "fixtureManifestSha256": "794d2e272d6455ff048441389730a111233134301aa44583b463e135c019e13f",
+    "fixtureEntriesVerified": 10,
+    "sealedMigrations": 38,
+    "additiveMigrations": 34,
+    "toolingTestsPassed": 15,
+    "exactLocalFresh": {
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0,
+      "resourcesPreserved": true,
+      "receiptSha256": "e6b2df888e6997c76d237ad18fd6e60ff7110ab9f1f852ce85cf28336c2e3337"
+    },
+    "exactLocalUpgrade": {
+      "seedAssertions": 3,
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0,
+      "predecessorReadbackPreserved": true,
+      "resourcesPreserved": true,
+      "receiptSha256": "2c4f3ac598fbde62be0388b0367bcdbef9fd88391bcfb1f92f7fd5cc2e8f1b2f"
+    },
+    "exactHosted": {
+      "run": 49969651897,
+      "artifact": 17077123620,
+      "artifactSha256": "3e3554fa3ad2c69e3819f55b573b88feb71ac517e1016835db40c26a95aa43fd",
+      "fresh": {
+        "passed": 31,
+        "failed": 0,
+        "skipped": 0,
+        "resourcesPreserved": true,
+        "summarySha256": "4e8f665bc3aea122cfdbdf9a3e4dc1c12e2806d73196377ef0af014f5c64e7d2"
+      },
+      "upgrade": {
+        "seedAssertions": 3,
+        "passed": 31,
+        "failed": 0,
+        "skipped": 0,
+        "predecessorReadbackPreserved": true,
+        "resourcesPreserved": true,
+        "summarySha256": "8b79f54f0e14880bc3b2867b57060887b001329b6c5351d63db17e088d8e3f7b"
+      }
+    },
+    "protected": {
+      "requiredContextsPassed": 6,
+      "ciRun": 49969651877,
+      "metadataRuns": [
+        49969654377,
+        49969653715,
+        49969652099,
+        49969654050
+      ],
+      "verificationSafetyRun": 49969651922,
+      "reconciliationFixturesRun": 49969651861,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "66d6dd2078fc42bd54bb9673efaa0b6404deb30e",
+      "after": "6974ce48079a585f0afd803fb5b8bcf8fe4d2606",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "acceptance": [
+    "Exact two lanes and durable obligation completeness at commit. One immutable first independent physician-approved virtual clock, with equality expired.",
+    "Delivery does not confer review, and terminal unreviewed state preserves immutable blocked history.",
+    "Forced RLS/default deny without online grants for the new relation; existing normal predecessor unchanged."
+  ],
+  "criteria": [
+    "AC-07",
+    "AC-11",
+    "AC-12"
+  ],
+  "limitations": [
+    "T047 owns the policy executable behavior; T048 and later own authenticated native application effects, trusted clock integration, replay and emergency sign/delivery.",
+    "Not an independent clinical or specialist decision; no live production path is enabled."
+  ],
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
