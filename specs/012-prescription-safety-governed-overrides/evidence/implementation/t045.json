@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "task": "T045",
+  "issue": 556,
+  "scope": "Test authoring only for synthetic US3 emergency context/timing, current authority and installed routes; no change to product behavior.",
+  "status": "TEST_AUTHORING_ACCEPTED",
+  "dependencies": [
+    "T003",
+    "T037",
+    "T044"
+  ],
+  "source": {
+    "reviewedHead": "485ac8946b84963e64b938bfc349901c5832fad7",
+    "mergedPullRequest": 728,
+    "squash": "02564c310f19e09d4066e6d62389bee48243a854",
+    "parent": "0579fbeba63498802d26eec32c329bdab43d7821",
+    "tree": "b10231573dec008ab81e842dd265dbd714414bae",
+    "files": [
+      {
+        "path": "packages/core/src/feature-012/emergency-policy.test.ts",
+        "sha256": "9beab13bf5acfcfc97cd840034346621661331a67f784bf45a69cb37a67adfcf"
+      },
+      {
+        "path": "services/api/test/feature-012-emergency.integration.test.ts",
+        "sha256": "12fbc0c6a1f7d4123d8e9b77e68592d4159270f158017d555783772d2be6c8cb"
+      }
+    ]
+  },
+  "verification": {
+    "oracleRowsCrossChecked": 72,
+    "livePendingOrRejectedAssertedWindowsClassifiedInvalid": 24,
+    "ordinaryOffline": {
+      "result": "PASS",
+      "categoriesPassed": 9,
+      "sourcePreserved": true,
+      "vitest": "4.1.12",
+      "activeCoreCasesPassed": 11,
+      "activeWireCasesPassed": 11,
+      "newSkippedCases": 0,
+      "unstartedApprovalGuardNegativesAuthored": 9
+    },
+    "protectedReadback": {
+      "requiredContextsPassed": 6,
+      "ciRun": 49964523760,
+      "freshMetadataRuns": [
+        49964523754,
+        49964525226
+      ],
+      "verificationSafetyRun": 49964523763,
+      "reconciliationFixturesRun": 49964523765,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "0579fbeba63498802d26eec32c329bdab43d7821",
+      "after": "02564c310f19e09d4066e6d62389bee48243a854",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "reviewCorrections": [
+    "Independent request, assignment-lease and virtual-window equality assertions.",
+    "Invalid asserted clock recognition is independent of Q2 first-match action precedence.",
+    "Nine first-activation negatives each change one condition of an eligible unstarted case."
+  ],
+  "downstreamExecution": [
+    {
+      "owners": [
+        "T047"
+      ],
+      "binding": "registerEmergencyPolicyCases(evaluate)",
+      "cases": 108,
+      "status": "AUTHORED_UNBOUND_NOT_EXECUTED"
+    },
+    {
+      "owners": [
+        "T048",
+        "T053"
+      ],
+      "binding": "registerInstalledEmergencyCases(prepare)",
+      "cases": 35,
+      "status": "AUTHORED_UNBOUND_NOT_EXECUTED"
+    }
+  ],
+  "criteria": [
+    "AC-07",
+    "AC-08",
+    "AC-10",
+    "AC-11",
+    "AC-12"
+  ],
+  "clinicalAssessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
