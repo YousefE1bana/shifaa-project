@@ -323,7 +323,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
   - Depends on: `T003, T037, T044`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t045.json` — Reject inconsistent combinations, late terminal review, reset/extension, implicit sign, delivery-as-review and pharmacist-substitutes-for-physician. Still-live current pharmacist review may complete after window expiry without restoring sign; immutable past sign never repeats; AC-07, AC-08, AC-10, AC-11, AC-12.
 
-- [ ] T046 [US3] [FR-SAFE-007, NFR-DATA-001, NFR-DATA-002] Add exact-two emergency lane completeness, durable immediate pharmacist obligation and immutable first virtual-window start constraints/functions — `supabase/migrations/20261112001207_f012_emergency.sql`, `infra/db/tests/feature-012-emergency-schema.sql`
+- [x] T046 [US3] [FR-SAFE-007, NFR-DATA-001, NFR-DATA-002] Add exact-two emergency lane completeness, durable immediate pharmacist obligation and immutable first virtual-window start constraints/functions — `supabase/migrations/20261112001207_f012_emergency.sql`, `infra/db/tests/feature-012-emergency-schema.sql`
   - Depends on: `T032, T045`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t046.json` — Request+both lanes+obligation commit together; first independent second-physician approval starts end=start+60 virtual seconds exactly once, equality expired; terminal unreviewed obligation remains blocked history, never deleted; AC-07, AC-11, AC-12.
 
