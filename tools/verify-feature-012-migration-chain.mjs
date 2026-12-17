@@ -17,6 +17,7 @@ const governanceInputs = new Set([
 ]);
 const directory = 'supabase/migrations';
 export const t046EmergencyMigration = `${directory}/20261112001236_f012_emergency.sql`;
+export const t055ProjectionMigration = `${directory}/20261112001237_f012_projections.sql`;
 const additions = new Map([
   [
     `${directory}/20261112001200_f012_source_admission.sql`,
@@ -151,6 +152,7 @@ const additions = new Map([
     'ddb7f534b3a602495e9af7819b4bf4d7d8dfdd0c12425a482a1a0c3ba1163446',
   ],
   [t046EmergencyMigration, 'be4125da23da2b2cc7b78cfdb6018ecf6caef8e184ef03aebb24a956a88a6780'],
+  [t055ProjectionMigration, '459bb6e5c394accb3fb2c4c8f806a9c2cf1c9be3f15b13a38ccf59ab4a5968ec'],
 ]);
 export const additivePaths = Object.freeze([...additions.keys()]);
 const ciWorkflow = '.github/workflows/ci.yml';
@@ -379,7 +381,19 @@ export function verifyT046SyntheticFixture(candidateRoot) {
   };
 }
 
+const t046SchemaAdmission = {
+  task: 'T046',
+  issue: 557,
+  modes: t046EmergencyModes,
+  path: t046AdmissionPath,
+  artifacts: t046AdmissionArtifacts,
+};
+
 export function validateT046EmergencyAdmission(approval, artifacts) {
+  validateSchemaAdmission(approval, artifacts, t046SchemaAdmission);
+}
+
+function validateSchemaAdmission(approval, artifacts, schema) {
   assert.deepEqual(Object.keys(approval).sort(), [
     'admission',
     'artifacts',
@@ -391,11 +405,11 @@ export function validateT046EmergencyAdmission(approval, artifacts) {
     'task',
   ]);
   assert.equal(approval.schemaVersion, 1);
-  assert.equal(approval.record, 'F012-T046-ISOLATED-SCHEMA-ADMISSION/1');
-  assert.equal(approval.task, 'T046');
-  assert.equal(approval.issue, 557);
+  assert.equal(approval.record, `F012-${schema.task}-ISOLATED-SCHEMA-ADMISSION/1`);
+  assert.equal(approval.task, schema.task);
+  assert.equal(approval.issue, schema.issue);
   assert.equal(approval.disposition, 'ADMITTED_DISPOSABLE_SYNTHETIC_SCHEMA_ONLY');
-  assert.deepEqual(approval.modes, t046EmergencyModes);
+  assert.deepEqual(approval.modes, schema.modes);
   assert.deepEqual(Object.keys(approval.admission).sort(), [
     'actor',
     'authorityRef',
@@ -407,12 +421,16 @@ export function validateT046EmergencyAdmission(approval, artifacts) {
   for (const ref of [approval.admission.authorityRef, approval.admission.decisionRef]) {
     assert.match(ref, /^\S{1,220}$/);
   }
-  assert.deepEqual(Object.keys(artifacts).sort(), [...t046AdmissionArtifacts].sort());
+  assert.deepEqual(Object.keys(artifacts).sort(), [...schema.artifacts].sort());
   assert.ok(Object.values(artifacts).every((digest) => digestPattern.test(digest)));
-  assert.deepEqual(approval.artifacts, artifacts, 'T046 admission must bind all exact inputs');
+  assert.deepEqual(
+    approval.artifacts,
+    artifacts,
+    `${schema.task} admission must bind all exact inputs`,
+  );
 }
 
-export function readT046EmergencyAdmission(candidateRoot, head) {
+function readSchemaAdmissionSources(candidateRoot, head, schema) {
   // The root verifies authority before committing the approval. The tool
   // checks that approval and every named byte are actually in the tested head.
   assert.match(head, /^[a-f0-9]{40}$/);
@@ -420,7 +438,7 @@ export function readT046EmergencyAdmission(candidateRoot, head) {
   assert.equal(
     sandboxGit(candidateRoot, ['status', '--porcelain=v1']).toString(),
     '',
-    'Clean committed T046 candidate required',
+    `Clean committed ${schema.task} candidate required`,
   );
   const committedBytes = (path) => {
     const current = bytes(candidateRoot, path);
@@ -432,33 +450,41 @@ export function readT046EmergencyAdmission(candidateRoot, head) {
     return current;
   };
   assert.ok(
-    existsSync(resolve(candidateRoot, t046AdmissionPath)),
-    'Attributable T046 schema execution admission is missing',
+    existsSync(resolve(candidateRoot, schema.path)),
+    `Attributable ${schema.task} schema execution admission is missing`,
   );
-  const approvalBytes = committedBytes(t046AdmissionPath);
-  const contents = new Map(t046AdmissionArtifacts.map((path) => [path, committedBytes(path)]));
+  const approvalBytes = committedBytes(schema.path);
+  const contents = new Map(schema.artifacts.map((path) => [path, committedBytes(path)]));
   const artifacts = Object.fromEntries([...contents].map(([path, value]) => [path, sha256(value)]));
-  validateT046EmergencyAdmission(JSON.parse(approvalBytes), artifacts);
-  const assertions = contents.get(t046EmergencyAssertion);
-  assert.equal(
-    sha256(assertions),
-    t046AssertionSha256,
-    'T046 emergency SQL assertion bytes changed',
-  );
-  const plan = t046EmergencyMigrationPlan();
+  validateSchemaAdmission(JSON.parse(approvalBytes), artifacts, schema);
+  return { approvalSha256: sha256(approvalBytes), contents };
+}
+
+function readBoundSchemaMigrations(candidateRoot, plan, sources) {
   const migrations = [...plan.predecessors, plan.migration].map((path) => ({
     path,
     bytes: readCandidateMigration(candidateRoot, path),
     sha256: additions.get(path),
   }));
-  assert.deepEqual(migrations.at(-1).bytes, contents.get(t046EmergencyMigration));
+  const migration = migrations.at(-1);
+  assert.deepEqual(migration.bytes, sources.contents.get(plan.migration));
+  return { predecessorMigrations: migrations.slice(0, -1), migration };
+}
+
+export function readT046EmergencyAdmission(candidateRoot, head) {
+  const sources = readSchemaAdmissionSources(candidateRoot, head, t046SchemaAdmission);
+  const assertions = sources.contents.get(t046EmergencyAssertion);
+  assert.equal(
+    sha256(assertions),
+    t046AssertionSha256,
+    'T046 emergency SQL assertion bytes changed',
+  );
   return {
-    approvalSha256: sha256(approvalBytes),
+    approvalSha256: sources.approvalSha256,
     fixture: verifyT046SyntheticFixture(candidateRoot),
     assertions,
     assertionsSha256: t046AssertionSha256,
-    predecessorMigrations: migrations.slice(0, -1),
-    migration: migrations.at(-1),
+    ...readBoundSchemaMigrations(candidateRoot, t046EmergencyMigrationPlan(), sources),
   };
 }
 
@@ -517,6 +543,152 @@ export function parseT046EmergencyObservations(stdout, phase) {
   }
   assert.equal(completion, `T046_COMPLETE|${phase}`, 'T046 completion marker is missing or wrong');
   return { passed: passed.length, failed: 0, skipped: 0 };
+}
+
+export const t055ProjectionModes = Object.freeze([
+  '--projections-schema',
+  '--projections-schema-upgrade',
+]);
+export const t055ProjectionAssertion = 'infra/db/tests/feature-012-projections-schema.sql';
+export const t055AdmissionPath = `${decisionDirectory}/t055-projections-schema-admission.json`;
+
+const t055AssertionsSha256 = 'cb47367a79a6d3706275154047110a348e84218c702e6bc7276c766dfd684b2a';
+const t055StructuralSources = Object.freeze({
+  T023: {
+    path: 'infra/db/tests/feature-012-prescribing-schema.sql',
+    sha256: 'b8785c0cb8348b3834887b68e69d464ab72f18134e7355cbade8bbcd640979a5',
+  },
+  T038: {
+    path: 'infra/db/tests/feature-012-signing-schema.sql',
+    sha256: '69e05593955d4128ecda15a17bcea5ceba4b34545b3791be3aba9c75d8c961c6',
+  },
+  T040: {
+    path: 'infra/db/tests/feature-012-prescription-lifecycle-schema.sql',
+    sha256: '0bca301f584e38a95d8ff03533b5ec6a318f3d84387fe036403cb6dd5957e4ef',
+  },
+});
+const t055SchemaAdmission = {
+  task: 'T055',
+  issue: 566,
+  modes: t055ProjectionModes,
+  path: t055AdmissionPath,
+  artifacts: [
+    t055ProjectionMigration,
+    t055ProjectionAssertion,
+    ...Object.values(t055StructuralSources).map(({ path }) => path),
+    'tools/verify-feature-012-harness.mjs',
+    'tools/verify-feature-012-migration-chain.mjs',
+    'tools/verification/sandbox.mjs',
+    '.github/workflows/f012-migration-chain-candidate.yml',
+    '.node-version',
+  ],
+};
+
+export function t055ProjectionMigrationPlan() {
+  const index = additivePaths.indexOf(t055ProjectionMigration);
+  assert.equal(additivePaths[index - 1], t046EmergencyMigration, 'T055 must follow T046');
+  return { predecessors: additivePaths.slice(0, index), migration: t055ProjectionMigration };
+}
+
+export function validateT055ProjectionAdmission(approval, artifacts) {
+  validateSchemaAdmission(approval, artifacts, t055SchemaAdmission);
+}
+
+export function readT055ProjectionAdmission(candidateRoot, head) {
+  const sources = readSchemaAdmissionSources(candidateRoot, head, t055SchemaAdmission);
+  const assertions = sources.contents.get(t055ProjectionAssertion);
+  assert.equal(sha256(assertions), t055AssertionsSha256, 'T055 schema assertion bytes changed');
+  const structuralFixtures = Object.fromEntries(
+    Object.entries(t055StructuralSources).map(([task, binding]) => {
+      const source = sources.contents.get(binding.path);
+      assert.equal(sha256(source), binding.sha256, `T055 predecessor ${task} SQL changed`);
+      return [task, { ...binding, bytes: source }];
+    }),
+  );
+  return {
+    approvalSha256: sources.approvalSha256,
+    structuralFixtures,
+    assertions,
+    assertionsSha256: t055AssertionsSha256,
+    ...readBoundSchemaMigrations(candidateRoot, t055ProjectionMigrationPlan(), sources),
+  };
+}
+
+const t055BaseChecks = [
+  'disposable-system-and-mode',
+  't038-synthetic-origin-and-signed-replacement',
+  'p3-exact-two-items-unreleased',
+  'signed-chain-digest-bound',
+];
+const t055ProjectionChecks = [
+  'no-implicit-authority-or-release',
+  'five-forced-deny-by-default',
+  'independent-restrictive-writer-policies',
+  'no-raw-application-or-service-access',
+  'invoker-only-no-executable-public-door',
+  'immutable-three-histories',
+  'offline-authority-guarded',
+  'signed-and-p3-guards-retained',
+  'deferred-reciprocal-outbox-and-commit-guards',
+  'unique-resource-revision-audience-not-key',
+  'one-terminal-withdrawal-per-release',
+  'one-cas-and-atomic-receipt-per-selection',
+  'all-target-source-grant-and-receipt-fks',
+  'no-general-audience',
+  'no-unknown-target-kind',
+  'p-is-exact-prescription',
+  'empty-release-rejected',
+  'mixed-release-withdrawal-rejected',
+  'no-null-or-oversized-m-targets',
+  'no-absent-or-unknown-withdrawal-reason',
+  'no-empty-or-oversized-withdrawal-list',
+  'sign-cannot-withdraw',
+  'version-must-advance-exactly-one',
+  'no-unguarded-control-advance',
+  'no-root-identity-change',
+  'offline-policy-requires-exclusive-admission',
+  'predecessor-outbox-types-still-allowed',
+  'metadata-outbox-cannot-alias-clinical',
+  'metadata-outbox-closed-payload-and-version',
+  'metadata-outbox-requires-its-atomic-event',
+  'api-non-owner-forced-rls',
+  'api-raw-projection-and-grant-denied',
+  'authenticated-non-owner-forced-rls',
+  'authenticated-raw-projection-and-grant-denied',
+  'probes-preserve-entire-signed-chain-and-version-one',
+];
+
+export function parseT055ProjectionObservations(stdout, phase, seededDigest) {
+  assert.ok(['fresh', 'seed-upgrade', 'upgrade'].includes(phase), 'Invalid T055 phase');
+  const markers = stdout.split(/\r?\n/).filter((line) => /^T055[|_-]/.test(line));
+  assert.equal(
+    markers.pop(),
+    `T055_COMPLETE|${phase}`,
+    'T055 completion marker is missing or wrong',
+  );
+  const digestMarker = markers.splice(t055BaseChecks.length, 1)[0];
+  const digest = /^T055-PREDECESSOR\|([a-f0-9]{64})$/.exec(digestMarker ?? '')?.[1];
+  assert.ok(digest, 'T055 signed predecessor digest is missing or wrong');
+  if (phase === 'upgrade') {
+    assert.match(seededDigest, digestPattern);
+    assert.equal(digest, seededDigest, 'T055 signed predecessor digest changed on upgrade');
+  } else {
+    assert.equal(seededDigest, undefined, 'Unexpected T055 predecessor digest input');
+  }
+  const expected = [...t055BaseChecks];
+  if (phase === 'seed-upgrade') {
+    expected.push('pre-upgrade-no-projection-extension');
+  } else {
+    if (phase === 'upgrade') expected.push('upgrade-signed-chain-byte-preservation');
+    expected.push(...t055ProjectionChecks);
+  }
+  const passed = markers.map((marker) => {
+    const match = /^T055\|([a-z0-9_-]+)\|pass$/.exec(marker);
+    assert.ok(match, 'T055 emitted a malformed or failing assertion');
+    return match[1];
+  });
+  assert.deepEqual(passed, expected, 'T055 assertion coverage or order is not exact');
+  return { passed: passed.length, failed: 0, skipped: 0, predecessorSha256: digest };
 }
 
 function readApprovedSuccessor(candidateRoot, approvalName, approvalSha256, bindingName) {
