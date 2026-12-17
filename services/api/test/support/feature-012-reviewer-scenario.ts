@@ -2659,7 +2659,7 @@ async function runInstalledReviewerCurrentness() {
     // The saved issue is fixture setup. A real application transaction owns
     // the normal request, pharmacist lane, audit, outbox and protected receipt.
     await admitCapturedFacts();
-    if (twoFacilitySigning) return runT036RouteCases();
+    if (twoFacilitySigning) return await runT036RouteCases();
     if (routeCases) {
       const context = await verifyNativeAuthorityContext(
         auth,
