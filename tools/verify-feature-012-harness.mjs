@@ -2,12 +2,26 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { publicationScenario } from './feature-012-publication-scenario.mjs';
-import { additivePaths, readCandidateMigration } from './verify-feature-012-migration-chain.mjs';
+import {
+  additivePaths,
+  parseT046EmergencyObservations,
+  readCandidateMigration,
+  readT046EmergencyAdmission,
+  schemaMigrationPlan,
+  t046EmergencyModes,
+} from './verify-feature-012-migration-chain.mjs';
 import {
   dependencyInputs,
   excluded,
@@ -55,6 +69,14 @@ const receipt = { run, containers: [], commands: [], negatives: [] };
 let settings;
 let networkId;
 let before;
+let t046Inputs;
+let t046PrivateReceipt;
+const emergencyPhase =
+  process.argv.length === 3
+    ? new Map(
+        t046EmergencyModes.map((mode, index) => [mode, index === 0 ? 'fresh' : 'upgrade']),
+      ).get(process.argv[2])
+    : undefined;
 let stage = 'argument and tool admission';
 
 function docker(args, { input, display = args, expected = 0, timeoutMs = 120_000 } = {}) {
@@ -6920,68 +6942,99 @@ function runPrescribingDraftCases(db, probe, result, instance, entry) {
   assert.deepEqual(result.cases, { passed: 29, failed: 0, skipped: 0 });
 }
 
+function runT046EmergencySchema(db, phase, input) {
+  assert.equal(db.network, 'none');
+  assert.match(db.system, /^\d{19}$/);
+  const namespace = randomUUID();
+  const result = (receipt.emergencySchema = { phase, migrations: [], observations: {} });
+  stage = 'T046 sealed F011 baseline';
+  applySealedF011(db);
+  function install({ path, bytes, sha256 }) {
+    stage = `T046 installing ${path}`;
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256);
+    const observed = observedSql(db, bytes);
+    result.migrations.push({ path, sha256, ...observed });
+    assert.equal(observed.exit, 0, 'T046 migration failed; inspect the private receipt');
+  }
+  function observe(observationPhase, predecessorSha256) {
+    stage = `T046 ${observationPhase} structural schema assertions`;
+    const { caseId, manifestSha256, fixtureSha256, virtualStartSeconds } = input.fixture;
+    const bindings = [
+      'f_system ' + db.system,
+      'f_mode ' + observationPhase,
+      'f_namespace ' + namespace,
+      'f_manifest_digest ' + manifestSha256,
+      'f_case_id ' + caseId,
+      'f_fixture_digest ' + fixtureSha256,
+      'f_virtual_start ' + virtualStartSeconds,
+    ];
+    if (observationPhase === 'upgrade') {
+      assert.match(predecessorSha256, /^[a-f0-9]{64}$/);
+      bindings.push('f_predecessor_digest ' + predecessorSha256);
+    }
+    const observed = observedSql(db, Buffer.concat([psqlBindings(bindings), input.assertions]));
+    const entry = (result.observations[observationPhase] = { ...observed });
+    assert.equal(observed.exit, 0, 'T046 schema SQL failed; inspect the private receipt');
+    entry.coverage = parseT046EmergencyObservations(observed.stdout, observationPhase);
+    return entry.coverage;
+  }
+  for (const migration of input.predecessorMigrations) install(migration);
+  if (phase === 'upgrade') {
+    // The seed command commits and disconnects before the additive migration.
+    // The post-upgrade session must find the same exact normal request and lane.
+    seedWriterAdmission(db);
+    const seed = observe('seed-upgrade');
+    install(input.migration);
+    observe('upgrade', seed.predecessorSha256);
+  } else {
+    install(input.migration);
+    seedWriterAdmission(db);
+    observe('fresh');
+  }
+  stage = `T046 ${phase} assertions complete`;
+}
+
+function t046PrivateDirectory() {
+  const path = resolve(root, '.tmp');
+  const entry = lstatSync(path);
+  assert.ok(entry.isDirectory() && !entry.isSymbolicLink(), 'Linked private receipt directory');
+  assert.equal(realpathSync(path), resolve(realpathSync(root), '.tmp'));
+  return path;
+}
+
+function t046SchemaSummary(phase, privateReceiptSha256) {
+  const proof = receipt.emergencySchema;
+  const coverage = proof?.observations[phase]?.coverage;
+  const seed = proof?.observations['seed-upgrade']?.coverage;
+  return {
+    record: 'F012-T046-ISOLATED-SCHEMA-RUN/1',
+    run,
+    testedHead: receipt.base,
+    phase,
+    status: receipt.status,
+    stage: receipt.stage ?? stage,
+    resourcesPreserved: receipt.preservation?.matches,
+    sealedF011Migrations: receipt.predecessor?.migrations.filter(({ exit }) => exit === 0).length,
+    additiveMigrations: proof?.migrations.filter(({ exit }) => exit === 0).length,
+    migrationSha256: t046Inputs?.migration.sha256,
+    assertionsSha256: t046Inputs?.assertionsSha256,
+    admissionSha256: t046Inputs?.approvalSha256,
+    manifestSha256: t046Inputs?.fixture.manifestSha256,
+    fixtureSha256: t046Inputs?.fixture.fixtureSha256,
+    vectorSha256: t046Inputs?.fixture.vectorSha256,
+    fixtureEntriesVerified: t046Inputs?.fixture.verifiedEntries,
+    assertions: coverage,
+    ...(seed && {
+      predecessorSeedAssertions: seed.passed,
+      predecessorReadbackPreserved: proof.observations.upgrade?.coverage !== undefined,
+    }),
+    privateReceiptSha256,
+  };
+}
+
 async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) {
   applySealedF011(db, admittedPeers);
-  const migration = additivePaths.find((path) => path.endsWith('_f012_prescribing.sql'));
-  assert.ok(migration, 'T023 migration is outside the candidate inventory');
-  const reviewMigration = additivePaths.find((path) => path.endsWith('_f012_review.sql'));
-  assert.ok(reviewMigration, 'T032 migration is outside the candidate inventory');
-  const reviewerAuthority = additivePaths.find((path) =>
-    path.endsWith('_f012_reviewer_authorization.sql'),
-  );
-  assert.ok(reviewerAuthority, 'T034 migration is outside the candidate inventory');
-  const signing = additivePaths.find((path) => path.endsWith('_f012_signing.sql'));
-  assert.ok(signing, 'T038 migration is outside the candidate inventory');
-  const signingEffects = additivePaths.find((path) => path.endsWith('_f012_signing_effects.sql'));
-  assert.ok(signingEffects, 'T039 migration is outside the candidate inventory');
-  const lifecyclePaths = additivePaths.filter((path) =>
-    /_f012_(?:cancel_effects|prescription_care_read)\.sql$/.test(path),
-  );
-  assert.equal(lifecyclePaths.length, 2, 'Both T040 migrations must be in the candidate inventory');
-  const prescriberRead = additivePaths.find((path) =>
-    path.endsWith('_f012_prescriber_safety_read.sql'),
-  );
-  assert.ok(prescriberRead, 'T042 migration is outside the candidate inventory');
-  const signingAndLifecyclePaths = [signing, signingEffects, ...lifecyclePaths, prescriberRead];
-  const predecessorPaths = additivePaths.filter((path) => !signingAndLifecyclePaths.includes(path));
-  const reviewSuccessors = additivePaths.filter((path) =>
-    /_f012_review_(?:issue_authority|decision_readback|request_payload_digest|commit_effects|warning_effect|normal_request|detail_selector|assignment_effects|normal_decision|discovery|issue_receipt|detail_projection|route_scope)\.sql$/.test(
-      path,
-    ),
-  );
-  const unsigned = (path) =>
-    /_f012_(?:unsigned_(?:authority|outcome|effects)|prescribing_routes)\.sql$/.test(path);
-  const paths =
-    upgrade && review
-      ? [
-          ...predecessorPaths.filter(
-            (path) =>
-              path !== reviewMigration &&
-              path !== reviewerAuthority &&
-              !reviewSuccessors.includes(path),
-          ),
-          reviewMigration,
-          reviewerAuthority,
-          ...reviewSuccessors,
-          ...signingAndLifecyclePaths,
-        ]
-      : upgrade
-        ? [
-            ...predecessorPaths.filter(
-              (path) =>
-                path !== migration &&
-                path !== reviewMigration &&
-                path !== reviewerAuthority &&
-                !reviewSuccessors.includes(path) &&
-                !unsigned(path),
-            ),
-            migration,
-            ...predecessorPaths.filter(unsigned),
-            reviewMigration,
-            reviewerAuthority,
-            ...reviewSuccessors,
-          ]
-        : additivePaths;
+  const { beforeAssertions, afterAssertions } = schemaMigrationPlan(upgrade, review);
   const proof = review ? 'reviewSchema' : 'prescribingSchema';
   const result = (receipt[proof] = { upgrade, migrations: [] });
   function applyMigration(path) {
@@ -6994,7 +7047,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
     });
     assert.equal(observed.exit, 0, path);
   }
-  for (const path of paths) applyMigration(path);
+  for (const path of beforeAssertions) applyMigration(path);
   seedWriterAdmission(db);
   const path = `infra/db/tests/feature-012-${review ? 'review' : 'prescribing'}-schema.sql`;
   const bytes = readFileSync(safeSource(root, path));
@@ -7026,7 +7079,7 @@ async function runPrescribingSchema(db, upgrade, review = false, admittedPeers) 
   } else {
     // Upgrade installs signing on top of the committed T023 fixture. A
     // fresh run installs every migration before provisioning any fixture.
-    if (upgrade) for (const path of signingAndLifecyclePaths) applyMigration(path);
+    for (const path of afterAssertions) applyMigration(path);
     runSigningSchema(db);
     runPrescriptionLifecycleSchema(db);
   }
@@ -7421,6 +7474,7 @@ async function admit() {
   const sqlOnly =
     prescribingSchema ||
     reviewSchema ||
+    emergencyPhase ||
     atomicity ||
     writerCatalog ||
     Boolean(predecessorSql) ||
@@ -7449,6 +7503,18 @@ async function admit() {
   assert.equal(process.version, 'v' + readFileSync(resolve(root, '.node-version'), 'utf8').trim());
   receipt.base = git(root, ['rev-parse', 'HEAD']).toString().trim();
   if (onlyArgument === twoFacilitySigningMode) requireTwoFacilityApproval();
+  if (emergencyPhase) {
+    stage = 'T046 exact synthetic schema execution admission';
+    t046Inputs = readT046EmergencyAdmission(root, receipt.base);
+    receipt.t046Admission = {
+      sha256: t046Inputs.approvalSha256,
+      assertionsSha256: t046Inputs.assertionsSha256,
+      fixture: t046Inputs.fixture,
+    };
+    stage = 'T046 private receipt storage admission';
+    mkdirSync(resolve(root, '.tmp'), { recursive: true, mode: 0o700 });
+    t046PrivateReceipt = resolve(t046PrivateDirectory(), `f012-t046-emergency-schema-${run}.json`);
+  }
   settings = localDocker();
   const inputs = dependencyInputs(root).hash;
   if (predecessorNative === 'f003-workforce-correction-candidate') {
@@ -7533,7 +7599,9 @@ async function admit() {
           ? 'predecessor-writers'
           : atomicity
             ? 'atomicity'
-            : 'source-fence',
+            : emergencyPhase
+              ? 'emergency-schema'
+              : 'source-fence',
         'none',
       );
       receipt.databaseSystems = atomicity
@@ -7546,7 +7614,9 @@ async function admit() {
           /Retained container denied/,
         );
       }
-      if (prescribingSchema || reviewSchema) {
+      if (emergencyPhase) {
+        runT046EmergencySchema(source, emergencyPhase, t046Inputs);
+      } else if (prescribingSchema || reviewSchema) {
         stage = `${reviewSchema ? 'T032' : 'T023'} schema and non-owner controls in the disposable PostgreSQL database`;
         await runPrescribingSchema(source, onlyArgument.endsWith('-upgrade'), reviewSchema);
       } else if (atomicity) {
@@ -7576,6 +7646,13 @@ async function admit() {
     } finally {
       teardown();
       assert.deepEqual(inventory(), before);
+      if (emergencyPhase) {
+        assert.deepEqual(
+          list(['network', 'ls', '--filter', 'label=' + label + '=' + run, '-q']),
+          [],
+          'T046 disposable networks remain after teardown',
+        );
+      }
       receipt.preservation = {
         containers: before.containers.length,
         volumes: before.volumes.length,
@@ -7592,6 +7669,10 @@ async function admit() {
         writers: 'PASS_T012_PREDECESSOR_ALLERGY_WRITERS',
         'care-predicates': 'PASS_T012_PREDECESSOR_CARE_PREDICATES',
       }[predecessorAllergy];
+      return;
+    }
+    if (emergencyPhase) {
+      receipt.status = 'PASS_T046_EMERGENCY_SCHEMA';
       return;
     }
     if (prescribingSchema) {
@@ -7988,4 +8069,24 @@ try {
   receipt.reason = error.message.split('\n')[0].slice(0, 180);
   process.exitCode = 2;
 }
-console.log(JSON.stringify(receipt, null, 2));
+if (emergencyPhase) {
+  let privateReceiptSha256;
+  if (t046PrivateReceipt) {
+    try {
+      assert.equal(
+        t046PrivateReceipt,
+        resolve(t046PrivateDirectory(), `f012-t046-emergency-schema-${run}.json`),
+      );
+      const raw = JSON.stringify(receipt, null, 2) + '\n';
+      writeFileSync(t046PrivateReceipt, raw, { flag: 'wx', mode: 0o600 });
+      privateReceiptSha256 = createHash('sha256').update(raw).digest('hex');
+    } catch {
+      receipt.status = 'BLOCKED';
+      receipt.stage = 'T046 private receipt retention';
+      process.exitCode = 2;
+    }
+  }
+  console.log(JSON.stringify(t046SchemaSummary(emergencyPhase, privateReceiptSha256), null, 2));
+} else {
+  console.log(JSON.stringify(receipt, null, 2));
+}

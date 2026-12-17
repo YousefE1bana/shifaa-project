@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -11,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   additivePaths,
   assertExactMigrationInventory,
@@ -20,6 +22,14 @@ import {
   readApprovedT013NativeRepositorySuccessor,
   readApprovedWorkforceEligibilitySuccessor,
   readCandidateMigration,
+  parseT046EmergencyObservations,
+  schemaMigrationPlan,
+  t046EmergencyAssertion,
+  t046EmergencyMigration,
+  t046EmergencyMigrationPlan,
+  t046EmergencyModes,
+  validateT046EmergencyAdmission,
+  verifyT046SyntheticFixture,
 } from './verify-feature-012-migration-chain.mjs';
 
 const sealed = Array.from(
@@ -198,4 +208,187 @@ test('requires both exact T013 successor record pairs', (t) => {
       writeFileSync(path, original);
     }
   }
+});
+
+test('preserves all legacy schema upgrade phases and puts T046 after signing and lifecycle', () => {
+  const signing = additivePaths.find((path) => path.endsWith('_f012_signing.sql'));
+  assert.ok(signing);
+  const cut = additivePaths.indexOf(signing);
+  const signingAndLater = additivePaths.slice(cut);
+  assert.ok(signingAndLater.indexOf(t046EmergencyMigration) >= 5);
+  for (const review of [false, true]) {
+    assert.deepEqual(schemaMigrationPlan(false, review), {
+      beforeAssertions: additivePaths,
+      afterAssertions: [],
+    });
+    const phased = schemaMigrationPlan(true, review);
+    assert.deepEqual(
+      [...phased.beforeAssertions, ...phased.afterAssertions].toSorted(),
+      additivePaths,
+    );
+    if (review) {
+      assert.deepEqual(phased.beforeAssertions.slice(-signingAndLater.length), signingAndLater);
+      assert.deepEqual(phased.afterAssertions, []);
+    } else {
+      assert.deepEqual(phased.afterAssertions, signingAndLater);
+      assert.ok(!phased.beforeAssertions.includes(t046EmergencyMigration));
+    }
+  }
+  const t046 = t046EmergencyMigrationPlan();
+  assert.deepEqual(
+    t046.predecessors,
+    additivePaths.slice(0, additivePaths.indexOf(t046.migration)),
+  );
+  assert.equal(
+    t046.predecessors.at(-1),
+    'supabase/migrations/20261112001235_f012_prescriber_safety_read.sql',
+  );
+  assert.equal(t046.migration, t046EmergencyMigration);
+});
+
+const t046Root = new URL('../', import.meta.url);
+const t046Spec = 'specs/012-prescription-safety-governed-overrides';
+const t046Candidate = `${t046Spec}/evidence/implementation/t003-candidate`;
+const readT046File = (path) => readFileSync(new URL(path, t046Root));
+
+test('the T046 fixture view resolves the exact active /3 provenance, not the original wire digest', () => {
+  const fixture = verifyT046SyntheticFixture(fileURLToPath(t046Root));
+  assert.deepEqual(fixture, {
+    manifestSha256: '794d2e272d6455ff048441389730a111233134301aa44583b463e135c019e13f',
+    fixtureSha256: 'cff3d02db260e5b4d187ba16cf9f52af0afe60ee8d3129b09a538297032be1ae',
+    vectorSha256: '9df5225f65b67747e32d86b1ab2f6df186a7c21f0d80c063ddaa08244ae6671b',
+    verifiedEntries: 10,
+    caseId: 'SYNTHETIC_CASE_0001',
+    virtualStartSeconds: 1_893_456_000,
+  });
+});
+
+test('denies a changed T003-bound source before loading the synthetic E control', (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'shifaa-f012-t046-e-input-'));
+  t.after(() => rmSync(workspace, { recursive: true }));
+  const manifestPath = `${t046Candidate}/manifest.json`;
+  const manifestBytes = readT046File(manifestPath);
+  const manifest = JSON.parse(manifestBytes);
+  for (const path of [
+    `${t046Spec}/decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md`,
+    manifestPath,
+    ...[...manifest.originalInputs, ...manifest.candidateFiles].map(({ path }) => path),
+  ]) {
+    const file = join(workspace, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, readT046File(path));
+  }
+  assert.doesNotThrow(() => verifyT046SyntheticFixture(workspace));
+  const evaluator = 'packages/test-kit/src/feature-012.ts';
+  const original = readT046File(evaluator);
+  writeFileSync(
+    join(workspace, evaluator),
+    Buffer.concat([original.subarray(0, -1), Buffer.from(' ')]),
+  );
+  assert.throws(() => verifyT046SyntheticFixture(workspace), /T003 input changed/);
+});
+
+test('T046 admission requires both bounded modes and every exact artifact, not a blanket approval', () => {
+  const artifacts = Object.fromEntries(
+    [
+      t046EmergencyMigration,
+      t046EmergencyAssertion,
+      'tools/verify-feature-012-harness.mjs',
+      'tools/verify-feature-012-migration-chain.mjs',
+      'tools/verification/sandbox.mjs',
+      '.github/workflows/f012-migration-chain-candidate.yml',
+      '.node-version',
+      `${t046Spec}/decisions/t003-reusable-nonclinical-acceptance-2026-11-22.md`,
+      `${t046Candidate}/manifest.json`,
+      `${t046Candidate}/vectors.json`,
+      `${t046Spec}/readiness/engineering-fixtures.candidate.json`,
+    ].map((path) => [path, createHash('sha256').update(readT046File(path)).digest('hex')]),
+  );
+  // Pure structural example only; no record is written or target created.
+  const approval = {
+    schemaVersion: 1,
+    record: 'F012-T046-ISOLATED-SCHEMA-ADMISSION/1',
+    task: 'T046',
+    issue: 557,
+    disposition: 'ADMITTED_DISPOSABLE_SYNTHETIC_SCHEMA_ONLY',
+    modes: t046EmergencyModes,
+    admission: {
+      actor: 'Synthetic structural test',
+      kind: 'DELEGATED_TECHNICAL',
+      authorityRef: 'non-executable-unit-test-authority',
+      decisionRef: 'non-executable-unit-test-decision',
+    },
+    artifacts,
+  };
+  assert.doesNotThrow(() => validateT046EmergencyAdmission(approval, artifacts));
+  for (const changed of [
+    { ...approval, modes: ['--emergency-schema'] },
+    { ...approval, modes: [...t046EmergencyModes, '--all'] },
+    { ...approval, issue: 556 },
+    { ...approval, disposition: 'APPROVED' },
+    { ...approval, admission: { ...approval.admission, decisionRef: '' } },
+    { ...approval, artifacts: { ...artifacts, [t046EmergencyAssertion]: '0'.repeat(64) } },
+    { ...approval, artifacts: { ...artifacts, 'extra.sql': '0'.repeat(64) } },
+    { ...approval, connectionString: 'not-an-admitted-field' },
+  ]) {
+    assert.throws(() => validateT046EmergencyAdmission(changed, artifacts));
+  }
+});
+
+test('T046 exact evidence parser rejects a skipped, renamed, duplicated, failed or wrong-phase marker', () => {
+  const source = readT046File(t046EmergencyAssertion).toString();
+  const literal = [...source.matchAll(/SELECT pg_temp\.t046_check\('([a-z0-9_-]+)'/g)].map(
+    ([, label]) => label,
+  );
+  const clock = [
+    ...source.matchAll(/\('([a-z0-9-]+)', interval '[^']+', '(?:active|expired|invalid)'\)/g),
+  ].map(([, edge]) => `virtual-${edge}`);
+  assert.equal(clock.length, 5);
+  const marker = (name) => `T046|${name}|pass`;
+  const seed = 'a'.repeat(64);
+  const fresh = [
+    ...[...literal, ...clock]
+      .filter((label) => label !== 'predecessor-normal-bytes-preserved' && label !== 'virtual-')
+      .map(marker),
+    'T046_COMPLETE|fresh',
+  ];
+  const upgrade = fresh.map((line) =>
+    line === marker('normal-seed-migration-phase')
+      ? marker('predecessor-normal-bytes-preserved')
+      : line === 'T046_COMPLETE|fresh'
+        ? 'T046_COMPLETE|upgrade'
+        : line,
+  );
+  const seedOnly = [...fresh.slice(0, 3), `T046-PREDECESSOR|${seed}`];
+  assert.deepEqual(parseT046EmergencyObservations(fresh.join('\r\n'), 'fresh'), {
+    passed: 31,
+    failed: 0,
+    skipped: 0,
+  });
+  assert.deepEqual(parseT046EmergencyObservations(upgrade.join('\n'), 'upgrade'), {
+    passed: 31,
+    failed: 0,
+    skipped: 0,
+  });
+  assert.deepEqual(parseT046EmergencyObservations(seedOnly.join('\n'), 'seed-upgrade'), {
+    passed: 3,
+    predecessorSha256: seed,
+  });
+  for (const altered of [
+    fresh.slice(1),
+    fresh.slice(0, -1),
+    [fresh[1], ...fresh.slice(1)],
+    [marker('wrong-but-unique'), ...fresh.slice(1)],
+    [fresh[0].replace(/pass$/, 'fail'), ...fresh.slice(1)],
+    [...fresh.slice(0, -1), 'T046_COMPLETE|upgrade'],
+    [...fresh, fresh[0]],
+  ]) {
+    assert.throws(() => parseT046EmergencyObservations(altered.join('\n'), 'fresh'));
+  }
+  assert.throws(() =>
+    parseT046EmergencyObservations(
+      [...seedOnly.slice(0, 3), 'T046-PREDECESSOR|0'].join('\n'),
+      'seed-upgrade',
+    ),
+  );
 });
