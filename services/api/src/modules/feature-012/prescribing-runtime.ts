@@ -15,6 +15,7 @@ import {
   resolveCareReadFacility,
 } from '../../adapters/postgres/feature-012-prescription-read.js';
 import { postgresPrescribingStore } from '../../adapters/postgres/feature-012-prescriptions.js';
+import { postgresPostSignProjectionMutation } from '../../adapters/postgres/feature-012-projections.js';
 import {
   createPostgresFeature012Coordinator,
   postgresFeature012WorkforceRead,
@@ -180,8 +181,18 @@ export function postgresPrescribingRoutes(input: {
     return { ...scope, context };
   }
 
+  // T057's forward SQL and authoritative native verification are not yet
+  // admitted. Even the isolated synthetic profile must not enable a stub.
+  const postSignProjection = postgresPostSignProjectionMutation({
+    repository,
+    continuity,
+    protection,
+    idempotencyKey: config.identityEncryptionKey,
+    admission: null,
+  });
   return {
     service,
+    ...(postSignProjection && { postSignProjection }),
     resolveScope(token, action, resourceId) {
       return resolveWith(token, action, resourceId, async (tx) => {
         const [scope] = await tx<(Omit<PrescribingScope, 'context'> & { facilityId: string })[]>`

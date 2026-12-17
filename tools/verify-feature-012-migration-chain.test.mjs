@@ -399,16 +399,20 @@ test('T046 exact evidence parser rejects a skipped, renamed, duplicated, failed 
   );
 });
 
-test('the T055 prefix includes T046 but the original T046 proof never applies T055', () => {
+test('T046 and T055 keep exact boundaries while the general chain appends T057', () => {
   const t046 = t046EmergencyMigrationPlan();
   const t055 = t055ProjectionMigrationPlan();
   assert.equal(t046.migration, t046EmergencyMigration);
   assert.equal(t055.migration, t055ProjectionMigration);
   assert.deepEqual(t055.predecessors, [...t046.predecessors, t046.migration]);
   assert.ok(![...t046.predecessors, t046.migration].includes(t055.migration));
-  assert.deepEqual(schemaMigrationPlan(true, false).afterAssertions.slice(-2), [
+  const t057 = 'supabase/migrations/20261112001238_f012_post_sign_projection.sql';
+  assert.ok(![...t055.predecessors, t055.migration].includes(t057));
+  assert.equal(schemaMigrationPlan(false, false).beforeAssertions.at(-1), t057);
+  assert.deepEqual(schemaMigrationPlan(true, false).afterAssertions.slice(-3), [
     t046.migration,
     t055.migration,
+    t057,
   ]);
 });
 
