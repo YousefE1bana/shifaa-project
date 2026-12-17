@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  evaluateEmergencyPolicy,
+  firstEmergencyClockOnApproval,
+  type EmergencyState,
+} from './emergency-policy.js';
+import {
   evaluateAssignmentTransition,
   evaluateReviewDecision,
   type ReviewState,
@@ -400,3 +405,124 @@ export function registerEmergencyPolicyCases(evaluate: (facts: Facts) => Gate) {
     );
   });
 }
+
+registerEmergencyPolicyCases(evaluateEmergencyPolicy);
+
+describe('T047 unclaimed lanes', () => {
+  const unclaimedPharmacist = { pharmacistPerson: null, pharmacistCurrent: false } as const;
+  const unclaimedPhysician = { physicianPerson: null, physicianCurrent: false } as const;
+  const noNewEffects = {
+    maySignSeparately: false,
+    mayReviewPharmacist: false,
+    mayStartOnPhysicianApproval: false,
+  };
+
+  it('permits first approval and a separate active sign with a durable unclaimed pharmacist lane', () => {
+    expect(evaluateEmergencyPolicy({ ...unstarted, ...unclaimedPharmacist })).toEqual({
+      ...noNewEffects,
+      window: 'unstarted',
+      mayStartOnPhysicianApproval: true,
+    });
+    expect(evaluateEmergencyPolicy({ ...current, ...unclaimedPharmacist })).toEqual({
+      ...noNewEffects,
+      window: 'active',
+      maySignSeparately: true,
+    });
+    expect(
+      evaluateEmergencyPolicy({ ...current, ...unclaimedPharmacist, virtualNow: end }),
+    ).toEqual({ ...noNewEffects, window: 'expired' });
+  });
+
+  it('allows only an actually held pharmacist lane to review before a physician claims', () => {
+    expect(
+      evaluateEmergencyPolicy({ ...unstarted, ...unclaimedPhysician, ...unclaimedPharmacist }),
+    ).toEqual({ ...noNewEffects, window: 'unstarted' });
+    expect(evaluateEmergencyPolicy({ ...unstarted, ...unclaimedPhysician })).toEqual({
+      ...noNewEffects,
+      window: 'unstarted',
+      mayReviewPharmacist: true,
+    });
+  });
+
+  it.each([
+    [
+      'a purportedly current physician with no bound holder',
+      { ...unstarted, physicianPerson: null },
+    ],
+    [
+      'a purportedly current pharmacist with no bound holder',
+      { ...unstarted, pharmacistPerson: null },
+    ],
+    ['a physician approval with no bound person', { ...current, ...unclaimedPhysician }],
+    [
+      'a pharmacist approval with no bound person',
+      {
+        ...current,
+        ...unclaimedPharmacist,
+        pharmacist: 'approved',
+        obligation: 'reviewed',
+        virtualNow: end,
+      },
+    ],
+    [
+      'an unclaimed pharmacist lane with no durable obligation',
+      { ...current, ...unclaimedPharmacist, obligation: 'missing' },
+    ],
+    [
+      'a bound but no longer current pharmacist who is also the acting physician',
+      { ...unstarted, pharmacistPerson: physician, pharmacistCurrent: false },
+    ],
+  ] as const satisfies readonly (readonly [string, EmergencyState])[])(
+    'fails closed for %s',
+    (_reason, state) => {
+      expect(evaluateEmergencyPolicy(state)).toMatchObject(noNewEffects);
+    },
+  );
+});
+
+describe('T047 immutable first virtual clock candidate', () => {
+  it('uses the explicit virtual instant, not action time, without modifying the source snapshot', () => {
+    const state = Object.freeze({
+      ...unstarted,
+      actionAt: 100_000,
+      requestExpiresAt: 120_000,
+      virtualNow: 300_000,
+    });
+    const before = structuredClone(state);
+    const approvalClock = firstEmergencyClockOnApproval(state);
+
+    expect(approvalClock).toEqual({ version: 1, startedAt: 300_000, endsAt: 360_000 });
+    expect(Object.isFrozen(approvalClock)).toBe(true);
+    expect(state).toEqual(before);
+  });
+
+  it.each([
+    ['a persisted clock on an approved physician lane', current],
+    ['an asserted clock on a pending physician lane', { ...unstarted, clock }],
+    ['a terminal request', { ...unstarted, request: 'terminal-invalid' }],
+    ['a pharmacist rejection', { ...unstarted, pharmacist: 'rejected', obligation: 'reviewed' }],
+    [
+      'a physician rejection',
+      { ...unstarted, secondPhysician: 'rejected', obligation: 'blocked_unreviewed' },
+    ],
+    ['an already committed signature', { ...unstarted, signed: true }],
+    ['a missing durable obligation', { ...unstarted, obligation: 'missing' }],
+    ['request expiry at equality', { ...unstarted, actionAt: requestExpiry }],
+    ['NaN virtual time', { ...unstarted, virtualNow: Number.NaN }],
+    ['infinite virtual time', { ...unstarted, virtualNow: Number.POSITIVE_INFINITY }],
+    ['fractional virtual time', { ...unstarted, virtualNow: start + 0.5 }],
+    [
+      'an unsafe integer window end',
+      { ...unstarted, virtualNow: Number.MAX_SAFE_INTEGER - 59_999 },
+    ],
+    [
+      'an unclaimed physician lane',
+      { ...unstarted, physicianPerson: null, physicianCurrent: false },
+    ],
+  ] as const satisfies readonly (readonly [string, EmergencyState])[])(
+    'does not create another clock for %s',
+    (_reason, state) => {
+      expect(firstEmergencyClockOnApproval(state)).toBeNull();
+    },
+  );
+});
