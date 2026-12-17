@@ -383,7 +383,7 @@ The Specification supplies J-01…J-05 without P1/P2 priority labels; US1…US5 
 
   > Data writer admission/RLS applies to release/withdrawal, separate projection generation and all existing source/native/current-context fences. One atomic metadata mutation changes only projection history/generation/audit/outbox/receipt/idempotency. Signed clinical hashes, signatures, review bindings, P2 lineage and P3 item uniqueness stay unchanged.
 
-- [ ] T056 [US4] [FR-SAFE-001, FR-SAFE-011, NFR-PRIV-001, NFR-PORT-001] Implement pure C2 release/withdrawal and reader/status/field minimization policy from accepted D3 and VP-2/0.2.0; keep subject-profile native read separate from workforce mutations — `packages/core/src/feature-012/projection-policy.ts`, `packages/core/src/feature-012/index.ts`
+- [X] T056 [US4] [FR-SAFE-001, FR-SAFE-011, NFR-PRIV-001, NFR-PORT-001] Implement pure C2 release/withdrawal and reader/status/field minimization policy from accepted D3 and VP-2/0.2.0; keep subject-profile native read separate from workforce mutations — `packages/core/src/feature-012/projection-policy.ts`, `packages/core/src/feature-012/index.ts`
   - Depends on: `T054, T055`
   - Acceptance evidence: `specs/012-prescription-safety-governed-overrides/evidence/implementation/t056.json` — New release only signed/unexpired original-person/current distinct permission; history withdrawal allowed, no same-target manual re-release; P/M independent; no guardian/delegate/reviewer grant, dispensing/current-use inference or new patient AAL2 policy; AC-06, AC-10, AC-13, AC-14.
 

@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "task": "T056",
+  "issue": 567,
+  "status": "ENGINEERING_PURE_POLICY_ACCEPTED",
+  "scope": "Pure C2 release and withdrawal, current workforce and subject access decisions, independent P/M and minimized permitted fields. No installed mutation/read authority.",
+  "dependsOn": [
+    "T054",
+    "T055"
+  ],
+  "source": {
+    "protectedPullRequest": 739,
+    "testedHead": "5377d5e4df47e5c5573c15349e0bd872457dc0aa",
+    "integratedCommit": "8cae91802d8a99495a57b2d67b274e7fa2679b1b",
+    "parent": "3c33434108ecbd4d4424c7f40ee698d14265fa34",
+    "tree": "1d635465737525acea93aa126d03ec1f07a860ee",
+    "files": [
+      {
+        "path": "packages/core/src/feature-012/projection-policy.ts",
+        "sha256": "db109cadc57ca388ad1997b209e20bccac6a436424dece2c6d08f059e6f96a9e"
+      },
+      {
+        "path": "packages/core/src/feature-012/projection-policy.test.ts",
+        "sha256": "dd0ff9f31c9a7e6ab105a9baf7f69d1ae08f5433214038a0975d12bc36299c53"
+      },
+      {
+        "path": "packages/core/src/feature-012/index.ts",
+        "sha256": "ad305d49785bfd4552f7ce51d4e114fec64fdbfeba9b4e92af1a1620e1e3a27c"
+      }
+    ]
+  },
+  "verification": {
+    "ordinaryOffline": {
+      "result": "PASS",
+      "categoriesPassed": 9,
+      "node": "24.22.1",
+      "pnpm": "11.13.1",
+      "vitest": "4.1.12",
+      "pureCasesPassed": 79,
+      "independentlyReviewedExactSource": true,
+      "sourcePreserved": true,
+      "newSkippedCases": 0
+    },
+    "protected": {
+      "requiredContextsPassed": 6,
+      "ciRun": 49982481254,
+      "metadataRun": 49982481358,
+      "verificationSafetyRun": 49982481090,
+      "reconciliationFixturesRun": 49982481061,
+      "unresolvedReviewThreads": 0
+    },
+    "primaryReconciliation": {
+      "outcome": "SYNCED",
+      "before": "3c33434108ecbd4d4424c7f40ee698d14265fa34",
+      "after": "8cae91802d8a99495a57b2d67b274e7fa2679b1b",
+      "clean": true,
+      "localOnlyPreservationPassed": true
+    }
+  },
+  "acceptance": [
+    "New release requires signed unexpired source, current original signer and distinct permission; eligible withdrawal can continue for historical release and never permits same-target rerelease.",
+    "P and M independent, subject only, no invented guardian/delegate/reviewer authority or dispensing/current-use inference.",
+    "Impossible or incomplete supplied CAS chronology fails closed for writes and reads without fabricating an unreleased status; valid same-step multi-target history passes."
+  ],
+  "criteria": [
+    "AC-06",
+    "AC-10",
+    "AC-13",
+    "AC-14"
+  ],
+  "limitations": [
+    "T057/T059 must bind complete committed selections and all siblings; pure history cannot prove missing sibling rows in an otherwise represented step.",
+    "M-only C control never fabricates P; if the accepted wire cannot express it T059 must omit the optional representation.",
+    "No installed API, native RLS, clinical or production authority is established by these pure tests."
+  ],
+  "assessment": "not_fully_checked",
+  "clinicalReadiness": "NOT_APPROVED",
+  "productionReadiness": "NOT_APPROVED",
+  "specialistAssurance": {
+    "issue": 658,
+    "status": "OPEN"
+  }
+}
