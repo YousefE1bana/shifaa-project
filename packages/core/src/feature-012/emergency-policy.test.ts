@@ -112,6 +112,7 @@ describe('T045 authoring: Q2 oracle and existing lane guards (not emergency exec
     rosterRevision: 1,
     evidenceRevision: 'e1',
   };
+  const leaseExpiry = end + 60_000;
   const assigned = {
     now: end,
     requestState: 'live',
@@ -128,18 +129,40 @@ describe('T045 authoring: Q2 oracle and existing lane guards (not emergency exec
       accountId: 'pharmacist',
       personId: pharmacistPerson,
       assignmentRef: 'a1',
-      leaseExpiresAt: requestExpiry,
+      leaseExpiresAt: leaseExpiry,
     },
   } as const satisfies ReviewState;
 
-  it('emergency-late-review: a live current holder can decide at virtual expiry, not request expiry', () => {
+  it('emergency-late-review: a live current holder can decide at virtual-window expiry', () => {
     expect(evaluateReviewDecision(assigned, binding, 'a1', 'approve')).toEqual({
       kind: 'allowed',
       requestState: 'live',
       laneState: 'approved',
     });
+  });
+
+  // A held lease cannot outlast the request. A fresh claim isolates the shared
+  // request-expiry guard without relying on an already expired assignment.
+  it('emergency-late-review: request expiry at equality blocks an otherwise eligible fresh claim', () => {
+    const unassigned = { ...assigned, holder: { status: 'unassigned' } } as const;
     expect(
-      evaluateReviewDecision({ ...assigned, now: requestExpiry }, binding, 'a1', 'approve'),
+      evaluateAssignmentTransition({ ...unassigned, now: requestExpiry - 1 }, binding, 'claim'),
+    ).toEqual({
+      kind: 'allowed',
+      action: 'claim',
+      assignee: { accountId: 'pharmacist', personId: pharmacistPerson },
+    });
+    expect(
+      evaluateAssignmentTransition({ ...unassigned, now: requestExpiry }, binding, 'claim'),
+    ).toEqual({ kind: 'denied' });
+  });
+
+  it('emergency-late-review: lease expiry at equality blocks a decision on a still-live request', () => {
+    expect(
+      evaluateReviewDecision({ ...assigned, now: leaseExpiry - 1 }, binding, 'a1', 'approve'),
+    ).toEqual({ kind: 'allowed', requestState: 'live', laneState: 'approved' });
+    expect(
+      evaluateReviewDecision({ ...assigned, now: leaseExpiry }, binding, 'a1', 'approve'),
     ).toEqual({ kind: 'denied' });
   });
 
@@ -232,6 +255,25 @@ const current: Facts = {
   clock,
 };
 
+const unstarted: Facts = {
+  ...current,
+  secondPhysician: 'pending',
+  virtualNow: start,
+  clock: null,
+};
+
+const activationDenials = [
+  ['missing obligation', { obligation: 'missing' }],
+  ['inconsistent pending lane', { obligation: 'reviewed' }],
+  ['expired request', { actionAt: requestExpiry }],
+  ['withdrawn attending authority', { attendingCurrent: false }],
+  ['revoked second physician', { physicianCurrent: false }],
+  ['changed evidence', { evidenceCurrent: false }],
+  ['attending as second physician', { physicianPerson: attending }],
+  ['same person in both lanes', { pharmacistPerson: physician }],
+  ['attending as pharmacist', { pharmacistPerson: attending }],
+] as const satisfies readonly (readonly [string, Partial<Facts>])[];
+
 export function registerEmergencyPolicyCases(evaluate: (facts: Facts) => Gate) {
   describe('T047 emergency-table: real policy under otherwise current guards', () => {
     it.each(matrix)(
@@ -256,21 +298,40 @@ export function registerEmergencyPolicyCases(evaluate: (facts: Facts) => Gate) {
         expect(gate.maySignSeparately).toBe(!row.signed && ['4', '5', '7'].includes(row.priority));
         expect(gate.mayReviewPharmacist).toBe(['4', '6'].includes(row.priority));
         expect(gate.mayStartOnPhysicianApproval).toBe(false);
-        if (row.priority === '3') expect(gate.window).toBe('invalid');
+        // Apply action precedence above. An asserted clock without an approved
+        // second physician is not activation evidence, even in a rejection row.
+        if (row.request === 'live' && row.secondPhysician !== 'approved') {
+          expect(gate.window).toBe('invalid');
+        }
         if (['4', '5', '6', '7'].includes(row.priority)) expect(gate.window).toBe(row.window);
         expect(facts).toEqual(before);
       },
     );
 
+    it('emergency-unstarted-boundary: an eligible second approval may start the first window, not sign', () => {
+      expect(evaluate({ ...unstarted })).toMatchObject({
+        window: 'unstarted',
+        maySignSeparately: false,
+        mayReviewPharmacist: true,
+        mayStartOnPhysicianApproval: true,
+      });
+    });
+
+    it.each(activationDenials)('blocks first activation for %s', (_reason, patch) => {
+      expect(evaluate({ ...unstarted, ...patch })).toMatchObject({
+        maySignSeparately: false,
+        mayStartOnPhysicianApproval: false,
+      });
+    });
+
     it.each([
-      ['pending', 'pending', 'pending', true, true],
       ['approved', 'pending', 'reviewed', true, false],
       ['rejected', 'pending', 'reviewed', false, false],
       ['pending', 'rejected', 'blocked_unreviewed', false, false],
     ] as const)(
       'emergency-unstarted-boundary: pharmacist %s / physician %s',
       (pharmacist, secondPhysician, obligation, startAllowed, reviewAllowed) => {
-        const gate = evaluate({ ...current, pharmacist, secondPhysician, obligation, clock: null });
+        const gate = evaluate({ ...unstarted, pharmacist, secondPhysician, obligation });
         expect(gate).toMatchObject({
           window: 'unstarted',
           maySignSeparately: false,
@@ -304,16 +365,8 @@ export function registerEmergencyPolicyCases(evaluate: (facts: Facts) => Gate) {
       ['extended end', { clock: { ...clock, endsAt: end + 1 } }],
       ['shortened end', { clock: { ...clock, endsAt: end - 1 } }],
       ['unproven time', { virtualNow: Number.NaN }],
-      ['missing obligation', { obligation: 'missing' }],
-      ['inconsistent pending lane', { obligation: 'reviewed' }],
-      ['expired request', { actionAt: requestExpiry }],
-      ['withdrawn attending authority', { attendingCurrent: false }],
-      ['revoked second physician', { physicianCurrent: false }],
-      ['changed evidence', { evidenceCurrent: false }],
-      ['attending as second physician', { physicianPerson: attending }],
-      ['same person in both lanes', { pharmacistPerson: physician }],
-      ['attending as pharmacist', { pharmacistPerson: attending }],
-    ] as const)('rejects %s instead of inferring activation', (_reason, patch) => {
+      ...activationDenials,
+    ] as const)('denies sign for %s in an already decided physician lane', (_reason, patch) => {
       expect(evaluate({ ...current, ...patch })).toMatchObject({
         maySignSeparately: false,
         mayStartOnPhysicianApproval: false,
